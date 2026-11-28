@@ -100,31 +100,13 @@ impl StorageEngine for SledStorageEngine {
         &self,
         state: &HardState,
     ) -> Result<()> {
-        let config = config::standard();
-        match bincode::serde::encode_to_vec(state, config) {
-            Ok(v) => {
-                self.meta_tree
-                    .insert(HARD_STATE_KEY, IVec::from(v.as_ref() as &[u8]))
-                    .map_err(|e| StorageError::DbError(e.to_string()))?;
-
-                info!("persistent_state_into_db successfully!");
-                println!("persistent_state_into_db successfully!");
-            }
-            Err(e) => {
-                error!("persistent_state_into_db: {}", e);
-                eprintln!("persistent_state_into_db: {e}");
-                return Err(StorageError::DbError(e.to_string()).into());
-            }
-        }
-        match self.flush() {
-            Ok(()) => {
-                info!("Successfully flushed sled DB");
-            }
-            Err(e) => {
-                error!("Failed to flush sled DB: {}", e);
-            }
-        }
-
+        let bytes = bincode::serde::encode_to_vec(state, config::standard())
+            .map_err(|e| StorageError::DbError(e.to_string()))?;
+        self.meta_tree
+            .insert(HARD_STATE_KEY, IVec::from(bytes))
+            .map_err(|e| StorageError::DbError(e.to_string()))?;
+        // The vote must be on disk before this returns: no flush() follows it.
+        self.meta_tree.flush().map_err(|e| StorageError::DbError(e.to_string()))?;
         Ok(())
     }
 
@@ -135,7 +117,7 @@ impl StorageEngine for SledStorageEngine {
         );
 
         match self
-            .tree
+            .meta_tree
             .get(HARD_STATE_KEY)
             .map_err(|e| StorageError::DbError(e.to_string()))?
         {

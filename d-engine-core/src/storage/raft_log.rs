@@ -329,20 +329,12 @@ pub trait RaftLog: Send + Sync + 'static {
     /// Returns an error if the stored state cannot be read or decoded. Startup treats it as fatal.
     fn load_hard_state(&self) -> Result<Option<crate::HardState>>;
 
-    /// Saves the current term and vote, and returns only once they are on disk.
+    /// Saves the current term and vote; returns only once they are on disk.
     ///
-    /// A node that votes, restarts and forgets the vote can vote again in the same term, and two
-    /// candidates can then both win it. Role code changes the term or the vote only through
-    /// `commit_hard_state`, which calls this before the change is acted on (for example before a
-    /// vote is sent). It is also called once more on shutdown.
+    /// A forgotten vote lets the node vote twice in one term. Role code calls this through
+    /// `commit_hard_state`, before it acts on a new term or vote.
     ///
-    /// # Contract
-    /// - Durable on return: after `Ok(())`, `load_hard_state` returns this state, even after a crash.
-    /// - The caller never lowers the term; this method does not check it.
-    ///
-    /// # Errors
-    /// Returns a fatal error if the log is poisoned or the metadata store write or flush fails.
-    /// The log is then marked poisoned and the node stops.
+    /// Errors are fatal: the log is poisoned and the node stops.
     fn save_hard_state(
         &self,
         hard_state: &crate::HardState,

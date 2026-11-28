@@ -52,14 +52,14 @@ async fn test_flush_after_write_performs_physical_sync() {
         previous = now;
     }
 
+    // The hard state must be on disk when `save_hard_state` returns: no `flush()` follows it.
     storage.save_hard_state(&HardState {
         current_term: 3,
         voted_for: None,
     })
     .unwrap();
-    storage.flush().unwrap();
     assert!(
         physical_syncs() > previous,
-        "hard state flush did not sync (sync samples stayed at {previous})"
+        "save_hard_state did not sync (sync samples stayed at {previous})"
     );
 }

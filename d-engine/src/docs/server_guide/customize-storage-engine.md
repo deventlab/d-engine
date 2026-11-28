@@ -32,7 +32,7 @@ impl StorageEngine for CustomStorageEngine {
     }
 
     fn save_hard_state(&self, state: &HardState) -> Result<(), Error> {
-        // Persist the hard state (term and vote); it is made durable by the next flush()
+        // Persist the hard state (term and vote) and make it durable before returning
         Ok(())
     }
 
@@ -58,8 +58,8 @@ impl StorageEngine for CustomStorageEngine {
   only once it returns `Ok`. If `flush()` returns before the data is on stable storage, a power
   loss can discard writes the cluster already acknowledged. If your backend already syncs inside
   each write (for example a store that fsyncs on every commit), `flush()` returns `Ok(())`.
-- **Hard state**: `save_hard_state()` is always followed by `flush()` before the node answers a
-  vote or an AppendEntries that changed the term, so both must make the hard state durable
+- **Hard state**: `save_hard_state()` must be durable when it returns. The node answers a vote
+  right after it and does not call `flush()` for it
 - **Consistency**: Maintain exactly-once semantics for log entries
 - **Performance**: Target >100k ops/sec for log persistence. Do not call `fsync` inside
   `persist_entries()`—the framework batches entries and calls `flush()` once per batch,
@@ -79,7 +79,7 @@ impl StorageEngine for CustomStorageEngine {
 | `truncate()`         | Remove entries from index                                                                                       | <100ms                 |
 | `save_hard_state()`  | Persist term/vote state (durable after the next `flush()`)                                                      | High - atomic required |
 | `load_hard_state()`  | Load persisted term/vote state                                                                                  | High                   |
-| `flush()`            | Make log entries and the hard state durable; required, `Ok(())` if writes are already durable                   | Varies by backend      |
+| `flush()`            | Make log entries durable; required, `Ok(())` if writes are already durable                                      | Varies by backend      |
 | `last_index()`       | Get highest persisted index                                                                                     | <100μs                 |
 
 ## 4. Testing Your Implementation

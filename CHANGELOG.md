@@ -69,6 +69,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- **⚠️ `save_hard_state` is durable on return** (#470): the engine no longer calls `flush()` after saving the term and vote, so a `StorageEngine` must sync the hard state inside `save_hard_state`. The file engine already did; RocksDB now writes it with a synced write. The sled example also read the hard state from the wrong tree and never recovered it after a restart; fixed.
+
 - **⚠️ Contract test suites move to the `test-suite` feature**: `d_engine::storage_engine_test` and `d_engine::state_machine_test` used to need `__test_support`, which also pulled in the engine's internal mocks. Enable `features = ["test-suite"]` in `[dev-dependencies]` instead. The suites are now documented on docs.rs.
 
 - **⚠️ Wire protocol is not compatible with v0.2.4**: `ClientResponse.metadata` moved from field 4 to 5 (field 4 is now `scan_data`); `HandleClientScan` returns `ClientResponse` (the `ScanResponse` message is now `ScanResults`); the `ChunkStatus` values are renumbered with `CHUNK_STATUS_UNSPECIFIED = 0`; `WriteCommand.Insert.ttl_secs` (field 3) is reserved; new RPC `PreVote`. Do not run v0.2.4 and v0.3.0 nodes or clients together. See `MIGRATION_GUIDE.md`.

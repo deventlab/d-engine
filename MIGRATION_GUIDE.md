@@ -83,14 +83,14 @@ The Raft log and the hard state (current term and vote) are one trait now. Imple
 | `type LogStore`, `fn log_store()`, `type MetaStore` and `fn meta_store()` in your `StorageEngine` | Delete them |
 | `engine.log_store().persist_entries(..)` and similar calls | Call the method on the engine: `engine.persist_entries(..)` |
 | `FileLogStore` or `RocksDBLogStore` | Use `FileStorageEngine` or `RocksDBStorageEngine` |
-| `flush()` left to its default | Implement it. Make log entries and the hard state durable; `Ok(())` if your writes already are |
+| `flush()` left to its default | Implement it. Make log entries durable; `Ok(())` if your writes already are |
 | `flush_async()` | Delete it. The engine never called it |
 | `reset()` | Delete it. The engine never called it |
 | `replace_range()` | Delete it. The engine now calls `truncate` then `persist_entries`; `truncate` past the last entry must leave `last_index` unchanged |
 | `is_write_durable()` returning `false` | Delete it. `flush()` already does the sync |
 | `is_write_durable()` returning `true` | Delete it, and make `flush()` return `Ok(())`: your writes are already on disk |
 
-`save_hard_state` is followed by `flush()` before the node answers a vote, so `flush()` must cover the hard state.
+`save_hard_state` must be durable when it returns: the node answers a vote right after it and no `flush()` follows. Sync the write inside `save_hard_state`.
 
 **Tests.** `StorageEngineBuilder::build()` returns an engine on new, empty storage. Implement the new `reopen()` to restart the same storage.
 

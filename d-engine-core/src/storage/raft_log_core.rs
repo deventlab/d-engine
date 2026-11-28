@@ -536,13 +536,10 @@ where
         if self.is_poisoned() {
             return Err(Error::Fatal("raft log storage is poisoned".into()));
         }
-        self.storage
-            .save_hard_state(hard_state)
-            .and_then(|()| self.storage.flush())
-            .inspect_err(|e| {
-                error!(?self.node_id, "save_hard_state failed (fatal): {e:?}");
-                self.mark_poisoned_and_notify(format!("save_hard_state failed: {e:?}"));
-            })
+        self.storage.save_hard_state(hard_state).inspect_err(|e| {
+            error!(?self.node_id, "save_hard_state failed (fatal): {e:?}");
+            self.mark_poisoned_and_notify(format!("save_hard_state failed: {e:?}"));
+        })
     }
 
     async fn close(&self) {

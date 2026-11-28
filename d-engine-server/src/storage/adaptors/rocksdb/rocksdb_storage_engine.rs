@@ -291,8 +291,10 @@ impl StorageEngine for RocksDBStorageEngine {
 
         let serialized = bincode::serialize(state).map_err(StorageError::BincodeError)?;
 
+        let mut write_opts = WriteOptions::default();
+        write_opts.set_sync(true);
         self.db
-            .put_cf(&cf, HARD_STATE_KEY, serialized)
+            .put_cf_opt(&cf, HARD_STATE_KEY, serialized, &write_opts)
             .map_err(|e| StorageError::DbError(e.to_string()))?;
         Ok(())
     }

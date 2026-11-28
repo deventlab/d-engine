@@ -518,6 +518,32 @@ async fn test_save_hard_state_failure_poisons() {
     );
 }
 
+/// `save_hard_state()` is durable when the storage engine's own `save_hard_state` returns, so the
+/// raft log must not follow it with a `flush()` of the whole store.
+///
+/// A vote is saved on the single-threaded Raft loop. An extra `flush()` there syncs the entire log
+/// as well, which costs a second fsync on every vote for engines whose hard-state write is already
+/// synced, and it hides the contract: an engine that left the hard state unsynced would still pass.
+#[tokio::test]
+async fn test_save_hard_state_does_not_flush_the_store() {
+    let (storage, flushes) =
+        MockStorageEngine::with_flush_counter("save_hard_state_does_not_flush".into());
+    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 5000);
+
+    raft_log
+        .save_hard_state(&HardState {
+            current_term: 1,
+            voted_for: None,
+        })
+        .unwrap();
+
+    assert_eq!(
+        flushes.load(Ordering::SeqCst),
+        0,
+        "save_hard_state must rely on the engine's own durable write, not on flush()"
+    );
+}
+
 /// Once already poisoned, `save_hard_state()` must be rejected immediately
 /// without ever calling `storage.save_hard_state()`.
 #[tokio::test]
@@ -904,101 +930,5 @@ async fn test_cold_start_persist_frontier_starts_past_durable_index() {
         calls.iter().flatten().all(|&idx| idx >= 6),
         "cold start: the first persist must scan from durable_index+1 (6), never \
          re-scan already-durable entry 5. Got: {calls:?}"
-    );
-}
-
-/// `save_hard_state()` must make term and vote durable BEFORE it returns.
-///
-/// Raft requires currentTerm and votedFor on stable storage before a node answers a vote
-/// request: a node that grants a vote, crashes and forgets it can vote again in the same term,
-/// and two candidates can each collect a majority (two leaders in one term).
-///
-/// The RocksDB engine opens with `manual_wal_flush`, so a plain `put` stays in the WAL buffer
-/// until someone calls `flush_wal`; the engine's `flush()` is that barrier. A vote answered
-/// between two log fsyncs, or while the node is idle (no log writes at all), is not durable
-/// without it.
-///
-/// Expected:
-/// - The store is flushed after the hard state is saved, before the call returns.
-#[tokio::test]
-async fn test_save_hard_state_flushes_before_returning() {
-    let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
-
-    let mut mock = MockStorageEngine::new();
-    mock.expect_last_index().returning(|| 0);
-    mock.expect_persist_entries().returning(|_| Ok(()));
-    mock.expect_truncate().returning(|_| Ok(()));
-    mock.expect_get_entries().returning(|_| Ok(vec![]));
-    mock.expect_purge().returning(|_| Ok(()));
-    mock.expect_load_purge_boundary().returning(|| Ok(None));
-
-    let saved = Arc::clone(&events);
-    mock.expect_save_hard_state().returning(move |_| {
-        saved.lock().unwrap().push("save");
-        Ok(())
-    });
-    let flushed = Arc::clone(&events);
-    mock.expect_flush().returning(move || {
-        flushed.lock().unwrap().push("flush");
-        Ok(())
-    });
-    mock.expect_load_hard_state().returning(|| Ok(None));
-
-    let storage = Arc::new(mock);
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
-
-    raft_log
-        .save_hard_state(&HardState {
-            current_term: 5,
-            voted_for: Some(d_engine_proto::server::election::VotedFor {
-                voted_for_id: 2,
-                voted_for_term: 5,
-                committed: false,
-            }),
-        })
-        .unwrap();
-
-    assert_eq!(
-        *events.lock().unwrap(),
-        vec!["save", "flush"],
-        "the vote must be flushed to stable storage before save_hard_state returns"
-    );
-}
-
-/// A failed flush of the hard state is fatal, exactly like a failed write of it.
-///
-/// If the fsync that makes a vote durable fails, the node must not answer the vote request as if
-/// it had been recorded: it could crash, forget the vote, and vote again in the same term.
-///
-/// Expected:
-/// - `save_hard_state()` returns an error and the log is poisoned (the Raft loop is told to exit).
-#[tokio::test]
-async fn test_save_hard_state_flush_failure_poisons() {
-    let mut mock = MockStorageEngine::new();
-    mock.expect_last_index().returning(|| 0);
-    mock.expect_persist_entries().returning(|_| Ok(()));
-    mock.expect_get_entries().returning(|_| Ok(vec![]));
-    mock.expect_load_purge_boundary().returning(|| Ok(None));
-
-    mock.expect_save_hard_state().returning(|_| Ok(()));
-    mock.expect_load_hard_state().returning(|| Ok(None));
-    mock.expect_flush()
-        .returning(|| Err(crate::StorageError::DbError("fsync failed".to_string()).into()));
-
-    let storage = Arc::new(mock);
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
-
-    let result = raft_log.save_hard_state(&HardState {
-        current_term: 5,
-        voted_for: None,
-    });
-
-    assert!(
-        result.is_err(),
-        "a failed flush of the vote must surface as an error"
-    );
-    assert!(
-        raft_log.is_poisoned(),
-        "a failed flush of the vote must poison the log"
     );
 }

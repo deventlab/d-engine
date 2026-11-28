@@ -63,8 +63,8 @@ pub trait StorageEngine: Send + Sync + 'static {
 
     /// Persist the hard state (current term and votedFor).
     ///
-    /// It becomes durable with the next `flush()`: the engine calls `save_hard_state` and then
-    /// `flush()` before it answers a vote or an AppendEntries that changed the term.
+    /// The write must be durable when this returns: the node answers a vote right after it, and
+    /// no `flush()` follows. A vote lost in a crash lets the node vote twice in one term.
     fn save_hard_state(
         &self,
         state: &HardState,
@@ -73,7 +73,7 @@ pub trait StorageEngine: Send + Sync + 'static {
     /// Load the persisted hard state, or `None` on a node that has never saved one.
     fn load_hard_state(&self) -> Result<Option<HardState>, Error>;
 
-    /// Make everything written so far durable: log entries and the hard state.
+    /// Make every log entry written so far durable.
     ///
     /// The engine calls it before it answers an RPC that depends on what was written. A store
     /// whose writes are already durable when they return still implements it, as `Ok(())`.

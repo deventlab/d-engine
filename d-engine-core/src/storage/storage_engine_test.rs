@@ -93,6 +93,7 @@ impl StorageEngineTestSuite {
         Self::test_truncate_durability(&builder).await?;
         Self::test_purge_durability(&builder).await?;
         Self::test_flush_makes_log_and_hard_state_survive_a_crash(&builder).await?;
+        Self::test_save_hard_state_survives_a_crash_without_flush(&builder).await?;
 
         builder.cleanup().await?;
         Ok(())
@@ -412,6 +413,39 @@ impl StorageEngineTestSuite {
             Some(3),
             "the vote must survive a crash"
         );
+        Ok(())
+    }
+
+    /// The hard state is durable when `save_hard_state` returns: no `flush()` follows it.
+    ///
+    /// A node answers a vote right after saving it. If the vote were still in a write buffer of
+    /// the process when the node is killed, it would restart with an older term and could vote
+    /// twice in one term. The node is killed here without `flush()`, `close()` or drop.
+    ///
+    /// Skipped, with a message, when the builder does not implement
+    /// [`StorageEngineBuilder::build_from_crash_image`]. Like the test above, it does not prove
+    /// that the data survives a power loss.
+    pub async fn test_save_hard_state_survives_a_crash_without_flush<B: StorageEngineBuilder>(
+        builder: &B
+    ) -> Result<(), Error> {
+        let engine = builder.build().await?;
+        engine.save_hard_state(&create_test_hard_state(9, Some((2, 9))))?;
+
+        // The node is killed here: no flush(), no close(), no drop.
+        let Some(restarted) = builder.build_from_crash_image().await? else {
+            eprintln!("crash image not supported by this builder; crash test skipped");
+            return Ok(());
+        };
+        let hard_state = restarted.load_hard_state()?.expect(
+            "save_hard_state must write the hard state out of the process before it returns",
+        );
+        assert_eq!(hard_state.current_term, 9, "the term must survive a crash");
+        assert_eq!(
+            hard_state.voted_for.as_ref().map(|v| v.voted_for_id),
+            Some(2),
+            "the vote must survive a crash"
+        );
+        drop(engine);
         Ok(())
     }
 

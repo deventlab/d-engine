@@ -261,9 +261,9 @@ impl StorageEngine for RaftEngineStorage {
         batch
             .put(META_REGION_ID, HARD_STATE_KEY.to_vec(), bytes)
             .map_err(|e| StorageError::LogStorage(e.to_string()))?;
-        // Not synced here: the caller calls `flush()` right after this call.
+        // Synced here: the vote must be on disk before this returns, and no `flush()` follows.
         self.engine
-            .write(&mut batch, false)
+            .write(&mut batch, true)
             .map_err(|e| StorageError::LogStorage(e.to_string()))?;
         Ok(())
     }
