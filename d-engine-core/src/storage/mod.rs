@@ -13,10 +13,10 @@ pub use storage_engine::*;
 
 #[cfg(test)]
 mod snapshot_path_manager_test;
-#[cfg(any(test, feature = "__test_support"))]
-#[doc(hidden)]
+/// Contract test suite for custom [`StateMachine`] implementations (feature `test-suite`).
+#[cfg(any(test, feature = "test-suite"))]
 pub mod state_machine_test;
 
-#[cfg(any(test, feature = "__test_support"))]
-#[doc(hidden)]
+/// Contract test suite for custom [`StorageEngine`] implementations (feature `test-suite`).
+#[cfg(any(test, feature = "test-suite"))]
 pub mod storage_engine_test;

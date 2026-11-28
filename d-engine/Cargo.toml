@@ -20,7 +20,7 @@ readme = "../README.md"
 
 [package.metadata.docs.rs]
 # Enable all user-facing features (default already includes server + rocksdb)
-features = ["client", "server", "rocksdb", "watch"]
+features = ["client", "server", "rocksdb", "watch", "test-suite"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [package.metadata.release]
@@ -35,6 +35,8 @@ rocksdb = ["server", "d-engine-server/rocksdb"]
 watch = ["server", "d-engine-server/watch"]
 # Enables `d_engine::state_machine_test` and `d_engine::storage_engine_test`.
 # Add to `[dev-dependencies]` when implementing and testing custom state machines or storage engines.
+test-suite = ["server", "d-engine-server/test-suite"]
+# Internal: mocks and test hooks shared inside this workspace. Not a public API.
 __test_support = ["server", "d-engine-server/__test_support"]
 
 [lib]

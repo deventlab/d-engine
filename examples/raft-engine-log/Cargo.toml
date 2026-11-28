@@ -32,8 +32,8 @@ serde_json = "1"
 toml = "0.8"
 
 [dev-dependencies]
-# `__test_support` exposes d_engine::storage_engine_test, the shared contract suite.
-d-engine = { path = "../../d-engine", features = ["__test_support"] }
+# `test-suite` exposes d_engine::storage_engine_test, the shared contract suite.
+d-engine = { path = "../../d-engine", features = ["test-suite"] }
 tempfile = "3"
 # Same major as the one raft-engine registers its metrics in, so both share one registry.
 prometheus = "0.13"

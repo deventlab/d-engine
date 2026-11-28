@@ -94,6 +94,8 @@ The Raft log and the hard state (current term and vote) are one trait now. Imple
 
 **Tests.** `StorageEngineBuilder::build()` returns an engine on new, empty storage. Implement the new `reopen()` to restart the same storage.
 
+**Test suite feature.** If your `[dev-dependencies]` enable `__test_support` to reach `d_engine::storage_engine_test` or `d_engine::state_machine_test`, enable `test-suite` instead.
+
 ## Upgrading to v0.3.0: RocksDB unified mode removed
 
 If you never set `[storage] unified_db = true`, nothing changes: delete the `[storage]` section if you have one, it is ignored.

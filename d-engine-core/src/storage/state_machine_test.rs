@@ -1535,7 +1535,7 @@ impl StateMachineTestSuite {
 
     /// Verify that get_multi preserves input key order in its output.
     ///
-    /// The caller maps result[i] back to keys[i] without a key lookup.
+    /// The caller maps `result[i]` back to `keys[i]` without a key lookup.
     /// Any reordering silently breaks that mapping.
     pub async fn test_get_multi_returns_values_in_key_order(
         sm: Arc<dyn StateMachine>

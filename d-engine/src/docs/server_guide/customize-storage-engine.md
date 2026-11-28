@@ -84,7 +84,12 @@ impl StorageEngine for CustomStorageEngine {
 
 ## 4. Testing Your Implementation
 
-Use the standardized test suite to ensure compatibility:
+Use the standardized test suite to ensure compatibility. Enable the `test-suite` feature in your `[dev-dependencies]`:
+
+```toml
+[dev-dependencies]
+d-engine = { version = "0.3", features = ["test-suite"] }
+```
 
 ```rust,ignore
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -126,25 +131,11 @@ impl CustomStorageEngineBuilder {
 
 #[tokio::test]
 async fn test_custom_storage_engine() -> Result<(), Error> {
-    let builder = CustomStorageEngineBuilder::new();
+    let builder = CustomStorageEngineBuilder {
+        temp_dir: TempDir::new()?,
+        builds: AtomicUsize::new(0),
+    };
     StorageEngineTestSuite::run_all_tests(builder).await
-}
-
-#[tokio::test]
-async fn test_performance() -> Result<(), Error> {
-    let builder = CustomStorageEngineBuilder::new();
-    let engine = builder.build().await?;
-    // Performance test: persist 10,000 entries
-    let start = std::time::Instant::now();
-    let entries = (1..=10000)
-        .map(|i| create_test_entry(i, i))
-        .collect();
-
-    engine.persist_entries(entries).await?;
-    let duration = start.elapsed();
-
-    assert!(duration.as_millis() < 1000, "Should persist 10k entries in <1s");
-    Ok(())
 }
 
 ```
