@@ -120,14 +120,14 @@ git push --force-with-lease
 
 ### What We Look For
 
-✅ **Good PRs:**
+**Good PRs:**
 
 - Fix bugs with reproduction tests
 - Improve documentation clarity
 - Add test coverage
 - Performance improvements with benchmark proof
 
-❌ **Common Issues:**
+**Common Issues:**
 
 - No prior discussion for features
 - Solves only your specific edge case

@@ -116,10 +116,10 @@ async fn test_no_quorum_ack_does_not_advance_lease_deadline() {
 /// Config: election_timeout_min=150ms, lease_duration_ms=140ms, RTT=10ms.
 ///
 /// old impl: effective deadline = send_ts + RTT + 140 = send_ts + 150
-///           = earliest possible election time  →  invariant broken ❌
+///           = earliest possible election time  →  invariant broken
 ///
 /// new impl: effective deadline = send_ts + 140
-///           < send_ts + 150 (earliest election)  →  invariant holds ✅
+///           < send_ts + 150 (earliest election)  →  invariant holds
 #[test]
 fn test_new_impl_preserves_election_timeout_invariant_old_impl_violates_it() {
     let election_timeout_min = 150u64;

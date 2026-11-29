@@ -11,7 +11,7 @@ This example shows how to use **d-engine in Standalone Mode** - where d-engine r
 d-engine supports two integration modes:
 
 - **Embedded Mode**: d-engine runs inside your Rust application (ultra-low latency, <0.1ms)
-- **Standalone Mode** ⭐ **(this example)**: d-engine runs as a separate server (language-agnostic, gRPC API)
+- **Standalone Mode** **(this example)**: d-engine runs as a separate server (language-agnostic, gRPC API)
 
 ---
 

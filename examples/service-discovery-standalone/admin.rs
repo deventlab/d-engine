@@ -83,7 +83,7 @@ async fn main() -> Result<()> {
                 .await
                 .map_err(|e| anyhow::anyhow!("Put failed: {e:?}"))?;
 
-            println!("✓ Registered: {key} -> {endpoint}");
+            println!("Registered: {key} -> {endpoint}");
         }
 
         Commands::Unregister { name, instance } => {
@@ -91,7 +91,7 @@ async fn main() -> Result<()> {
 
             client.delete(&key).await.map_err(|e| anyhow::anyhow!("Delete failed: {e:?}"))?;
 
-            println!("✓ Unregistered: {key}");
+            println!("Unregistered: {key}");
         }
 
         Commands::List { name } => {

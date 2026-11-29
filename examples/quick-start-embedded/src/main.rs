@@ -18,7 +18,7 @@ async fn main() -> std::result::Result<(), Box<dyn StdError>> {
         )
         .init();
 
-    println!("🚀 Starting d-engine...");
+    println!("Starting d-engine...");
 
     // Start embedded engine: data_dir is an explicit runtime argument (never
     // config-file-sourced), config file covers everything else.
@@ -27,7 +27,7 @@ async fn main() -> std::result::Result<(), Box<dyn StdError>> {
     // Wait for leader election (single-node: instant)
     let leader = engine.wait_ready(Duration::from_secs(5)).await?;
 
-    println!("✅ d-engine ready!");
+    println!("d-engine ready!");
     println!("   → Data directory: ./data/single-node");
     println!("   → Node ID: {}", leader.leader_id);
     println!("   → Listening on: 127.0.0.1:9081");
@@ -40,9 +40,9 @@ async fn main() -> std::result::Result<(), Box<dyn StdError>> {
     run_demo(client).await?;
 
     println!("─────────────────────────────────────");
-    println!("🛑 Shutting down...");
+    println!("Shutting down...");
     engine.stop().await?;
-    println!("✅ Stopped cleanly");
+    println!("Stopped cleanly");
 
     Ok(())
 }
@@ -56,7 +56,7 @@ async fn run_demo(client: Arc<DefaultEmbeddedClient>) -> std::result::Result<(),
         .put("workflow:status".as_bytes().to_vec(), b"running".to_vec())
         .await
         .map_err(|e| Box::new(e) as Box<dyn StdError>)?;
-    println!("   ✓ workflow:status = running");
+    println!("   workflow:status = running");
 
     // Read it back
     println!("2. Read workflow state");
@@ -65,7 +65,7 @@ async fn run_demo(client: Arc<DefaultEmbeddedClient>) -> std::result::Result<(),
         .await
         .map_err(|e| Box::new(e) as Box<dyn StdError>)?;
     if let Some(v) = value {
-        println!("   ✓ workflow:status = {}", String::from_utf8_lossy(&v));
+        println!("   workflow:status = {}", String::from_utf8_lossy(&v));
     }
 
     // Store multiple tasks
@@ -76,7 +76,7 @@ async fn run_demo(client: Arc<DefaultEmbeddedClient>) -> std::result::Result<(),
             .put(key.as_bytes().to_vec(), b"completed".to_vec())
             .await
             .map_err(|e| Box::new(e) as Box<dyn StdError>)?;
-        println!("   ✓ {key} stored");
+        println!("   {key} stored");
     }
 
     // Retrieve all tasks with linearizable reads
@@ -88,9 +88,9 @@ async fn run_demo(client: Arc<DefaultEmbeddedClient>) -> std::result::Result<(),
             .await
             .map_err(|e| Box::new(e) as Box<dyn StdError>)?
         {
-            println!("   ✓ {key} = {}", String::from_utf8_lossy(&v));
+            println!("   {key} = {}", String::from_utf8_lossy(&v));
         } else {
-            eprintln!("   ✗ Failed to read {key} (should never happen after successful PUT)");
+            eprintln!("   Failed to read {key} (should never happen after successful PUT)");
         }
     }
 

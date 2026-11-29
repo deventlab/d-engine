@@ -57,14 +57,14 @@ use crate::common::wait_for_stable_leader;
 /// - **Phase 6**: Verify node 4 status remains READ_ONLY (cannot be promoted to Voter)
 ///
 /// ## Key Verifications
-/// ✓ Node 4 successfully syncs historical + new data (read-only works)
-/// ✓ Node 4 does NOT affect quorum calculations (3 voters unchanged)
-/// ✓ Node 4 remains Learner forever (READ_ONLY status prevents auto-promotion)
-/// ✓ RPC communication works for read operations on Learner
-/// ✓ Cluster remains stable with READ_ONLY Learner node present
+/// Node 4 successfully syncs historical + new data (read-only works)
+/// Node 4 does NOT affect quorum calculations (3 voters unchanged)
+/// Node 4 remains Learner forever (READ_ONLY status prevents auto-promotion)
+/// RPC communication works for read operations on Learner
+/// Cluster remains stable with READ_ONLY Learner node present
 ///
 /// ## Conclusion
-/// **ReadOnly Learners are fully supported in Standalone/RPC mode** ✅
+/// **ReadOnly Learners are fully supported in Standalone/RPC mode**
 #[tokio::test]
 #[traced_test]
 #[ignore = "fails until #480: a snapshot does not carry the membership"]
@@ -121,7 +121,7 @@ async fn test_readonly_mode_learner_standalone() -> Result<(), ClientApiError> {
     for port in &ports[..3] {
         check_cluster_is_ready(&format!("127.0.0.1:{port}"), 10).await?;
     }
-    println!("[Phase 1] ✓ 3-node primary cluster ready with 3 voters\n");
+    println!("[Phase 1] 3-node primary cluster ready with 3 voters\n");
 
     // Phase 2: Write test data to primary cluster
     println!("[Phase 2] Writing test data to primary cluster...");
@@ -130,7 +130,7 @@ async fn test_readonly_mode_learner_standalone() -> Result<(), ClientApiError> {
     wait_for_stable_leader(client_manager.client()).await?;
     test_put_get(&mut client_manager, 1, 100).await?;
     test_put_get(&mut client_manager, 2, 101).await?;
-    println!("[Phase 2] ✓ Test data written via RPC (key1=100, key2=101)\n");
+    println!("[Phase 2] Test data written via RPC (key1=100, key2=101)\n");
 
     // Phase 3: Start node 4 as ReadOnly Learner
     println!("[Phase 3] Starting node 4 as standalone ReadOnly Learner...");
@@ -179,7 +179,7 @@ general_raft_timeout_duration_in_ms = 5000
     })
     .await
     .expect("node 4 did not sync key 1 within 10s");
-    println!("         ✓ Node 4 process started");
+    println!("         Node 4 process started");
 
     // Refresh client manager to get updated cluster membership
     println!("\n[DEBUG] Refreshing client manager to fetch latest cluster state...");
@@ -198,7 +198,7 @@ general_raft_timeout_duration_in_ms = 5000
     let leader_id = client_manager.list_leader_id().await?;
     println!("[DEBUG] Current leader ID: {leader_id:?}\n");
 
-    println!("[Phase 3] ✓ Node 4 joined cluster as READ_ONLY Learner\n");
+    println!("[Phase 3] Node 4 joined cluster as READ_ONLY Learner\n");
 
     // Phase 4: Verify node 4 can read all replicated data
     println!("[Phase 4] Verifying node 4 read-only capability...");
@@ -212,7 +212,7 @@ general_raft_timeout_duration_in_ms = 5000
     )
     .await?;
     assert_eq!(value1, 100, "Node 4 should have key1=100");
-    println!("         ✓ Node 4 successfully read key1=100 (historical data synced)");
+    println!("         Node 4 successfully read key1=100 (historical data synced)");
 
     let value2 = ClientManager::read_from_node(
         &node4_endpoint,
@@ -221,14 +221,14 @@ general_raft_timeout_duration_in_ms = 5000
     )
     .await?;
     assert_eq!(value2, 101, "Node 4 should have key2=101");
-    println!("         ✓ Node 4 successfully read key2=101 (historical data synced)");
-    println!("[Phase 4] ✓ Analytics node synced all historical data\n");
+    println!("         Node 4 successfully read key2=101 (historical data synced)");
+    println!("[Phase 4] Analytics node synced all historical data\n");
 
     // Phase 5: Verify ReadOnly Learner doesn't affect quorum
     println!("[Phase 5] Verifying cluster quorum remains unchanged...");
     // New write through primary cluster (should work with 2/3 voter quorum)
     test_put_get(&mut client_manager, 3, 102).await?;
-    println!("         ✓ New write succeeded through primary cluster");
+    println!("         New write succeeded through primary cluster");
 
     // Verify ReadOnly Learner receives the new data (poll — replication may lag).
     let value3 = retry_until(
@@ -248,8 +248,8 @@ general_raft_timeout_duration_in_ms = 5000
         value3, 102,
         "Node 4 should have received new write key3=102"
     );
-    println!("         ✓ ReadOnly Learner received new write (passive replication works)");
-    println!("[Phase 5] ✓ Quorum unaffected, ReadOnly Learner receives updates\n");
+    println!("         ReadOnly Learner received new write (passive replication works)");
+    println!("[Phase 5] Quorum unaffected, ReadOnly Learner receives updates\n");
 
     // Phase 6: Verify node 4 status remains READ_ONLY (never promoted)
     println!("[Phase 6] Verifying node 4 status remains READ_ONLY...");
@@ -280,20 +280,20 @@ general_raft_timeout_duration_in_ms = 5000
         d_engine_proto::common::NodeRole::Learner as i32, // LEARNER role
         "Node 4 should remain LEARNER role"
     );
-    println!("         ✓ Node 4 status verified as READ_ONLY (not promoted to Voter)");
-    println!("[Phase 6] ✓ ReadOnly Learner protection confirmed\n");
+    println!("         Node 4 status verified as READ_ONLY (not promoted to Voter)");
+    println!("[Phase 6] ReadOnly Learner protection confirmed\n");
 
     // Summary
     println!("╔════════════════════════════════════════════════════════════╗");
     println!("║ TEST RESULTS: READONLY LEARNER (RPC STANDALONE)           ║");
     println!("╠════════════════════════════════════════════════════════════╣");
-    println!("║ ✓ JoinCluster RPC successfully adds nodes dynamically    ║");
-    println!("║ ✓ Nodes can be added with LEARNER role (role=4)         ║");
-    println!("║ ✓ READ_ONLY status (status=2) prevents auto-promotion   ║");
-    println!("║ ✓ ReadOnly Learners receive all replicated data          ║");
-    println!("║ ✓ Quorum calculations exclude ReadOnly Learners          ║");
+    println!("║ JoinCluster RPC successfully adds nodes dynamically    ║");
+    println!("║ Nodes can be added with LEARNER role (role=4)         ║");
+    println!("║ READ_ONLY status (status=2) prevents auto-promotion   ║");
+    println!("║ ReadOnly Learners receive all replicated data          ║");
+    println!("║ Quorum calculations exclude ReadOnly Learners          ║");
     println!("║                                                            ║");
-    println!("║ CONCLUSION: ReadOnly Learners are FULLY SUPPORTED ✅     ║");
+    println!("║ CONCLUSION: ReadOnly Learners are FULLY SUPPORTED     ║");
     println!("║             Permanent Analytics nodes work correctly      ║");
     println!("║             in Standalone/RPC mode                        ║");
     println!("╚════════════════════════════════════════════════════════════╝\n");

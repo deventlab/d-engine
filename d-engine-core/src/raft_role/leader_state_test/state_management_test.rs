@@ -65,7 +65,7 @@ fn test_state_size() {
     // Soft guideline: Keep under 512 bytes (cache-friendly)
     // If significantly larger, consider moving large fields to heap
     if size > 512 {
-        eprintln!("⚠️  WARNING: LeaderState is now {size} bytes (exceeds 512 byte guideline)");
+        eprintln!("WARNING: LeaderState is now {size} bytes (exceeds 512 byte guideline)");
         eprintln!("Consider moving large fields to heap allocation (Box/Arc)");
         eprintln!("This is a warning, not a failure - review if growth is justified");
     }

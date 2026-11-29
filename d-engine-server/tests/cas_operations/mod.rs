@@ -34,12 +34,12 @@
 //!
 //! ## Integration Modes
 //!
-//! - ✅ **Embedded Mode**: In-process EmbeddedClient
+//! - **Embedded Mode**: In-process EmbeddedClient
 //!   - `distributed_lock_embedded.rs` - Multi-client lock competition
 //!   - `snapshot_recovery_embedded.rs` - CAS state recovered from a node's own snapshot
 //!   - `leader_failover_cas_embedded.rs` - CAS atomicity during leader crash
 //!
-//! - ✅ **Standalone Mode**: gRPC GrpcClient
+//! - **Standalone Mode**: gRPC GrpcClient
 //!   - `distributed_lock_standalone.rs` - Remote lock competition
 //!   - `leader_failover_cas_standalone.rs` - gRPC retry logic during failover
 //!

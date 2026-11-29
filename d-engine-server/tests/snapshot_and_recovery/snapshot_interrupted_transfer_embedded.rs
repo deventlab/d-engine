@@ -44,9 +44,9 @@ use crate::common::wait_for_snapshot;
 ///
 /// ## Expected Results
 ///
-/// ✅ Learner successfully applies snapshot despite stale temp file
-/// ✅ All 150 entries present with correct values
-/// ✅ `temp-snapshot.part.tar.gz` replaced — no corruption
+/// Learner successfully applies snapshot despite stale temp file
+/// All 150 entries present with correct values
+/// `temp-snapshot.part.tar.gz` replaced — no corruption
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[traced_test]
 #[serial]

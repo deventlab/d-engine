@@ -855,14 +855,14 @@ election_timeout_max_ms = 3000
 
                 match event_result {
                     Ok(Some(_)) => {
-                        println!("✅ Watch event RECEIVED (expected!)");
+                        println!("Watch event RECEIVED (expected!)");
                     }
                     Ok(None) => {
-                        println!("❌ Watch channel closed (unexpected)");
+                        println!("Watch channel closed (unexpected)");
                         panic!("Watch channel should not be closed");
                     }
                     Err(_) => {
-                        println!("❌ Watch event TIMEOUT (unexpected)");
+                        println!("Watch event TIMEOUT (unexpected)");
                         panic!("Watch event should have been received");
                     }
                 }

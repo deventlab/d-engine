@@ -104,14 +104,14 @@ The prefix must start and end with `/`, e.g. `/services/payment/`.
 prefix = "/services/payment/"
 
 FIRES for:
-  /services/payment/node1      ✅ child key
-  /services/payment/node2      ✅ child key
-  /services/payment/node1/sub  ✅ deeper child
+  /services/payment/node1      child key
+  /services/payment/node2      child key
+  /services/payment/node1/sub  deeper child
 
 DOES NOT fire for:
-  /services/payment            ❌ missing trailing slash - exact key, not a child
-  /services/                   ❌ different prefix level
-  /services/paymentextra/node  ❌ different namespace
+  /services/payment            missing trailing slash - exact key, not a child
+  /services/                   different prefix level
+  /services/paymentextra/node  different namespace
 ```
 
 ### Reconnection pattern (zero race window)
@@ -370,16 +370,16 @@ Write → Raft Consensus → StateMachine.apply() → broadcast::send()
 
 **Key Guarantees**:
 
-- ✅ Only **committed** writes trigger watch events (no "dirty" reads)
-- ✅ Events are delivered **in order** (sequential apply + FIFO broadcast)
-- ✅ Events work on **all nodes** (Follower watchers receive events via local apply)
-- ✅ **No duplicate events** (each apply_index triggers exactly once)
+- Only **committed** writes trigger watch events (no "dirty" reads)
+- Events are delivered **in order** (sequential apply + FIFO broadcast)
+- Events work on **all nodes** (Follower watchers receive events via local apply)
+- **No duplicate events** (each apply_index triggers exactly once)
 
 **What Watch Does NOT Guarantee**:
 
-- ❌ At-least-once delivery (events can be lost if client disconnects)
-- ❌ Exactly-once processing (clients must implement idempotency)
-- ❌ Persistence (events are in-memory only, not stored)
+- At-least-once delivery (events can be lost if client disconnects)
+- Exactly-once processing (clients must implement idempotency)
+- Persistence (events are in-memory only, not stored)
 
 ### Embedded Mode: Engine Crash Behavior
 
@@ -504,7 +504,7 @@ Network Partition Example:
 5. Partition heals
 6. Node2 catches up via Raft log replay
 7. Node2's StateMachine applies "key=value"
-8. Watcher on Node2 receives event ✅
+8. Watcher on Node2 receives event 
 ```
 
 **Key Insight**: Watchers on partitioned nodes will **not** receive "dirty" events during partition. They receive events **only after** Raft log is replicated and applied locally.

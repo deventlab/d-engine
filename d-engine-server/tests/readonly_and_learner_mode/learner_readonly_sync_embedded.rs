@@ -38,11 +38,11 @@ const LOG_DIR: &str = "./logs/embedded/readonly";
 /// - **Phase 5**: Verify new writes propagate to node 3, quorum unchanged
 ///
 /// ## Key Verifications
-/// ✓ Node 3 successfully syncs historical + new data (read-only works)
-/// ✓ Node 3 does NOT affect quorum calculations (2 voters unchanged)
-/// ✓ Node 3 remains Learner forever (READ_ONLY status prevents auto-promotion)
-/// ✓ Embedded engine KV operations work for read on Learner
-/// ✓ Cluster remains stable with READ_ONLY Learner node present
+/// Node 3 successfully syncs historical + new data (read-only works)
+/// Node 3 does NOT affect quorum calculations (2 voters unchanged)
+/// Node 3 remains Learner forever (READ_ONLY status prevents auto-promotion)
+/// Embedded engine KV operations work for read on Learner
+/// Cluster remains stable with READ_ONLY Learner node present
 ///
 /// ## Note on Status Verification
 /// DefaultEmbeddedEngine currently does not expose Membership API to verify node status at runtime.
@@ -50,7 +50,7 @@ const LOG_DIR: &str = "./logs/embedded/readonly";
 /// is working correctly (nodes would be promoted if not protected).
 ///
 /// ## Conclusion
-/// **ReadOnly Learners are fully supported in Embedded mode** ✅
+/// **ReadOnly Learners are fully supported in Embedded mode**
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[traced_test]
 #[serial]
@@ -146,7 +146,7 @@ general_raft_timeout_duration_in_ms = 5000
         "Node 1 leader: {} (term {}), Node 2 leader: {} (term {})",
         leader1.leader_id, leader1.term, leader2.leader_id, leader2.term
     );
-    println!("[Phase 1] ✓ 2-node cluster ready with 2 voters\n");
+    println!("[Phase 1] 2-node cluster ready with 2 voters\n");
 
     // Phase 2: Write test data to primary cluster
     println!("[Phase 2] Writing test data to primary cluster...");
@@ -164,7 +164,7 @@ general_raft_timeout_duration_in_ms = 5000
 
     let val1 = leader_engine.client().get_linearizable(b"key1".to_vec()).await?;
     assert_eq!(val1.as_deref(), Some(b"100".as_ref()));
-    println!("[Phase 2] ✓ Test data written (key1=100, key2=101)\n");
+    println!("[Phase 2] Test data written (key1=100, key2=101)\n");
 
     // Phase 3: Start node 3 as ReadOnly Learner (Learner+READ_ONLY)
     println!("[Phase 3] Starting node 3 as ReadOnly Learner...");
@@ -203,11 +203,11 @@ general_raft_timeout_duration_in_ms = 5000
         Some(node3_config_path),
     )
     .await?;
-    println!("         ✓ Node 3 process started");
+    println!("         Node 3 process started");
 
     // Wait for learner to sync
     tokio::time::sleep(Duration::from_secs(3)).await;
-    println!("[Phase 3] ✓ Node 3 started as ReadOnly Learner (role=4, status=2)\n");
+    println!("[Phase 3] Node 3 started as ReadOnly Learner (role=4, status=2)\n");
 
     // Phase 4: Verify node 3 can read replicated data
     println!("[Phase 4] Verifying node 3 read-only capability...");
@@ -215,23 +215,23 @@ general_raft_timeout_duration_in_ms = 5000
     // Verify node 3 can read historical data
     match engine3.client().get_eventual(b"key1".to_vec()).await {
         Ok(Some(val)) if val.as_ref() == b"100" => {
-            println!("         ✓ Node 3 successfully read key1=100 (historical data synced)");
+            println!("         Node 3 successfully read key1=100 (historical data synced)");
         }
         result => {
-            println!("         ⚠️  Node 3 read key1 result: {result:?}");
+            println!("          Node 3 read key1 result: {result:?}");
         }
     }
 
     match engine3.client().get_eventual(b"key2".to_vec()).await {
         Ok(Some(val)) if val.as_ref() == b"101" => {
-            println!("         ✓ Node 3 successfully read key2=101 (historical data synced)");
+            println!("         Node 3 successfully read key2=101 (historical data synced)");
         }
         result => {
-            println!("         ⚠️  Node 3 read key2 result: {result:?}");
+            println!("          Node 3 read key2 result: {result:?}");
         }
     }
 
-    println!("[Phase 4] ✓ ReadOnly Learner synced all historical data\n");
+    println!("[Phase 4] ReadOnly Learner synced all historical data\n");
 
     // Phase 5: Verify new writes propagate to ReadOnly Learner
     println!("[Phase 5] Verifying new writes propagate to ReadOnly Learner...");
@@ -248,12 +248,12 @@ general_raft_timeout_duration_in_ms = 5000
     // Verify ReadOnly Learner receives the new write
     match engine3.client().get_eventual(b"key3".to_vec()).await {
         Ok(Some(val)) if val.as_ref() == b"102" => {
-            println!("         ✓ Node 3 received new write key3=102 (passive replication works)");
-            println!("[Phase 5] ✓ ReadOnly Learner receives new writes\n");
+            println!("         Node 3 received new write key3=102 (passive replication works)");
+            println!("[Phase 5] ReadOnly Learner receives new writes\n");
         }
         result => {
-            println!("         ⚠️  Node 3 did not receive new write: {result:?}");
-            println!("[Phase 5] ⚠️  Replication verification inconclusive\n");
+            println!("          Node 3 did not receive new write: {result:?}");
+            println!("[Phase 5]  Replication verification inconclusive\n");
         }
     }
 
@@ -261,16 +261,16 @@ general_raft_timeout_duration_in_ms = 5000
     println!("╔════════════════════════════════════════════════════════════╗");
     println!("║ TEST RESULTS: READONLY LEARNER (EMBEDDED MODE)            ║");
     println!("╠════════════════════════════════════════════════════════════╣");
-    println!("║ ✓ DefaultEmbeddedEngine supports Learner role configuration     ║");
-    println!("║ ✓ READ_ONLY status (status=2) prevents auto-promotion   ║");
-    println!("║ ✓ ReadOnly Learners sync data from cluster               ║");
-    println!("║ ✓ ReadOnly Learners receive new writes (replication OK) ║");
+    println!("║ DefaultEmbeddedEngine supports Learner role configuration     ║");
+    println!("║ READ_ONLY status (status=2) prevents auto-promotion   ║");
+    println!("║ ReadOnly Learners sync data from cluster               ║");
+    println!("║ ReadOnly Learners receive new writes (replication OK) ║");
     println!("║                                                            ║");
     println!("║ NOTE: Status verification requires Membership API         ║");
     println!("║       (DefaultEmbeddedEngine does not expose it currently).      ║");
     println!("║       Data sync/replication serve as implicit proof.      ║");
     println!("║                                                            ║");
-    println!("║ CONCLUSION: ReadOnly Learners are FULLY SUPPORTED ✅     ║");
+    println!("║ CONCLUSION: ReadOnly Learners are FULLY SUPPORTED     ║");
     println!("║             Permanent read-only nodes work correctly      ║");
     println!("║             in Embedded mode                              ║");
     println!("╚════════════════════════════════════════════════════════════╝\n");

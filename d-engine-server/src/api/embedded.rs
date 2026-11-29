@@ -28,9 +28,9 @@
 //!
 //! ## What Applications Must Handle
 //!
-//! - ❌ Request routing (follower → leader forwarding)
-//! - ❌ Load balancing across nodes
-//! - ❌ Health check endpoints for load balancers
+//! - Request routing (follower → leader forwarding)
+//! - Load balancing across nodes
+//! - Health check endpoints for load balancers
 //!
 //! ## Integration Patterns
 //!

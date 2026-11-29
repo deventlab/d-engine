@@ -42,10 +42,10 @@ The following table describes which nodes participate in benchmarks based on ope
 
 | Operation Type        | Leader Node      | Follower Nodes        | Notes                                      |
 | --------------------- | ---------------- | --------------------- | ------------------------------------------ |
-| **Write (put)**       | ✅ Run benchmark | ⏸️ Idle (wait Ctrl+C) | Only Leader accepts writes (Raft protocol) |
-| **Linearizable Read** | ✅ Run benchmark | ⏸️ Idle (wait Ctrl+C) | Requires Leader to ensure linearizability  |
-| **LeaseRead**         | ✅ Run benchmark | ⏸️ Idle (wait Ctrl+C) | Requires Leader for lease-based reads      |
-| **Eventual Read**     | ✅ Run benchmark | ✅ Run benchmark      | Simulates load balancing across all nodes  |
+| **Write (put)**       | Run benchmark | ⏸ Idle (wait Ctrl+C) | Only Leader accepts writes (Raft protocol) |
+| **Linearizable Read** | Run benchmark | ⏸ Idle (wait Ctrl+C) | Requires Leader to ensure linearizability  |
+| **LeaseRead**         | Run benchmark | ⏸ Idle (wait Ctrl+C) | Requires Leader for lease-based reads      |
+| **Eventual Read**     | Run benchmark | Run benchmark      | Simulates load balancing across all nodes  |
 
 **Key Points**:
 

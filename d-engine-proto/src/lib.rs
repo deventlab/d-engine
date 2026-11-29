@@ -4,10 +4,10 @@
 //!
 //! ## When to use this crate
 //!
-//! - ✅ Building Go/Python/Java clients
-//! - ✅ Need raw `.proto` files for code generation
-//! - ✅ Custom protocol extensions
-//! - ✅ Contributing to d-engine protocol development
+//! - Building Go/Python/Java clients
+//! - Need raw `.proto` files for code generation
+//! - Custom protocol extensions
+//! - Contributing to d-engine protocol development
 //!
 //! ## For Rust users
 //!
@@ -25,7 +25,7 @@
 //! The `.proto` files are included in this crate. Generate client code for your language:
 //!
 //! ```bash
-//! # Go (✅ Tested - see examples/quick-start-standalone)
+//! # Go (Tested - see examples/quick-start-standalone)
 //! protoc -I. \
 //!   --go_out=./go \
 //!   --go_opt=module=github.com/deventlab/d-engine/proto \
@@ -35,7 +35,7 @@
 //!   proto/error.proto \
 //!   proto/client/client_api.proto
 //!
-//! # Python (⚠️ Command verified, end-to-end integration not yet tested)
+//! # Python (Command verified, end-to-end integration not yet tested)
 //! protoc --python_out=./out \
 //!   proto/common.proto \
 //!   proto/error.proto \
@@ -43,9 +43,9 @@
 //! ```
 //!
 //! **Language Support Status:**
-//! - ✅ **Go** - Production-ready with working example
-//! - ⚠️ **Python** - Proto generation verified, client integration pending
-//! - 🔜 **Other languages** - Community contributions welcome
+//! - **Go** - Production-ready with working example
+//! - **Python** - Proto generation verified, client integration pending
+//! - **Other languages** - Community contributions welcome
 //!
 //! Protocol files are located in the source repository under `d-engine-proto/proto/`.
 //!

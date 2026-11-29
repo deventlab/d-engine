@@ -245,11 +245,11 @@ make clean
 
 ## Key Features
 
-✅ **Zero-overhead reads**: Sub-millisecond local reads via `get_eventual()`  
-✅ **Leader detection**: Health check endpoints for load balancers  
-✅ **Automatic failover**: New leader elected in 1-2 seconds  
-✅ **Production-ready**: MemFirst persistence with batched flush  
-✅ **Customizable**: All ports configurable via CLI
+**Zero-overhead reads**: Sub-millisecond local reads via `get_eventual()`  
+**Leader detection**: Health check endpoints for load balancers  
+**Automatic failover**: New leader elected in 1-2 seconds  
+**Production-ready**: MemFirst persistence with batched flush  
+**Customizable**: All ports configurable via CLI
 
 ## Next Steps
 

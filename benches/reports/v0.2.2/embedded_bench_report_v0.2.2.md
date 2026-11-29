@@ -8,26 +8,26 @@
 
 **Why Embedded Mode?**
 
-- ✅ Rust-native applications requiring ultra-low latency
-- ✅ High-throughput systems (200K+ ops/sec)
-- ✅ Zero serialization overhead (direct memory access)
-- ✅ 3-node cluster on single machine (vertical scaling)
+- Rust-native applications requiring ultra-low latency
+- High-throughput systems (200K+ ops/sec)
+- Zero serialization overhead (direct memory access)
+- 3-node cluster on single machine (vertical scaling)
 
 **Embedded Mode Performance**:
 
-- ✅ **Single Client Write**: 441 ops/sec with 2.26ms average latency
-- ✅ **High Concurrency Write**: 203K ops/sec with 0.49ms average latency
-- ✅ **LeaseRead**: 492K ops/sec - **1.8x faster** than linearizable reads
-- ✅ **Eventual Read**: 502K ops/sec - highest throughput mode
-- ✅ **Linearizable Read**: 279K ops/sec - strong consistency with high performance
+- **Single Client Write**: 441 ops/sec with 2.26ms average latency
+- **High Concurrency Write**: 203K ops/sec with 0.49ms average latency
+- **LeaseRead**: 492K ops/sec - **1.8x faster** than linearizable reads
+- **Eventual Read**: 502K ops/sec - highest throughput mode
+- **Linearizable Read**: 279K ops/sec - strong consistency with high performance
 
 **vs Standalone (gRPC) Mode**:
 
-- ✅ **Single Client Write**: 0.8x (441 vs 553 ops/sec) - Raft consensus overhead visible in single-client scenario
-- ✅ **High Conc Write**: 3.1x faster (203K vs 64K ops/sec)
-- ✅ **LeaseRead**: 5.9x faster (492K vs 83K ops/sec)
-- ✅ **Eventual Read**: 4.2x faster (502K vs 118K ops/sec)
-- ✅ **Linearizable Read**: 23.1x faster (279K vs 12K ops/sec)
+- **Single Client Write**: 0.8x (441 vs 553 ops/sec) - Raft consensus overhead visible in single-client scenario
+- **High Conc Write**: 3.1x faster (203K vs 64K ops/sec)
+- **LeaseRead**: 5.9x faster (492K vs 83K ops/sec)
+- **Eventual Read**: 4.2x faster (502K vs 118K ops/sec)
+- **Linearizable Read**: 23.1x faster (279K vs 12K ops/sec)
 
 **Key Insight**: Code optimizations significantly improved linearizable read performance (20x vs previous), while maintaining sub-millisecond latencies across all consistency modes. Single-client write shows Raft consensus overhead, but high-concurrency write achieves 3.1x speedup.
 
@@ -162,7 +162,7 @@ make test-hot-key NODE=n1
 ---
 
 <details>
-<summary>📊 Detailed Test Results (Click to expand)</summary>
+<summary>Detailed Test Results (Click to expand)</summary>
 
 ## Test Environment
 
@@ -299,11 +299,11 @@ make test-hot-key NODE=n1
 
 | Aspect         | Embedded Mode          | Standalone (gRPC) Mode     |
 | -------------- | ---------------------- | -------------------------- |
-| **Throughput** | ✅ 3-6x higher         | Baseline                   |
-| **Latency**    | ✅ Sub-millisecond     | 2-5ms (network overhead)   |
-| **Deployment** | ⚠️ Application-coupled | ✅ Independent service     |
-| **Language**   | ⚠️ Rust only           | ✅ Any gRPC-supported lang |
-| **Scaling**    | ⚠️ Vertical only       | ✅ Horizontal scaling      |
+| **Throughput** | 3-6x higher         | Baseline                   |
+| **Latency**    | Sub-millisecond     | 2-5ms (network overhead)   |
+| **Deployment** | Application-coupled | Independent service     |
+| **Language**   | Rust only           | Any gRPC-supported lang |
+| **Scaling**    | Vertical only       | Horizontal scaling      |
 
 ---
 
@@ -329,12 +329,12 @@ make test-hot-key NODE=n1
 
 d-engine v0.2.2 embedded mode delivers **exceptional performance** for in-process deployments:
 
-- ✅ **Single-client write**: 441 ops/sec - Raft consensus overhead visible but acceptable
-- ✅ **High-concurrency write**: 203K ops/sec (3.1x vs standalone) - amortized consensus cost
-- ✅ **Read throughput**: Up to 502K ops/sec (4.2x vs standalone)
-- ✅ **Linearizable read breakthrough**: 279K ops/sec (20x improvement from optimizations)
-- ✅ **Latency**: Sub-millisecond for high-concurrency scenarios
-- ✅ **Consistency flexibility**: 3 levels with minimal performance trade-off (1.8x range)
+- **Single-client write**: 441 ops/sec - Raft consensus overhead visible but acceptable
+- **High-concurrency write**: 203K ops/sec (3.1x vs standalone) - amortized consensus cost
+- **Read throughput**: Up to 502K ops/sec (4.2x vs standalone)
+- **Linearizable read breakthrough**: 279K ops/sec (20x improvement from optimizations)
+- **Latency**: Sub-millisecond for high-concurrency scenarios
+- **Consistency flexibility**: 3 levels with minimal performance trade-off (1.8x range)
 
 **Unique Value**: Code optimizations dramatically improved linearizable read performance while maintaining strong consistency guarantees, narrowing the gap between consistency modes. Single-client write shows expected Raft overhead, but high-concurrency scenarios achieve significant speedups.
 

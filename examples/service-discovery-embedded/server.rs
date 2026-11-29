@@ -31,7 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let leader = engine.wait_ready(Duration::from_secs(5)).await?;
     println!(
-        "✓ Cluster ready: leader {} (term {})\n",
+        "Cluster ready: leader {} (term {})\n",
         leader.leader_id, leader.term
     );
 
@@ -169,7 +169,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Show final registry state via a direct read (what routing would use)
     {
         let reg = registry.lock().unwrap();
-        println!("\n✓ Final routing table ({} nodes):", reg.len());
+        println!("\nFinal routing table ({} nodes):", reg.len());
         let mut entries: Vec<_> = reg.iter().collect();
         entries.sort_by_key(|(k, _)| (*k).clone());
         for (k, v) in entries {

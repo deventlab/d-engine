@@ -109,7 +109,7 @@ async fn test_linearizable_read_consistency_with_writes() {
         "Final linearizable read should see last committed value"
     );
 
-    println!("✅ Linearizable read consistency verified across 10 writes");
+    println!("Linearizable read consistency verified across 10 writes");
 }
 
 /// Test linearizable read after leader initialization (smoke test)
@@ -156,7 +156,7 @@ async fn test_read_index_with_noop_tracking() {
         "Linearizable read should return correct value"
     );
 
-    println!("✅ Linearizable read with noop tracking succeeded");
+    println!("Linearizable read with noop tracking succeeded");
 }
 
 /// Test that eventual consistency reads are not affected by optimization
@@ -213,7 +213,7 @@ async fn test_eventual_consistency_reads_unaffected() {
     );
 
     // EC read should typically be faster (but not enforced due to test variance)
-    println!("✅ EC read: {ec_latency:?}, Linearizable read: {lin_latency:?}");
+    println!("EC read: {ec_latency:?}, Linearizable read: {lin_latency:?}");
 }
 
 /// Test linearizable reads with multiple sequential writes
@@ -268,7 +268,7 @@ async fn test_linearizable_read_sequential_writes() {
         "Second read should return v2"
     );
 
-    println!("✅ Sequential writes with linearizable reads succeeded");
+    println!("Sequential writes with linearizable reads succeeded");
 }
 
 /// Test read_index optimization with concurrent writes in multi-node cluster
@@ -379,6 +379,6 @@ async fn test_read_index_fixed_with_concurrent_writes_multi_node()
         engine.stop().await?;
     }
 
-    println!("✅ Multi-node read_index optimization verified");
+    println!("Multi-node read_index optimization verified");
     Ok(())
 }

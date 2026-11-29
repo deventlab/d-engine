@@ -8,7 +8,7 @@ generate-go:
 	@echo "Checking protoc plugins..."
 	@which protoc-gen-go > /dev/null || (echo "ERROR: protoc-gen-go not found. Install with: go install google.golang.org/protobuf/cmd/protoc-gen-go@latest" && exit 1)
 	@which protoc-gen-go-grpc > /dev/null || (echo "ERROR: protoc-gen-go-grpc not found. Install with: go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest" && exit 1)
-	@echo "✓ Plugins found"
+	@echo "Plugins found"
 	@echo "Generating Go protobuf code..."
 
 	# Generate protobuf code with source_relative paths
@@ -44,13 +44,13 @@ generate-go:
 	# Clean up empty proto directory
 	@rm -rf go/proto
 
-	@echo "✓ Go code generated in go/"
+	@echo "Go code generated in go/"
 
 # Clean generated Go code
 clean-go:
 	@echo "Cleaning generated Go code..."
 	@rm -rf go/proto go/client go/server go/error go/common
-	@echo "✓ Cleaned"
+	@echo "Cleaned"
 
 # Show available targets
 help:

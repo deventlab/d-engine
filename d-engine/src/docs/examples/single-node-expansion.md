@@ -107,8 +107,8 @@ initial_cluster = [
 
 | Join Method              | Safety                                     | Quorum Impact                           |
 | ------------------------ | ------------------------------------------ | --------------------------------------- |
-| **Learner** (role=3) ✅  | Safe - doesn't affect quorum during sync   | None - promotes after catching up       |
-| **Follower** (role=2) ⚠️ | Risky - immediately participates in quorum | High - can slow down writes if unstable |
+| **Learner** (role=3)  | Safe - doesn't affect quorum during sync   | None - promotes after catching up       |
+| **Follower** (role=2) | Risky - immediately participates in quorum | High - can slow down writes if unstable |
 
 **IMPORTANT**: Always join new nodes as Learner. Joining as Follower can impact cluster availability if the new node is slow or unstable.
 
@@ -122,7 +122,7 @@ make join-node2
 
 ```text
 [Node 2] Learner → Follower (term 2)
-🎊 NODE 2 PROMOTED TO VOTER!
+NODE 2 PROMOTED TO VOTER!
 ```
 
 **Sync mechanism**: InstallSnapshot (bulk data) + AppendEntries (incremental logs), then auto-promotes to Voter.

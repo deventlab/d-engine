@@ -7,18 +7,18 @@ Pure Raft consensus algorithm - for building custom Raft-based systems
 
 ---
 
-## ⚠️ Internal Crate - Not Ready for Standalone Use
+## Internal Crate - Not Ready for Standalone Use
 
 **Use [`d-engine`](https://crates.io/crates/d-engine) instead.**
 
 This crate contains the pure Raft consensus algorithm used internally by d-engine. The API is unstable before v1.0.
 
 ```toml
-# ❌ Don't use this directly
+# Don't use this directly
 [dependencies]
 d-engine-core = "0.2"
 
-# ✅ Use this instead
+# Use this instead
 [dependencies]
 d-engine = "0.2"
 ```

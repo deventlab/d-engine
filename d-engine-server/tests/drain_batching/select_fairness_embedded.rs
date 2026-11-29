@@ -231,7 +231,7 @@ async fn test_select_fairness_drain_no_starvation() {
         "Write throughput too low: {total_writes} (system may be blocked)"
     );
 
-    println!("✅ Select fairness test passed: no starvation detected");
+    println!("Select fairness test passed: no starvation detected");
 
     engine.stop().await.expect("stop");
 }

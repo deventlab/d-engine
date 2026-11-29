@@ -52,7 +52,7 @@ d-engine runs **inside your Rust application process**:
 
 ### When to use?
 
-✅ **Use Embedded Mode if:**
+**Use Embedded Mode if:**
 
 - Your application is written in Rust
 - You need ultra-low latency (<0.1ms for KV operations)
@@ -107,7 +107,7 @@ d-engine runs as a **separate server process**:
 
 ### When to use?
 
-✅ **Use Standalone Mode if:**
+**Use Standalone Mode if:**
 
 - Your application is **not** written in Rust (Go, Python, Java, etc.)
 - You need language-agnostic deployment
@@ -179,8 +179,8 @@ client.put(b"key", b"value")
 | **Communication**    | Direct memory      | gRPC network            |
 | **Serialization**    | Zero               | Protocol Buffers        |
 | **Use Case**         | Ultra-low latency  | Polyglot microservices  |
-| **Single Binary**    | ✅ Yes             | ❌ No (server + app)    |
-| **Cross-Language**   | ❌ No              | ✅ Yes                  |
+| **Single Binary**    | Yes             | No (server + app)    |
+| **Cross-Language**   | No              | Yes                  |
 | **Overhead**         | Minimal            | Network + serialization |
 | **Complexity**       | Simple (1 process) | Moderate (2+ processes) |
 

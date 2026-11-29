@@ -1,4 +1,4 @@
-# d-engine 🚀
+# d-engine 
 
 [![Crates.io](https://img.shields.io/crates/v/d-engine.svg)](https://crates.io/crates/d-engine)
 [![docs.rs](https://docs.rs/d-engine/badge.svg)](https://docs.rs/d-engine)
@@ -26,7 +26,7 @@ and pluggable storage backends. Start with one node, scale to a cluster when nee
 
 ---
 
-## New in v0.2.4 🎉
+## New in v0.2.4 
 
 - **Async IO Architecture**: Inbound event loop is fully non-blocking — WAL writes, state machine apply, and replication all run off the hot path. AppendEntries uses a persistent bidirectional stream per peer; replication is pipelined across followers.
 - **Cluster Membership Streaming**: `EmbeddedEngine::watch_membership()` / `GrpcClient::watch_membership()` — subscribe to real-time membership changes in both embedded and standalone modes

@@ -40,9 +40,9 @@ use crate::common::wait_for_snapshot;
 ///
 /// ## Expected Results
 ///
-/// ✅ Learner recovers snapshot from the new leader
-/// ✅ Snapshot-only entries (purged from log) readable on the Learner
-/// ✅ Cluster maintains quorum throughout (2 of 3 original voters survive)
+/// Learner recovers snapshot from the new leader
+/// Snapshot-only entries (purged from log) readable on the Learner
+/// Cluster maintains quorum throughout (2 of 3 original voters survive)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[traced_test]
 #[serial]

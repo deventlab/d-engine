@@ -6,7 +6,7 @@ labels: "enhancement"
 assignees: ""
 ---
 
-## ⚠️ Read First
+## Read First
 
 d-engine follows the **20/80 rule** - we build features that solve 80% of users' problems, not edge cases.
 

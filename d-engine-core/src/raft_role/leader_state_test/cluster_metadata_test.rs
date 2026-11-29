@@ -228,7 +228,7 @@ async fn test_membership_applied_initializes_next_index_for_new_peers() {
         "Node 3 should be in replication targets"
     );
 
-    println!("✓ Fix #218 verified: next_index properly initialized for newly joined Learner node");
+    println!("Fix #218 verified: next_index properly initialized for newly joined Learner node");
 }
 
 /// Test: Verify next_index is not reset for existing peers during membership update
@@ -326,7 +326,7 @@ async fn test_membership_applied_preserves_existing_peer_next_index() {
         "Node 4's next_index should be unchanged"
     );
 
-    println!("✓ Regression test passed: existing peers' next_index not affected");
+    println!("Regression test passed: existing peers' next_index not affected");
 }
 
 /// Test: Single-node cluster skips PurgeRequest during snapshot purge
@@ -369,7 +369,7 @@ async fn test_snapshot_purge_single_node_cluster() {
         "Single-node cluster should have total_voters=1"
     );
 
-    println!("✓ Single-node cluster metadata initialized correctly");
+    println!("Single-node cluster metadata initialized correctly");
     println!("  - replication_targets: empty");
     println!("  - single_voter: true");
     println!("  - total_voters: 1");

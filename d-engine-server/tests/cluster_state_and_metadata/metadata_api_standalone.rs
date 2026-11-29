@@ -96,7 +96,7 @@ async fn test_metadata_returns_leader_id_after_bootstrap() -> Result<(), ClientA
     let members = client.list_members().await?;
     assert_eq!(members.len(), 3, "Should have 3 members");
 
-    info!("✅ Metadata API correctly returns current_leader_id after bootstrap");
+    info!("Metadata API correctly returns current_leader_id after bootstrap");
 
     ctx.shutdown().await?;
     Ok(())
@@ -195,7 +195,7 @@ async fn test_concurrent_metadata_requests_consistency() -> Result<(), ClientApi
     }
 
     info!(
-        "✅ All concurrent requests returned consistent leader_id: {}",
+        "All concurrent requests returned consistent leader_id: {}",
         first_leader
     );
 
@@ -294,7 +294,7 @@ async fn test_metadata_updates_after_leader_change() -> Result<(), ClientApiErro
         );
     }
 
-    info!("✅ Metadata API correctly updated current_leader_id after leader change");
+    info!("Metadata API correctly updated current_leader_id after leader change");
 
     ctx.shutdown().await?;
     Ok(())

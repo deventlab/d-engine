@@ -191,10 +191,10 @@ This pattern works with any HTTP load balancer:
 
 | Load Balancer | Health Check Support           | Configuration Complexity |
 | ------------- | ------------------------------ | ------------------------ |
-| **HAProxy**   | ✅ HTTP status codes           | Low (reference above)    |
-| **Nginx**     | ✅ Active health checks (Plus) | Medium                   |
-| **Envoy**     | ✅ HTTP health checks          | Medium (YAML config)     |
-| **Custom**    | ✅ Any HTTP client             | Varies                   |
+| **HAProxy**   | HTTP status codes           | Low (reference above)    |
+| **Nginx**     | Active health checks (Plus) | Medium                   |
+| **Envoy**     | HTTP health checks          | Medium (YAML config)     |
+| **Custom**    | Any HTTP client             | Varies                   |
 
 **Choosing a load balancer**:
 
@@ -262,14 +262,14 @@ Result: Write traffic automatically routes to Node 2
 
 ## When to Use This Pattern
 
-**✅ Use embedded mode + load balancer when**:
+**Use embedded mode + load balancer when**:
 
 - Your application is written in Rust
 - You need custom HTTP/gRPC API (not just KV)
 - You want sub-millisecond local reads
 - You're deploying multiple application instances
 
-**⚠️ Consider standalone mode when**:
+**Breaking: Consider standalone mode when**:
 
 - Your application is not in Rust
 - You need language-agnostic deployment

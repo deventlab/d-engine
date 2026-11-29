@@ -58,7 +58,7 @@ async fn test_local_client_put() {
     let result = client.put(key, value).await;
     assert!(result.is_ok(), "PUT should succeed: {result:?}");
 
-    println!("✅ EmbeddedClient PUT operation succeeded");
+    println!("EmbeddedClient PUT operation succeeded");
 }
 
 /// Test: Basic GET operation via EmbeddedClient
@@ -82,7 +82,7 @@ async fn test_local_client_get() {
     assert!(result.is_some(), "Value should exist");
     assert_eq!(result.unwrap(), Bytes::from_static(value), "Value mismatch");
 
-    println!("✅ EmbeddedClient GET operation succeeded");
+    println!("EmbeddedClient GET operation succeeded");
 }
 
 /// Test: GET non-existent key returns None
@@ -96,7 +96,7 @@ async fn test_local_client_get_not_found() {
     let result = client.get_eventual(key).await.expect("GET should not error");
     assert!(result.is_none(), "Non-existent key should return None");
 
-    println!("✅ EmbeddedClient GET not found handled correctly");
+    println!("EmbeddedClient GET not found handled correctly");
 }
 
 /// Test: DELETE operation
@@ -121,7 +121,7 @@ async fn test_local_client_delete() {
     let get_result = client.get_eventual(key).await.expect("Second GET failed");
     assert!(get_result.is_none(), "Value should not exist after delete");
 
-    println!("✅ EmbeddedClient DELETE operation succeeded");
+    println!("EmbeddedClient DELETE operation succeeded");
 }
 
 /// Test: Multiple sequential operations
@@ -166,7 +166,7 @@ async fn test_local_client_sequential_ops() {
         assert!(result.is_none(), "key_{i} should be deleted");
     }
 
-    println!("✅ EmbeddedClient sequential operations succeeded");
+    println!("EmbeddedClient sequential operations succeeded");
 }
 
 /// Test: Concurrent operations from multiple EmbeddedClient instances
@@ -224,7 +224,7 @@ async fn test_local_client_concurrent_ops() {
     drop(engine);
     drop(_temp_dir);
 
-    println!("✅ EmbeddedClient concurrent operations succeeded");
+    println!("EmbeddedClient concurrent operations succeeded");
 }
 
 /// Test: Large value handling
@@ -249,7 +249,7 @@ async fn test_local_client_large_value() {
         "Large value size mismatch"
     );
 
-    println!("✅ EmbeddedClient large value handling succeeded");
+    println!("EmbeddedClient large value handling succeeded");
 }
 
 /// Test: Empty key and value handling
@@ -275,7 +275,7 @@ async fn test_local_client_empty_key_value() {
         "Empty value should be retrievable"
     );
 
-    println!("✅ EmbeddedClient empty key/value handling succeeded");
+    println!("EmbeddedClient empty key/value handling succeeded");
 }
 
 /// Test: Update existing key
@@ -306,7 +306,7 @@ async fn test_local_client_update() {
         "Value should be updated"
     );
 
-    println!("✅ EmbeddedClient update operation succeeded");
+    println!("EmbeddedClient update operation succeeded");
 }
 
 /// Test: Client ID and timeout getters
@@ -322,7 +322,7 @@ async fn test_local_client_getters() {
     assert!(timeout.as_millis() > 0, "Timeout should be positive");
 
     println!(
-        "✅ EmbeddedClient getters work correctly (client_id={}, timeout={}ms)",
+        "EmbeddedClient getters work correctly (client_id={}, timeout={}ms)",
         client_id,
         timeout.as_millis()
     );
@@ -349,7 +349,7 @@ async fn test_local_client_clone() {
         "Both clients should see all data"
     );
 
-    println!("✅ EmbeddedClient clone works correctly");
+    println!("EmbeddedClient clone works correctly");
 }
 
 /// Test: Linearizable read immediately after write (no sleep)
@@ -401,7 +401,7 @@ async fn test_linearizable_read_after_write_no_sleep() {
         "Value must match what we wrote"
     );
 
-    println!("✅ Linearizable read correctly waits for state machine to catch up");
+    println!("Linearizable read correctly waits for state machine to catch up");
 }
 
 /// Test: Multiple sequential writes with linearizable reads
@@ -455,7 +455,7 @@ async fn test_linearizable_read_sees_latest_value() {
         "Should read v3 (latest value)"
     );
 
-    println!("✅ Linearizable reads always see latest committed value");
+    println!("Linearizable reads always see latest committed value");
 }
 
 /// Test: High concurrent read/write - verify no stale reads under load
@@ -501,7 +501,7 @@ async fn test_concurrent_write_and_linearizable_read() {
         task.await.unwrap();
     }
 
-    println!("✅ All 100 concurrent linearizable reads saw their own writes");
+    println!("All 100 concurrent linearizable reads saw their own writes");
 }
 
 // =============================================================================

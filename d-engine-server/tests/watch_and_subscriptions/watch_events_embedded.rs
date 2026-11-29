@@ -156,9 +156,9 @@ async fn test_watch_node_crash_embedded_mode() -> Result<(), Box<dyn std::error:
     // - No memory leaks, no zombie tasks
     //
     // Verification points:
-    // ✓ Drop triggers _watch_dispatcher_handle.abort()
-    // ✓ All WatcherHandle drop triggers unregister
-    // ✓ DashMap cleared
+    // Drop triggers _watch_dispatcher_handle.abort()
+    // All WatcherHandle drop triggers unregister
+    // DashMap cleared
 
     let key = b"test-key";
 

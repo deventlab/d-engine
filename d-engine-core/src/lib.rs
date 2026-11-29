@@ -10,7 +10,7 @@
 //! The API is unstable before v1.0.
 //!
 //! ```toml
-//! # ❌ Don't use this directly
+//! # Don't use this directly
 //! [dependencies]
 //! d-engine-core = "0.2"
 //!

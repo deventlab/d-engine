@@ -1790,7 +1790,7 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
 
         if self.pending_promotions.is_empty() {
             debug!(
-                "[Leader {}] ❌ pending_promotions is empty after stale cleanup",
+                "[Leader {}] pending_promotions is empty after stale cleanup",
                 self.node_id()
             );
             return Ok(());
@@ -1810,7 +1810,7 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
         let max_batch_size =
             calculate_safe_batch_size(current_voters, self.pending_promotions.len());
         debug!(
-            "[Leader {}] 🎯 max_batch_size: {}",
+            "[Leader {}] max_batch_size: {}",
             self.node_id(),
             max_batch_size
         );
@@ -2980,14 +2980,14 @@ impl<T: TypeConfig> LeaderState<T> {
 
             if !membership.contains_node(node_id) {
                 trace!(
-                    "[FIND-PROMOTABLE-LOOP] ❌ Learner {} NOT in membership, skipping",
+                    "[FIND-PROMOTABLE-LOOP] Learner {} NOT in membership, skipping",
                     node_id
                 );
                 continue;
             }
 
             trace!(
-                "[FIND-PROMOTABLE-LOOP] ✅ Learner {} is in membership",
+                "[FIND-PROMOTABLE-LOOP] Learner {} is in membership",
                 node_id
             );
 
@@ -3002,13 +3002,13 @@ impl<T: TypeConfig> LeaderState<T> {
 
             if !is_caught_up {
                 trace!(
-                    "[FIND-PROMOTABLE-LOOP] ❌ Learner {} NOT caught up (gap {} > threshold {})",
+                    "[FIND-PROMOTABLE-LOOP] Learner {} NOT caught up (gap {} > threshold {})",
                     node_id, gap, threshold
                 );
                 continue;
             }
 
-            trace!("[FIND-PROMOTABLE-LOOP] ✅ Learner {} IS caught up", node_id);
+            trace!("[FIND-PROMOTABLE-LOOP] Learner {} IS caught up", node_id);
 
             let node_status = membership.get_node_status(node_id).unwrap_or(NodeStatus::ReadOnly);
             if !node_status.is_promotable() {
