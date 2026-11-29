@@ -19,6 +19,9 @@ mod grpc_raft_service_fast_path_test;
 #[cfg(test)]
 mod grpc_transport_test;
 
+#[cfg(test)]
+mod grpc_transport_peer_test;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;

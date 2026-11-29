@@ -614,7 +614,6 @@ async fn setup_commit_index_test_context(
 
     membership.expect_get_peers_id_with_condition().returning(|_| vec![]);
     membership.expect_members().returning(Vec::new);
-    membership.expect_check_cluster_is_ready().returning(|| Ok(()));
     membership
         .expect_retrieve_cluster_membership_config()
         .returning(|_current_leader_id| ClusterMembership {
@@ -622,7 +621,6 @@ async fn setup_commit_index_test_context(
             nodes: vec![],
             current_leader_id: None,
         });
-    membership.expect_pre_warm_connections().returning(|| Ok(()));
     if single_voter {
         membership.expect_replication_peers().returning(Vec::new);
     } else {
@@ -2223,7 +2221,6 @@ async fn test_stale_conflict_ack_does_not_regress_next_index() {
     });
     membership.expect_get_peers_id_with_condition().returning(|_| vec![]);
     membership.expect_members().returning(Vec::new);
-    membership.expect_check_cluster_is_ready().returning(|| Ok(()));
     membership.expect_retrieve_cluster_membership_config().returning(|_| {
         d_engine_proto::server::cluster::ClusterMembership {
             version: 1,
@@ -2231,7 +2228,6 @@ async fn test_stale_conflict_ack_does_not_regress_next_index() {
             current_leader_id: None,
         }
     });
-    membership.expect_pre_warm_connections().returning(|| Ok(()));
     membership.expect_replication_peers().returning(|| {
         vec![
             NodeMeta {
@@ -2348,7 +2344,6 @@ async fn setup_state_with_next_and_match(
     });
     membership.expect_get_peers_id_with_condition().returning(|_| vec![]);
     membership.expect_members().returning(Vec::new);
-    membership.expect_check_cluster_is_ready().returning(|| Ok(()));
     membership.expect_retrieve_cluster_membership_config().returning(|_| {
         d_engine_proto::server::cluster::ClusterMembership {
             version: 1,
@@ -2356,7 +2351,6 @@ async fn setup_state_with_next_and_match(
             current_leader_id: None,
         }
     });
-    membership.expect_pre_warm_connections().returning(|| Ok(()));
     membership.expect_replication_peers().returning(|| {
         vec![
             NodeMeta {

@@ -1357,12 +1357,10 @@ async fn become_leader_with_peers(
 
     let mut membership = crate::MockMembership::<MockTypeConfig>::new();
     membership.expect_can_rejoin().returning(|_, _| Ok(()));
-    membership.expect_pre_warm_connections().returning(|| Ok(()));
     membership.expect_voters().returning(move || voter_metas.clone());
     let members = peer_metas.clone();
     membership.expect_replication_peers().returning(move || peer_metas.clone());
     membership.expect_members().returning(move || members.clone());
-    membership.expect_check_cluster_is_ready().returning(|| Ok(()));
     membership.expect_get_cluster_conf_version().returning(|| 1);
     membership
         .expect_get_peers_id_with_condition()

@@ -312,9 +312,6 @@ async fn test_join_cluster_triggers_verification() {
         .returning(|_current_leader_id| ClusterMembership::default());
     membership.expect_get_cluster_conf_version().returning(|| 1);
     membership.expect_update_node_status().returning(|_, _| Ok(()));
-    membership.expect_get_peer_channel().returning(|_, _| {
-        Some(tonic::transport::Endpoint::from_static("http://[::]:50051").connect_lazy())
-    });
     raft_context.membership = Arc::new(membership);
     let transport = MockTransport::new();
     raft_context.transport = Arc::new(transport);

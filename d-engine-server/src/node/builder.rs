@@ -334,13 +334,17 @@ where
         };
         raft_log.align_with_state_machine(state_machine.last_applied()).await?;
 
-        // Peer health channels: transport fires try_send(peer_id) on stream failure/success.
-        // Bridge tasks below relay to membership so zombie detection and health recovery both work.
-        let (peer_failure_tx, peer_failure_rx) = mpsc::channel::<u32>(64);
-        let (peer_success_tx, peer_success_rx) = mpsc::channel::<u32>(64);
-        let transport = self.transport.take().unwrap_or_else(|| {
-            GrpcTransport::new_with_channels(node_id, peer_failure_tx, peer_success_tx)
-        });
+        // The transport owns peer connections and peer health. It reports a peer that keeps
+        // failing on `zombie_rx`; the bridge task below forwards that to the Raft loop.
+        let (transport, zombie_rx) = match self.transport.take() {
+            Some(transport) => {
+                // A pre-built transport reports zombies to whoever built it.
+                let (_tx, rx) = mpsc::channel(1);
+                (transport, rx)
+            }
+            None => GrpcTransport::new(node_id, node_config.clone()),
+        };
+        let health_monitor = Arc::clone(&transport.health_monitor);
 
         let max_log_entries = node_config.raft.snapshot.max_log_entries_before_snapshot;
         let retained_log_entries = node_config.raft.snapshot.retained_log_entries;
@@ -452,21 +456,9 @@ where
                     );
                 (Arc::new(reader), Arc::new(writer))
             });
-        let (membership_inner, zombie_rx) = self.membership.take().map_or_else(
-            || {
-                RaftMembership::new(
-                    node_id,
-                    node_config.cluster.initial_cluster.clone(),
-                    node_config.clone(),
-                )
-            },
-            // Pre-built membership has no zombie_rx; create a dummy closed channel.
-            |m| {
-                let (_tx, rx) = tokio::sync::mpsc::channel(1);
-                (m, rx)
-            },
-        );
-        let membership = Arc::new(membership_inner);
+        let membership = Arc::new(self.membership.take().unwrap_or_else(|| {
+            RaftMembership::new(node_id, node_config.cluster.initial_cluster.clone())
+        }));
         // Capture the membership watch receiver before membership is moved into Node.
         let membership_rx = membership.subscribe_membership();
 
@@ -479,42 +471,19 @@ where
 
         let internal_event_tx_for_sm = internal_event_tx.clone(); // used in SM worker (ApplyCompleted → P2)
 
-        // Bridge zombie signals from health monitor → internal event loop.
-        // Exits naturally when zombie_tx drops with RaftMembership (channel closed → recv None).
-        // Validates each signal against the health monitor before forwarding: if the peer
-        // recovered (record_success called) after the signal was queued, drop the stale signal
-        // to prevent BatchRemove for a healthy node.
+        // Bridge zombie signals from the transport's health monitor → internal event loop.
+        // Validates each signal before forwarding: if the peer recovered (record_success
+        // called) after the signal was queued, drop the stale signal to prevent BatchRemove
+        // for a healthy node. The task holds the health monitor, which holds zombie_tx, so
+        // the channel never closes: the task ends with the runtime.
         let internal_event_tx_for_zombie = internal_event_tx.clone();
-        let membership_for_zombie = Arc::clone(&membership);
         tokio::spawn(async move {
             let mut zombie_rx = zombie_rx;
             while let Some(node_id) = zombie_rx.recv().await {
-                if membership_for_zombie.is_zombie_valid(node_id) {
+                if health_monitor.is_zombie_valid(node_id) {
                     let _ =
                         internal_event_tx_for_zombie.send(InternalEvent::ZombieDetected(node_id));
                 }
-            }
-        });
-
-        // Bridge peer stream failures from transport → health monitor.
-        // Exits naturally when transport (and its peer_failure_tx) drops (channel closed → recv
-        // None).
-        let membership_for_peer_failure = Arc::clone(&membership);
-        tokio::spawn(async move {
-            let mut peer_failure_rx = peer_failure_rx;
-            while let Some(failed_peer_id) = peer_failure_rx.recv().await {
-                membership_for_peer_failure.on_peer_stream_failed(failed_peer_id).await;
-            }
-        });
-
-        // Bridge peer stream successes from transport → health monitor.
-        // Resets failure counter so transient errors during failover don't accumulate into false
-        // zombies.
-        let membership_for_peer_success = Arc::clone(&membership);
-        tokio::spawn(async move {
-            let mut peer_success_rx = peer_success_rx;
-            while let Some(succeeded_peer_id) = peer_success_rx.recv().await {
-                membership_for_peer_success.on_peer_stream_success(succeeded_peer_id).await;
             }
         });
 
@@ -612,10 +581,12 @@ where
         ));
         let read_handle = crate::api::ReadHandle::new(Some(read_tx), cmd_tx.clone());
 
+        let transport = Arc::clone(raft_core.ctx.transport());
         let node = Node::<RaftTypeConfig<SE, SM>> {
             node_id,
             raft_core: Arc::new(Mutex::new(raft_core)),
             membership,
+            transport,
             event_tx: event_tx.clone(),
             read_handle,
             cmd_tx,

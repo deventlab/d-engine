@@ -441,12 +441,10 @@ pub fn mock_purge_exewcutor() -> MockPurgeExecutor {
 pub fn mock_membership() -> MockMembership<MockTypeConfig> {
     let mut membership = MockMembership::new();
     membership.expect_can_rejoin().returning(|_, _| Ok(()));
-    membership.expect_pre_warm_connections().returning(|| Ok(()));
     membership.expect_voters().returning(Vec::new);
     membership.expect_replication_peers().returning(Vec::new);
     membership.expect_members().returning(Vec::new);
 
-    membership.expect_check_cluster_is_ready().returning(|| Ok(()));
     membership
         .expect_retrieve_cluster_membership_config()
         .returning(|_current_leader_id| ClusterMembership {

@@ -9,10 +9,11 @@ use async_trait::async_trait;
 use d_engine_core::BackgroundSnapshotTransfer;
 use d_engine_core::BackoffPolicy;
 use d_engine_core::ClusterUpdateResult;
-use d_engine_core::ConnectionType;
 use d_engine_core::Error;
 use d_engine_core::Membership;
+use d_engine_core::MembershipError;
 use d_engine_core::NetworkError;
+use d_engine_core::RaftNodeConfig;
 use d_engine_core::ReplicationStream;
 use d_engine_core::Result;
 use d_engine_core::RetryPolicies;
@@ -27,6 +28,7 @@ use d_engine_proto::server::cluster::ClusterConfChangeRequest;
 use d_engine_proto::server::cluster::JoinResponse;
 use d_engine_proto::server::cluster::LeaderDiscoveryRequest;
 use d_engine_proto::server::cluster::LeaderDiscoveryResponse;
+use d_engine_proto::server::cluster::NodeMeta;
 use d_engine_proto::server::cluster::cluster_management_service_client::ClusterManagementServiceClient;
 use d_engine_proto::server::election::VoteRequest;
 use d_engine_proto::server::election::VoteResponse;
@@ -40,24 +42,40 @@ use tokio::sync::mpsc;
 use tokio::task;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::codec::CompressionEncoding;
+use tonic::transport::Channel;
 use tracing::debug;
 use tracing::error;
+use tracing::info;
 use tracing::warn;
 
+use crate::network::ConnectionCache;
+use crate::network::ConnectionType;
+use crate::network::HealthChecker;
+use crate::network::HealthCheckerApis;
+use crate::network::HealthMonitor;
+use crate::network::RaftHealthMonitor;
+use crate::utils::async_task::task_with_timeout_and_exponential_backoff;
+use crate::utils::cluster::majority_count;
+use crate::utils::net::address_str;
+
+/// Sends Raft RPCs to peers over gRPC.
+///
+/// Owns everything about reaching a peer: the cached connections and the count of
+/// failed RPCs per peer that decides when a peer is reported as a zombie.
 pub struct GrpcTransport<T>
 where
     T: TypeConfig,
 {
     pub(crate) my_id: u32,
 
-    /// Fire-and-forget channel to report peer stream failures for zombie detection.
-    /// `None` in tests that construct via `GrpcTransport::new(node_id)`.
-    peer_failure_tx: Option<mpsc::Sender<u32>>,
+    config: RaftNodeConfig,
 
-    /// Fire-and-forget channel to report peer stream success for health recovery.
-    /// Resets the failure counter so transient errors don't accumulate into false zombies.
-    /// `None` in tests that construct via `GrpcTransport::new(node_id)`.
-    peer_success_tx: Option<mpsc::Sender<u32>>,
+    /// Open connections, reused across RPCs; keyed by peer and connection type.
+    pub(crate) connection_cache: ConnectionCache,
+
+    /// Shared with the node builder, which drops a zombie signal once the peer has
+    /// recovered.
+    pub(crate) health_monitor: Arc<RaftHealthMonitor>,
 
     // -- Type System Marker --
     /// Phantom data for type parameter anchoring
@@ -69,6 +87,156 @@ impl<T> Transport<T> for GrpcTransport<T>
 where
     T: TypeConfig,
 {
+    async fn pre_warm_connections(
+        &self,
+        peers: Vec<NodeMeta>,
+    ) -> Result<()> {
+        if peers.is_empty() {
+            info!("No replication peers found");
+            return Ok(());
+        }
+
+        let conn_types = ConnectionType::all();
+        // Materialize task futures to a Vec
+        let mut tasks = Vec::new();
+        for peer in &peers {
+            for conn_type in &conn_types {
+                let peer_id = peer.id;
+                // Same form as `Membership::get_address`, so later RPCs hit this cache entry.
+                let addr = address_str(&peer.address);
+                let conn_type = conn_type.clone();
+                let fut = async move {
+                    match self.get_or_create_channel(peer_id, conn_type.clone(), addr).await {
+                        Ok(channel) => {
+                            info!("Pre-warmed {:?} connection to node {}", conn_type, peer_id);
+                            Ok(channel)
+                        }
+                        Err(e) => {
+                            debug!(
+                                "Failed to pre-warm {:?} connection to node {}: {}",
+                                conn_type, peer_id, e
+                            );
+                            Err(())
+                        }
+                    }
+                };
+                tasks.push(fut);
+            }
+        }
+
+        // Rate-limit concurrent futures
+        futures::stream::iter(tasks)
+            .buffer_unordered(10)
+            .for_each(|result| async move {
+                if result.is_err() {
+                    // Use debug level - pre-warming failures during startup are expected
+                    debug!("Connection pre-warming failed for one or more peers");
+                }
+            })
+            .await;
+
+        info!("Connection pre-warming completed");
+        Ok(())
+    }
+
+    async fn check_cluster_is_ready(
+        &self,
+        voters: Vec<NodeMeta>,
+    ) -> Result<()> {
+        info!("check_cluster_is_ready...");
+        let mut tasks = FuturesUnordered::new();
+
+        let settings = self.config.network.clone();
+        let raft = self.config.raft.clone();
+        let retry = self.config.retry.clone();
+        let startup_quorum_timeout = raft.membership.startup_quorum_timeout;
+
+        let mut peer_ids = Vec::new();
+        for peer in voters {
+            let peer_id = peer.id;
+            debug!("check_cluster_is_ready for peer: {}", peer_id);
+            peer_ids.push(peer_id);
+            let addr: String = peer.address.clone();
+
+            let settings = settings.clone();
+            let cluster_healthcheck_probe_service_name =
+                raft.membership.cluster_healthcheck_probe_service_name.clone();
+
+            tasks.push(async move {
+                match task_with_timeout_and_exponential_backoff(
+                    move || {
+                        HealthChecker::check_peer_is_ready(
+                            addr.clone(),
+                            settings.clone(),
+                            cluster_healthcheck_probe_service_name.clone(),
+                        )
+                    },
+                    retry.membership,
+                )
+                .await
+                {
+                    Ok(response) => {
+                        debug!("healthcheck: {:?} response: {:?}", peer.address, response);
+
+                        Ok(response)
+                    }
+                    Err(e) => {
+                        warn!("Received RPC error: {}", e);
+                        Err(e)
+                    }
+                }
+            });
+        }
+
+        // This node counts as one member of the cluster, so the peers still needed for a
+        // majority are `majority - 1`. Return as soon as that many are healthy: a peer that is
+        // slow or down must not hold back a cluster that can already elect and commit.
+        let majority = majority_count(peer_ids.len() + 1);
+        let peers_needed = majority - 1;
+
+        let mut healthy_peers = 0;
+        let reached = tokio::select! {
+            reached = async {
+                if peers_needed == 0 {
+                    return true;
+                }
+                while let Some(result) = tasks.next().await {
+                    match result {
+                        Ok(_) => {
+                            healthy_peers += 1;
+                            if healthy_peers >= peers_needed {
+                                return true;
+                            }
+                        }
+                        Err(e) => error!("Peer check failed: {:?}", e),
+                    }
+                }
+                false
+            } => reached,
+            _ = tokio::time::sleep(startup_quorum_timeout) => {
+                warn!(
+                    "check_cluster_is_ready timed out after {:?}: {} of {} needed peer(s) healthy",
+                    startup_quorum_timeout, healthy_peers, peers_needed
+                );
+                false
+            }
+        };
+
+        if reached {
+            info!(
+                "Startup health check passed: {} healthy peer(s) plus this node reach a majority of {}",
+                healthy_peers, majority
+            );
+            Ok(())
+        } else {
+            error!(
+                "CLUSTER IS NOT READY: {} healthy peer(s) of {} needed for a majority",
+                healthy_peers, peers_needed
+            );
+            Err(MembershipError::ClusterIsNotReady.into())
+        }
+    }
+
     async fn send_cluster_update(
         &self,
         req: ClusterConfChangeRequest,
@@ -98,7 +266,13 @@ where
             peer_ids.insert(peer_id);
 
             // Real-time connection fetch for control operations
-            let channel = match membership.get_peer_channel(peer_id, ConnectionType::Control).await
+            let channel = match self
+                .get_peer_channel(
+                    peer_id,
+                    ConnectionType::Control,
+                    membership.get_address(peer_id),
+                )
+                .await
             {
                 Some(chan) => chan,
                 None => {
@@ -173,8 +347,12 @@ where
         membership: Arc<MOF<T>>,
     ) -> Result<VoteResponse> {
         // Real-time connection fetch for control operations (same pattern as join_cluster).
-        let channel = membership
-            .get_peer_channel(peer_id, ConnectionType::Control)
+        let channel = self
+            .get_peer_channel(
+                peer_id,
+                ConnectionType::Control,
+                membership.get_address(peer_id),
+            )
             .await
             .ok_or(NetworkError::PeerConnectionNotFound(peer_id))?;
 
@@ -218,8 +396,12 @@ where
         membership: Arc<MOF<T>>,
     ) -> Result<VoteResponse> {
         // Real-time connection fetch for control operations (same pattern as join_cluster).
-        let channel = membership
-            .get_peer_channel(peer_id, ConnectionType::Control)
+        let channel = self
+            .get_peer_channel(
+                peer_id,
+                ConnectionType::Control,
+                membership.get_address(peer_id),
+            )
             .await
             .ok_or(NetworkError::PeerConnectionNotFound(peer_id))?;
 
@@ -266,8 +448,12 @@ where
         debug!("Initiating cluster join via leader {}", leader_id);
 
         // Real-time connection fetch for control operations
-        let channel = membership
-            .get_peer_channel(leader_id, ConnectionType::Control)
+        let channel = self
+            .get_peer_channel(
+                leader_id,
+                ConnectionType::Control,
+                membership.get_address(leader_id),
+            )
             .await
             .ok_or(NetworkError::PeerConnectionNotFound(leader_id))?;
 
@@ -301,9 +487,9 @@ where
         let member_ids: Vec<_> = membership.voters().iter().map(|m| m.id).collect();
 
         let tasks = member_ids.into_iter().map(|member_id| {
-            Self::process_member(
-                membership.clone(),
+            self.process_member(
                 member_id,
+                membership.get_address(member_id),
                 request.clone(),
                 rpc_enable_compression,
             )
@@ -327,8 +513,12 @@ where
     ) -> Result<()> {
         debug!(%peer_id, "Pushing snapshot to lagging peer");
 
-        let bulk_channel = membership
-            .get_peer_channel(peer_id, ConnectionType::Bulk)
+        let bulk_channel = self
+            .get_peer_channel(
+                peer_id,
+                ConnectionType::Bulk,
+                membership.get_address(peer_id),
+            )
             .await
             .ok_or(NetworkError::PeerConnectionNotFound(peer_id))?;
 
@@ -358,8 +548,12 @@ where
     ) -> Result<ReplicationStream> {
         debug!(%peer_id, "Opening persistent bidi replication stream");
 
-        let channel = membership
-            .get_peer_channel(peer_id, ConnectionType::Data)
+        let channel = self
+            .get_peer_channel(
+                peer_id,
+                ConnectionType::Data,
+                membership.get_address(peer_id),
+            )
             .await
             .ok_or(NetworkError::PeerConnectionNotFound(peer_id))?;
 
@@ -376,16 +570,13 @@ where
         let response = match client.stream_append_entries(tonic::Request::new(req_stream)).await {
             Ok(r) => {
                 // TCP handshake confirmed: reset failure counter to prevent false zombie signals.
-                if let Some(tx) = &self.peer_success_tx {
-                    let _ = tx.try_send(peer_id);
-                }
+                self.health_monitor.record_success(peer_id).await;
                 r
             }
             Err(e) => {
-                // Actual TCP failure: notify health monitor so zombie detection can fire.
-                if let Some(tx) = &self.peer_failure_tx {
-                    let _ = tx.try_send(peer_id);
-                }
+                // Actual TCP failure: drop the stale connection so the next attempt opens a
+                // fresh one, and count the failure so zombie detection can fire.
+                self.on_peer_stream_failed(peer_id).await;
                 return Err(NetworkError::TonicStatusError(Box::new(e)).into());
             }
         };
@@ -403,41 +594,44 @@ impl<T> GrpcTransport<T>
 where
     T: TypeConfig,
 {
-    #[cfg(test)]
-    pub(crate) fn new(node_id: u32) -> Self {
-        Self {
+    /// Returns the transport and the receiver of zombie signals: the id of a peer whose
+    /// RPCs failed `raft.membership.zombie.threshold` times in a row.
+    pub(crate) fn new(
+        node_id: u32,
+        config: RaftNodeConfig,
+    ) -> (Self, mpsc::Receiver<u32>) {
+        let zombie = &config.raft.membership.zombie;
+        let (health_monitor, zombie_rx) =
+            RaftHealthMonitor::new_with_grace(zombie.threshold, zombie.startup_grace);
+        let transport = Self {
             my_id: node_id,
-            peer_failure_tx: None,
-            peer_success_tx: None,
+            connection_cache: ConnectionCache::new(config.network.clone()),
+            health_monitor: Arc::new(health_monitor),
+            config,
             _marker: PhantomData,
-        }
+        };
+        (transport, zombie_rx)
     }
 
-    /// Constructs a transport wired to peer-failure and peer-success channels.
-    ///
-    /// `peer_failure_tx` is fired when `stream_append_entries` fails (enables zombie detection).
-    /// `peer_success_tx` is fired on success (resets failure counter, prevents false zombies).
-    /// Use in production builds via `NodeBuilder`; tests use `new()`.
-    pub(crate) fn new_with_channels(
+    /// Called when a peer's replication stream breaks. Drops the cached connections to
+    /// the peer, so the next attempt opens a fresh one, and counts a failure toward
+    /// zombie detection.
+    pub(crate) async fn on_peer_stream_failed(
+        &self,
         node_id: u32,
-        peer_failure_tx: mpsc::Sender<u32>,
-        peer_success_tx: mpsc::Sender<u32>,
-    ) -> Self {
-        Self {
-            my_id: node_id,
-            peer_failure_tx: Some(peer_failure_tx),
-            peer_success_tx: Some(peer_success_tx),
-            _marker: PhantomData,
-        }
+    ) {
+        self.connection_cache.remove_node(node_id);
+        self.health_monitor.record_failure(node_id).await;
     }
 
     async fn process_member(
-        membership: Arc<MOF<T>>,
+        &self,
         member_id: u32,
+        addr: Option<String>,
         request: LeaderDiscoveryRequest,
         rpc_enable_compression: bool,
     ) -> Option<LeaderDiscoveryResponse> {
-        match membership.get_peer_channel(member_id, ConnectionType::Control).await {
+        match self.get_peer_channel(member_id, ConnectionType::Control, addr).await {
             Some(channel) => {
                 let mut client = ClusterManagementServiceClient::new(channel);
                 if rpc_enable_compression {
@@ -448,8 +642,53 @@ where
                 client.discover_leader(request).await.ok().map(|res| res.into_inner())
             }
             None => {
-                error!(%member_id, "Cannot get channel from membership");
+                error!(%member_id, "Cannot get a channel to the member");
                 None
+            }
+        }
+    }
+
+    /// Returns a connection to `node_id`, reusing the cached one if `addr` is unchanged.
+    ///
+    /// A missing address or a failed connection counts as one failure toward zombie
+    /// detection. A successful connection does not reset the count: tonic connects
+    /// lazily, so only an RPC result says the peer is healthy.
+    pub(crate) async fn get_peer_channel(
+        &self,
+        node_id: u32,
+        conn_type: ConnectionType,
+        addr: Option<String>,
+    ) -> Option<Channel> {
+        let Some(addr) = addr else {
+            self.health_monitor.record_failure(node_id).await;
+            return None;
+        };
+        match self.get_or_create_channel(node_id, conn_type, addr).await {
+            Ok(channel) => Some(channel),
+            Err(e) => {
+                self.health_monitor.record_failure(node_id).await;
+                // Use debug level - connection failures during startup are expected
+                debug!("Connection to node {} failed: {}", node_id, e);
+                None
+            }
+        }
+    }
+
+    /// Fetches (or creates) the cached channel for `node_id`, evicting the cache
+    /// entry if the attempt fails. No health-monitor side effects — callers that
+    /// need zombie-detection tracking wrap this (see `get_peer_channel`).
+    async fn get_or_create_channel(
+        &self,
+        node_id: u32,
+        conn_type: ConnectionType,
+        addr: String,
+    ) -> Result<Channel> {
+        match self.connection_cache.get_channel(node_id, conn_type, addr).await {
+            Ok(channel) => Ok(channel),
+            Err(e) => {
+                // Remove failed connection from cache
+                self.connection_cache.remove_node(node_id);
+                Err(e)
             }
         }
     }

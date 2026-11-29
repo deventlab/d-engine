@@ -1,8 +1,8 @@
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::network::ConnectionType;
 use d_engine_core::ConnectionParams;
-use d_engine_core::ConnectionType;
 use d_engine_core::NetworkConfig;
 use tokio::sync::oneshot;
 use tracing_test::traced_test;

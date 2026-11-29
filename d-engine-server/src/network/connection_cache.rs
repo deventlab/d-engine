@@ -1,7 +1,6 @@
 use std::time::Duration;
 use std::time::Instant;
 
-use d_engine_core::ConnectionType;
 use d_engine_core::NetworkConfig;
 use d_engine_core::NetworkError;
 use d_engine_core::Result;
@@ -10,6 +9,28 @@ use tonic::transport::Channel;
 use tonic::transport::Endpoint;
 use tracing::debug;
 use tracing::trace;
+
+/// The kinds of connection kept open to each peer, so bulk traffic cannot delay
+/// elections and heartbeats.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum ConnectionType {
+    /// Elections, heartbeats and other control RPCs.
+    Control,
+    /// Log replication.
+    Data,
+    /// Snapshot transfer and other large payloads.
+    Bulk,
+}
+
+impl ConnectionType {
+    pub fn all() -> Vec<ConnectionType> {
+        vec![
+            ConnectionType::Control,
+            ConnectionType::Data,
+            ConnectionType::Bulk,
+        ]
+    }
+}
 
 /// Cached gRPC channel with metadata
 #[derive(Clone)]

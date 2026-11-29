@@ -1,6 +1,7 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
+use std::time::Instant;
 
-use d_engine_core::ConnectionType;
 use d_engine_core::Error;
 use d_engine_core::MockMembership;
 use d_engine_core::MockTypeConfig;
@@ -27,6 +28,8 @@ use tonic::transport::Endpoint;
 use tracing_test::traced_test;
 
 use super::*;
+use crate::network::CachedChannel;
+use crate::network::ConnectionType;
 use crate::network::grpc::grpc_transport::GrpcTransport;
 use crate::test_utils::MockNode;
 use crate::test_utils::MockRpcService;
@@ -41,9 +44,17 @@ fn node_config(_db_path: &str) -> RaftNodeConfig {
         .expect("RaftNodeConfig should be validated successfully")
 }
 
+/// Address `mock_membership` reports for `peer_id`; `transport_with_channels` caches each
+/// test channel under it, so the transport reuses the channel instead of dialing.
+fn test_address(peer_id: u32) -> String {
+    format!("http://test-peer-{peer_id}")
+}
+
+/// Membership that reports `peers` as voters and an address for every peer in `channels`.
+/// A peer without a channel has no address.
 fn mock_membership(
     peers: Vec<(u32, i32)>, //(node_id, role_i32)
-    channels: HashMap<(u32, ConnectionType), Channel>,
+    channels: &HashMap<(u32, ConnectionType), Channel>,
 ) -> Arc<MockMembership<MockTypeConfig>> {
     let mut membership = MockMembership::<MockTypeConfig>::new();
     membership.expect_voters().returning(move || {
@@ -58,11 +69,31 @@ fn mock_membership(
             .collect()
     });
 
+    let known: HashSet<u32> = channels.keys().map(|(id, _)| *id).collect();
     membership
-        .expect_get_peer_channel()
-        .returning(move |peer_id, conn_type| channels.get(&(peer_id, conn_type)).cloned());
+        .expect_get_address()
+        .returning(move |peer_id| known.contains(&peer_id).then(|| test_address(peer_id)));
 
     Arc::new(membership)
+}
+
+/// A transport whose connection cache already holds `channels`.
+fn transport_with_channels(
+    my_id: u32,
+    channels: HashMap<(u32, ConnectionType), Channel>,
+) -> GrpcTransport<MockTypeConfig> {
+    let (transport, _zombie_rx) = GrpcTransport::new(my_id, RaftNodeConfig::default());
+    for ((peer_id, conn_type), channel) in channels {
+        transport.connection_cache.cache.insert(
+            (peer_id, conn_type),
+            CachedChannel {
+                channel,
+                address: test_address(peer_id),
+                last_used: Instant::now(),
+            },
+        );
+    }
+    transport
 }
 
 // # Case 1: no peers passed
@@ -83,8 +114,8 @@ async fn test_send_cluster_update_case1() {
         change: None,
     };
 
-    let membership = mock_membership(vec![], HashMap::new());
-    let client: GrpcTransport<MockTypeConfig> = GrpcTransport::new(my_id);
+    let membership = mock_membership(vec![], &HashMap::new());
+    let client = transport_with_channels(my_id, HashMap::new());
     let result = client.send_cluster_update(request, &node_config.retry, membership).await;
     let err = result.unwrap_err();
     assert!(matches!(
@@ -128,8 +159,8 @@ async fn test_send_cluster_update_case2() {
     let mut channels = HashMap::new();
     channels.insert((my_id, ConnectionType::Control), channel.clone());
 
-    let membership = mock_membership(vec![(my_id, Follower as i32)], channels);
-    let client: GrpcTransport<MockTypeConfig> = GrpcTransport::new(my_id);
+    let membership = mock_membership(vec![(my_id, Follower as i32)], &channels);
+    let client = transport_with_channels(my_id, channels);
     match client.send_cluster_update(request, &node_config.retry, membership).await {
         Ok(res) => {
             assert!(res.responses.is_empty());
@@ -170,10 +201,10 @@ async fn test_send_cluster_update_case3() {
     channels.insert((peer2_id, ConnectionType::Control), channel.clone());
     let membership = mock_membership(
         vec![(peer1_id, Follower as i32), (peer2_id, Candidate as i32)],
-        channels,
+        &channels,
     );
 
-    let client: GrpcTransport<MockTypeConfig> = GrpcTransport::new(my_id);
+    let client = transport_with_channels(my_id, channels);
     match client.send_cluster_update(request, &node_config.retry, membership).await {
         Ok(res) => {
             assert!(res.responses.len() == 2);
@@ -222,10 +253,10 @@ async fn test_send_cluster_update_case4() {
     channels.insert((peer2_id, ConnectionType::Control), channel.clone());
     let membership = mock_membership(
         vec![(peer1_id, Follower as i32), (peer2_id, Candidate as i32)],
-        channels,
+        &channels,
     );
 
-    let client: GrpcTransport<MockTypeConfig> = GrpcTransport::new(my_id);
+    let client = transport_with_channels(my_id, channels);
     match client.send_cluster_update(request, &node_config.retry, membership).await {
         Ok(res) => {
             assert!(res.responses.len() == 2);
@@ -313,7 +344,7 @@ async fn test_send_vote_request_returns_granted_response() {
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], channels);
+    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
     let request = VoteRequest {
         term: 1,
@@ -321,7 +352,7 @@ async fn test_send_vote_request_returns_granted_response() {
         last_log_index: 0,
         last_log_term: 0,
     };
-    let client: GrpcTransport<MockTypeConfig> = GrpcTransport::new(my_id);
+    let client = transport_with_channels(my_id, channels);
     let result = client.send_vote_request(peer_id, request, &node_config.retry, membership).await;
 
     let res = result.expect("should succeed");
@@ -353,7 +384,7 @@ async fn test_send_vote_request_returns_denied_response_as_ok() {
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], channels);
+    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
     let request = VoteRequest {
         term: 1,
@@ -361,7 +392,7 @@ async fn test_send_vote_request_returns_denied_response_as_ok() {
         last_log_index: 0,
         last_log_term: 0,
     };
-    let client: GrpcTransport<MockTypeConfig> = GrpcTransport::new(my_id);
+    let client = transport_with_channels(my_id, channels);
     let result = client.send_vote_request(peer_id, request, &node_config.retry, membership).await;
 
     let res = result.expect("denial must be Ok, not Err");
@@ -394,7 +425,7 @@ async fn test_send_vote_request_passes_through_higher_term_response() {
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], channels);
+    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
     let request = VoteRequest {
         term: 1,
@@ -402,7 +433,7 @@ async fn test_send_vote_request_passes_through_higher_term_response() {
         last_log_index: 0,
         last_log_term: 0,
     };
-    let client: GrpcTransport<MockTypeConfig> = GrpcTransport::new(my_id);
+    let client = transport_with_channels(my_id, channels);
     let result = client.send_vote_request(peer_id, request, &node_config.retry, membership).await;
 
     let res = result.expect("should succeed");
@@ -436,7 +467,7 @@ async fn test_send_vote_request_passes_through_more_recent_log_response() {
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], channels);
+    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
     let request = VoteRequest {
         term: 1,
@@ -444,7 +475,7 @@ async fn test_send_vote_request_passes_through_more_recent_log_response() {
         last_log_index: 1,
         last_log_term: 1,
     };
-    let client: GrpcTransport<MockTypeConfig> = GrpcTransport::new(my_id);
+    let client = transport_with_channels(my_id, channels);
     let result = client.send_vote_request(peer_id, request, &node_config.retry, membership).await;
 
     let res = result.expect("should succeed");
@@ -466,7 +497,7 @@ async fn test_send_vote_request_missing_channel_returns_peer_connection_not_foun
     );
 
     // No channel registered for peer_id
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], HashMap::new());
+    let membership = mock_membership(vec![(peer_id, Follower as i32)], &HashMap::new());
 
     let request = VoteRequest {
         term: 1,
@@ -474,7 +505,7 @@ async fn test_send_vote_request_missing_channel_returns_peer_connection_not_foun
         last_log_index: 0,
         last_log_term: 0,
     };
-    let client: GrpcTransport<MockTypeConfig> = GrpcTransport::new(my_id);
+    let client = transport_with_channels(my_id, HashMap::new());
     let result = client.send_vote_request(peer_id, request, &node_config.retry, membership).await;
 
     let err = result.unwrap_err();
@@ -508,7 +539,7 @@ async fn test_send_vote_request_retry_exhausted_returns_err() {
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], channels);
+    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
     let request = VoteRequest {
         term: 1,
@@ -516,7 +547,7 @@ async fn test_send_vote_request_retry_exhausted_returns_err() {
         last_log_index: 0,
         last_log_term: 0,
     };
-    let client: GrpcTransport<MockTypeConfig> = GrpcTransport::new(my_id);
+    let client = transport_with_channels(my_id, channels);
     let result = client.send_vote_request(peer_id, request, &node_config.retry, membership).await;
 
     assert!(result.is_err());
@@ -544,7 +575,7 @@ async fn send_pre_vote_to_mock_peer(
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], channels);
+    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
     let request = VoteRequest {
         term: 2,
@@ -552,7 +583,7 @@ async fn send_pre_vote_to_mock_peer(
         last_log_index: 1,
         last_log_term: 1,
     };
-    let client: GrpcTransport<MockTypeConfig> = GrpcTransport::new(my_id);
+    let client = transport_with_channels(my_id, channels);
     client
         .send_pre_vote_request(peer_id, request, &node_config.retry, membership)
         .await
@@ -643,9 +674,9 @@ async fn test_send_pre_vote_request_uses_the_pre_vote_rpc_not_request_vote() {
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], channels);
+    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
-    let client: GrpcTransport<MockTypeConfig> = GrpcTransport::new(my_id);
+    let client = transport_with_channels(my_id, channels);
     let result = client
         .send_pre_vote_request(
             peer_id,
@@ -673,9 +704,9 @@ async fn test_send_pre_vote_request_missing_channel_returns_peer_connection_not_
     let my_id = 1;
     let peer_id = 2;
     let node_config = node_config("/tmp/test_send_pre_vote_missing_channel");
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], HashMap::new());
+    let membership = mock_membership(vec![(peer_id, Follower as i32)], &HashMap::new());
 
-    let client: GrpcTransport<MockTypeConfig> = GrpcTransport::new(my_id);
+    let client = transport_with_channels(my_id, HashMap::new());
     let result = client
         .send_pre_vote_request(
             peer_id,
@@ -718,9 +749,9 @@ async fn test_send_pre_vote_request_retry_exhausted_returns_err() {
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], channels);
+    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
-    let client: GrpcTransport<MockTypeConfig> = GrpcTransport::new(my_id);
+    let client = transport_with_channels(my_id, channels);
     let result = client
         .send_pre_vote_request(
             peer_id,

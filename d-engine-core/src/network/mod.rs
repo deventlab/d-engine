@@ -19,6 +19,7 @@ use async_trait::async_trait;
 pub use background_snapshot_transfer::*;
 use d_engine_proto::server::cluster::ClusterConfChangeRequest;
 use d_engine_proto::server::cluster::ClusterConfUpdateResponse;
+use d_engine_proto::server::cluster::NodeMeta;
 use d_engine_proto::server::election::VoteRequest;
 use d_engine_proto::server::election::VoteResponse;
 use d_engine_proto::server::replication::AppendEntriesRequest;
@@ -120,6 +121,27 @@ pub trait Transport<T>: Send + Sync + 'static
 where
     T: TypeConfig,
 {
+    /// Opens connections to `peers` ahead of the first RPC, so the first
+    /// replication or heartbeat does not pay the connection setup.
+    ///
+    /// A peer that cannot be reached is skipped: connecting is retried on its
+    /// first RPC. Returns `Ok(())` even if every peer failed.
+    async fn pre_warm_connections(
+        &self,
+        peers: Vec<NodeMeta>,
+    ) -> Result<()>;
+
+    /// Waits until enough of `voters` answer a health probe that, with this
+    /// node, they form a majority. `voters` excludes this node.
+    ///
+    /// # Errors
+    /// `MembershipError::ClusterIsNotReady` if no majority answers within the
+    /// configured startup quorum timeout.
+    async fn check_cluster_is_ready(
+        &self,
+        voters: Vec<NodeMeta>,
+    ) -> Result<()>;
+
     /// Propagates cluster configuration changes to voting members using Raft's joint consensus.
     ///
     /// # Protocol

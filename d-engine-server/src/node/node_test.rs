@@ -178,6 +178,7 @@ async fn run_success_with_joining() {
     let membership = mock_membership();
 
     let mut transport = MockTransport::new();
+    transport.expect_pre_warm_connections().returning(|_| Ok(()));
     transport.expect_discover_leader().returning(|_, _, _| {
         Ok(vec![
             d_engine_proto::server::cluster::LeaderDiscoveryResponse {
@@ -279,16 +280,20 @@ async fn run_success_with_joining() {
 async fn run_fails_on_health_check() {
     let (_shutdown_tx, shutdown_rx) = watch::channel(());
 
-    // Create mock membership with expectations
+    // The transport probes the voters membership reports
     let mut membership = MockMembership::new();
-    membership
+    membership.expect_voters().returning(Vec::new);
+    membership.expect_replication_peers().returning(Vec::new);
+    let mut transport = MockTransport::new();
+    transport
         .expect_check_cluster_is_ready()
         .times(0..=1) // May be called 0 or 1 times depending on shutdown timing
-        .returning(|| Err(Error::Fatal("Cluster not ready".to_string())));
-    membership.expect_pre_warm_connections().times(0).returning(|| Ok(()));
+        .returning(|_| Err(Error::Fatal("Cluster not ready".to_string())));
+    transport.expect_pre_warm_connections().times(0).returning(|_| Ok(()));
     // Build node using MockBuilder
     let node = {
         let builder = MockBuilder::new(shutdown_rx.clone())
+            .with_transport(transport)
             .with_membership(membership) // Inject our mock membership
             .with_node_config({
                 let config = RaftNodeConfig::new().expect("Default config");
@@ -584,14 +589,15 @@ mod bootstrap_strategy_tests {
 
         // Setup mock membership - warmup should be called
         let mut membership = MockMembership::new();
-        membership
-            .expect_check_cluster_is_ready()
-            .times(0) // Learner should NOT call this
-            .returning(|| Ok(()));
-        membership.expect_pre_warm_connections().times(1).returning(|| Ok(()));
+        membership.expect_replication_peers().returning(Vec::new);
 
         // Setup mock transport for join_cluster
         let mut transport = MockTransport::new();
+        transport
+            .expect_check_cluster_is_ready()
+            .times(0) // Learner does NOT call this
+            .returning(|_| Ok(()));
+        transport.expect_pre_warm_connections().times(1).returning(|_| Ok(()));
         transport.expect_discover_leader().returning(|_, _, _| {
             Ok(vec![
                 d_engine_proto::server::cluster::LeaderDiscoveryResponse {
@@ -695,13 +701,17 @@ mod bootstrap_strategy_tests {
     async fn test_voter_bootstrap_success() {
         let (_shutdown_tx, shutdown_rx) = watch::channel(());
 
-        // Setup mock membership
+        // Setup mock membership and transport
         let mut membership = MockMembership::new();
-        membership.expect_check_cluster_is_ready().times(1).returning(|| Ok(())); // Cluster is ready
-        membership.expect_pre_warm_connections().times(1).returning(|| Ok(()));
+        membership.expect_voters().returning(Vec::new);
+        membership.expect_replication_peers().returning(Vec::new);
+        let mut transport = MockTransport::new();
+        transport.expect_check_cluster_is_ready().times(1).returning(|_| Ok(())); // Cluster is ready
+        transport.expect_pre_warm_connections().times(1).returning(|_| Ok(()));
 
         let node = {
             let builder = MockBuilder::new(shutdown_rx.clone())
+                .with_transport(transport)
                 .with_membership(membership)
                 .with_raft_log(prepare_mock_raft_log())
                 .with_replication_handler(prepare_mock_replication())
@@ -773,11 +783,15 @@ mod bootstrap_strategy_tests {
         let (_shutdown_tx, shutdown_rx) = watch::channel(());
 
         let mut membership = MockMembership::new();
-        membership.expect_check_cluster_is_ready().times(1).returning(|| Ok(()));
-        membership.expect_pre_warm_connections().times(1).returning(|| Ok(()));
+        membership.expect_voters().returning(Vec::new);
+        membership.expect_replication_peers().returning(Vec::new);
+        let mut transport = MockTransport::new();
+        transport.expect_check_cluster_is_ready().times(1).returning(|_| Ok(()));
+        transport.expect_pre_warm_connections().times(1).returning(|_| Ok(()));
 
         let node = {
             let builder = MockBuilder::new(shutdown_rx.clone())
+                .with_transport(transport)
                 .with_membership(membership)
                 .with_node_config({
                     let cfg = RaftNodeConfig::new().expect("Default config");
@@ -828,13 +842,14 @@ mod bootstrap_strategy_tests {
         let node_id = 100;
 
         let mut membership = MockMembership::new();
-        membership
-            .expect_check_cluster_is_ready()
-            .times(0) // Learner does NOT call this
-            .returning(|| Ok(()));
-        membership.expect_pre_warm_connections().times(1).returning(|| Ok(()));
+        membership.expect_replication_peers().returning(Vec::new);
 
         let mut transport = MockTransport::new();
+        transport
+            .expect_check_cluster_is_ready()
+            .times(0) // Learner does NOT call this
+            .returning(|_| Ok(()));
+        transport.expect_pre_warm_connections().times(1).returning(|_| Ok(()));
         transport.expect_discover_leader().returning(|_, _, _| {
             Ok(vec![
                 d_engine_proto::server::cluster::LeaderDiscoveryResponse {

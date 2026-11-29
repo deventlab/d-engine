@@ -1009,6 +1009,20 @@ mod single_node_election_tests {
 
     #[async_trait::async_trait]
     impl crate::Transport<SlowVoteTypeConfig> for SlowPeerTransport {
+        async fn pre_warm_connections(
+            &self,
+            _peers: Vec<NodeMeta>,
+        ) -> crate::Result<()> {
+            unimplemented!("not used by the election test")
+        }
+
+        async fn check_cluster_is_ready(
+            &self,
+            _voters: Vec<NodeMeta>,
+        ) -> crate::Result<()> {
+            unimplemented!("not used by the election test")
+        }
+
         async fn send_vote_request(
             &self,
             peer_id: u32,
