@@ -102,7 +102,7 @@ The Raft log and the hard state (current term and vote) are one trait now. Imple
 
 ## Upgrading to v0.3.0: RocksDB unified mode removed
 
-If you never set `[storage] unified_db = true`, nothing changes: delete the `[storage]` section if you have one, it is ignored.
+If you never set `[storage] unified_db = true`, only your configuration changes: delete the `[storage]` section if you have one, it is ignored. The data still starts empty, as above.
 
 If you did, v0.3.0 cannot read the old data in `data_dir/db`, and there is no upgrade path: start v0.3.0 on an empty data directory.
 
