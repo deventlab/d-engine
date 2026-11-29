@@ -269,7 +269,7 @@ Result: Write traffic automatically routes to Node 2
 - You want sub-millisecond local reads
 - You're deploying multiple application instances
 
-**Breaking: Consider standalone mode when**:
+**Consider standalone mode when**:
 
 - Your application is not in Rust
 - You need language-agnostic deployment

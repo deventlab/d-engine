@@ -9,7 +9,7 @@ All notable changes to this project will be documented in this file.
 ### Upgrading from v0.2.4
 
 - **No rolling upgrade.** v0.3.0 nodes and clients cannot talk to v0.2.4 ones: stop the whole cluster, upgrade every node, then every client.
-- **Start from empty data directories.** v0.3.0 stores the term and vote in a new format and cannot read a v0.2.4 data directory. Delete snapshot archives made by older versions too.
+- **Start from empty data directories.** v0.3.0 stores the term and vote in a new format and cannot read a v0.2.4 data directory. Delete snapshot archives made by older versions too. Existing data is discarded; there is no migration tool. See [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md#upgrading-to-v030-start-with-empty-data-directories).
 - **Check your config file.** Some settings were renamed or removed, and two new checks can stop a node from starting. See Configuration below.
 - **Custom `StorageEngine` or `StateMachine`?** Both traits changed. Follow [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md).
 

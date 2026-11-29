@@ -222,5 +222,5 @@ See complete implementations in:
 Enable RocksDB feature in your `Cargo.toml`:
 
 ```toml
-d-engine = { version = "0.2", features = ["rocksdb"] }
+d-engine = { version = "0.3", features = ["rocksdb"] }
 ```

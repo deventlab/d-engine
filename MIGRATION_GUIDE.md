@@ -8,7 +8,7 @@
 
 ## Upgrading to v0.3.0: start with empty data directories
 
-v0.3.0 cannot read data written by v0.2.x. There is no in-place upgrade.
+v0.3.0 cannot read data written by v0.2.x. There is no in-place upgrade and no migration tool: existing data is discarded.
 
 Stop all nodes. Delete their data directories and any snapshot archives. Then start every node on v0.3.0 at the same time.
 
