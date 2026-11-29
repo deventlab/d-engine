@@ -445,3 +445,60 @@ fn test_submit_term_first_keeps_valid_mark_over_stale_higher_index() {
         other => panic!("expected FsyncCompleted, got {other:?}"),
     }
 }
+
+/// A mark submitted after a truncation must be reported, even when the round that picks it
+/// up read `generation` before that truncation.
+///
+/// Scenario: a follower replaces a conflicting tail. The fsync worker starts a round and reads
+/// `generation`. Before it takes `pending_max`, the Raft task truncates (bumping `generation`),
+/// writes the replacement entries and submits their mark. The worker then takes that mark and
+/// fsyncs it: the replacement is on disk. Whether the mark is still valid is decided by
+/// `RaftLogCore::try_advance_durable_index`, not by the worker, so the worker must report
+/// `FsyncCompleted`. If it drops the report, nothing else reports it: with no later write the
+/// follower's durable index never reaches the replacement.
+///
+/// The test holds the `pending_max` lock so the worker stops between reading `generation` and
+/// taking the mark. A short sleep lets the worker reach that point; if it has not, the worker
+/// reads the bumped `generation` and the test passes without exercising the race. It can pass
+/// falsely, never fail falsely.
+#[test]
+fn test_run_until_caught_up_truncation_between_generation_read_and_take_still_reports_completion()
+{
+    let (storage, _flush_call_count) = MockStorageEngine::with_flush_counter(
+        "run_until_caught_up_truncation_between_generation_read_and_take".into(),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let worker = Arc::new(FsyncWorker::new(
+        1,
+        Arc::new(storage),
+        Arc::new(AtomicBool::new(false)),
+        Some(tx),
+    ));
+    worker.inflight.store(true, Ordering::Release);
+
+    // Stop the worker after it reads `generation`, before it takes the mark.
+    let mut pending = worker.pending_max.lock();
+    let runner = {
+        let worker = Arc::clone(&worker);
+        std::thread::spawn(move || worker.run_until_caught_up())
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+
+    // The Raft task truncates, writes the replacement, and submits its mark.
+    worker.bump_generation();
+    *pending = LogId { term: 2, index: 4 };
+    drop(pending);
+
+    runner.join().expect("worker thread must not panic");
+
+    match rx.try_recv() {
+        Ok(InternalEvent::FsyncCompleted { mark, sent_at: _ }) => assert_eq!(
+            mark,
+            LogId { term: 2, index: 4 },
+            "must report the replacement's mark"
+        ),
+        other => panic!(
+            "the replacement was fsynced, so FsyncCompleted must be sent; got {other:?}"
+        ),
+    }
+}

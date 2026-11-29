@@ -28,7 +28,8 @@ pub(super) struct FsyncWorker<E: StorageEngine> {
     pending_replies: Mutex<Vec<oneshot::Sender<Result<()>>>>,
 
     /// Bumped on truncation/reset. A round whose start predates the bump errs
-    /// its queued flush() replies instead of reporting a superseded result.
+    /// its queued flush() replies. It never suppresses `FsyncCompleted`:
+    /// `RaftLogCore::try_advance_durable_index` decides whether a mark is stale.
     generation: AtomicU64,
 
     storage: Arc<E>,
@@ -157,18 +158,19 @@ impl<E: StorageEngine> FsyncWorker<E> {
                 continue; // next round sees `poisoned` and drains the rest
             }
 
-            // Skip replying if this round is already known stale.
+            // Report what was fsynced. Whether the mark is stale is decided by
+            // `RaftLogCore::try_advance_durable_index`, not here.
+            self.last_synced_index.store(mark.index, Ordering::Release);
+            self.notify_fsync_completed(mark);
+
             if self.generation.load(Ordering::Acquire) != gen_at_start {
                 for reply in replies {
                     let _ = reply.send(Err(crate::Error::Fatal(
                         "stale fsync generation, superseded by a truncation".into(),
                     )));
                 }
-                continue; // do not publish FsyncCompleted
+                continue;
             }
-
-            self.last_synced_index.store(mark.index, Ordering::Release);
-            self.notify_fsync_completed(mark);
 
             for reply in replies {
                 let _ = reply.send(Ok(()));
