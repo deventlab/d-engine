@@ -400,7 +400,8 @@ async fn test_purge_logs_removes_entries_up_to_index() {
 /// call instead of each storage engine guarding against it.
 #[tokio::test]
 async fn test_purge_logs_up_to_below_the_purge_boundary_is_fatal() {
-    let ctx = RaftLogCoreTestContext::new("test_purge_logs_up_to_below_the_purge_boundary_is_fatal");
+    let ctx =
+        RaftLogCoreTestContext::new("test_purge_logs_up_to_below_the_purge_boundary_is_fatal");
     ctx.raft_log.append_entries(mock_empty_entries(1, 12, 2)).await.unwrap();
     ctx.raft_log.purge_logs_up_to(LogId { index: 10, term: 2 }).await.unwrap();
 
@@ -450,12 +451,19 @@ async fn test_concurrent_purge_operations_are_safe() {
     for handle in handles {
         let (i, result) = handle.await.unwrap();
         if let Err(e) = result {
-            assert!(e.is_fatal(), "purge up to {i}: expected Ok or a fatal error, got {e:?}");
+            assert!(
+                e.is_fatal(),
+                "purge up to {i}: expected Ok or a fatal error, got {e:?}"
+            );
         }
     }
 
     // Assert: the boundary ends at the highest cutoff
-    assert_eq!(ctx.raft_log.entry_term(7), Some(1), "the boundary must be (7, 1)");
+    assert_eq!(
+        ctx.raft_log.entry_term(7),
+        Some(1),
+        "the boundary must be (7, 1)"
+    );
     assert_eq!(ctx.raft_log.first_entry_id(), 8);
     assert_eq!(ctx.raft_log.last_entry_id(), 10);
 }
