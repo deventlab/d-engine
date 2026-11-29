@@ -8,6 +8,8 @@ use sled::Batch;
 use sled::IVec;
 use std::ops::RangeInclusive;
 use std::path::Path;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use tracing::error;
 use tracing::info;
 use tracing::trace;
@@ -21,6 +23,9 @@ const RAFT_META_NAMESPACE: &str = "raft_meta";
 pub struct SledStorageEngine {
     tree: sled::Tree,
     meta_tree: sled::Tree,
+    /// Index of the last stored entry, read from the tree on open and after every write, so a
+    /// read error surfaces in the call that caused it instead of in `last_index()`.
+    last_index: AtomicU64,
 }
 
 #[async_trait]
@@ -42,8 +47,7 @@ impl StorageEngine for SledStorageEngine {
         }
 
         self.tree.apply_batch(batch).map_err(|e| StorageError::DbError(e.to_string()))?;
-
-        Ok(())
+        self.refresh_last_index()
     }
 
     fn get_entries(
@@ -75,7 +79,8 @@ impl StorageEngine for SledStorageEngine {
             .map_err(|e| StorageError::DbError(e.to_string()))?;
         self.meta_tree.flush().map_err(|e| StorageError::DbError(e.to_string()))?;
 
-        self.remove_up_to(cutoff_index.index)
+        self.remove_up_to(cutoff_index.index)?;
+        self.refresh_last_index()
     }
 
     async fn truncate(
@@ -91,7 +96,7 @@ impl StorageEngine for SledStorageEngine {
         }
 
         self.tree.apply_batch(batch).map_err(|e| StorageError::DbError(e.to_string()))?;
-        Ok(())
+        self.refresh_last_index()
     }
 
     fn save_hard_state(
@@ -128,19 +133,7 @@ impl StorageEngine for SledStorageEngine {
     }
 
     fn last_index(&self) -> u64 {
-        match self.tree.last() {
-            Ok(Some((key, _))) => {
-                if key.len() >= 8 {
-                    let mut bytes = [0u8; 8];
-                    bytes.copy_from_slice(&key[0..8]);
-                    u64::from_be_bytes(bytes)
-                } else {
-                    tracing::warn!("Invalid key format in sled: key too short");
-                    0
-                }
-            }
-            _ => 0,
-        }
+        self.last_index.load(Ordering::Acquire)
     }
 
     fn load_purge_boundary(&self) -> Result<Option<LogId>> {
@@ -195,12 +188,30 @@ impl SledStorageEngine {
         let engine = Self {
             tree: log_tree,
             meta_tree,
+            last_index: AtomicU64::new(0),
         };
         // Entries at or below the boundary may survive a crash inside `purge`: drop them.
         if let Some(boundary) = engine.load_purge_boundary()? {
             engine.remove_up_to(boundary.index)?;
         }
+        engine.refresh_last_index()?;
         Ok(engine)
+    }
+
+    /// Read the last stored index from the tree into the cache. A read error, or a key that is
+    /// not an 8-byte index, is an error: reporting 0 would make the node start with an empty log.
+    fn refresh_last_index(&self) -> Result<()> {
+        let last = match self.tree.last().map_err(|e| StorageError::DbError(e.to_string()))? {
+            None => 0,
+            Some((key, _)) => {
+                let bytes: [u8; 8] = key.as_ref().try_into().map_err(|_| {
+                    StorageError::DbError(format!("log key is not an 8-byte index: {key:?}"))
+                })?;
+                u64::from_be_bytes(bytes)
+            }
+        };
+        self.last_index.store(last, Ordering::Release);
+        Ok(())
     }
 
     /// Remove every log entry with index <= `up_to`.
