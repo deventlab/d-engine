@@ -92,6 +92,7 @@ impl StorageEngineTestSuite {
         Self::test_hard_state_crash_recovery(&builder).await?;
         Self::test_truncate_durability(&builder).await?;
         Self::test_purge_durability(&builder).await?;
+        Self::test_entries_written_after_a_purge_survive_a_restart(&builder).await?;
         Self::test_flush_makes_log_and_hard_state_survive_a_crash(&builder).await?;
         Self::test_save_hard_state_survives_a_crash_without_flush(&builder).await?;
         Self::test_purge_survives_a_crash(&builder).await?;
@@ -622,6 +623,43 @@ impl StorageEngineTestSuite {
             "Entry 75 should still exist"
         );
 
+        Ok(())
+    }
+
+    /// Entries written after a `purge` are stored and survive a restart.
+    ///
+    /// Scenario: a node holds 1..=10, purges up to 5, then receives 11..=12 and flushes. An
+    /// engine that rebuilds its storage during `purge` (a new file, a new table) may go on
+    /// writing to the old one; the new entries then sit where nothing reads them, and a restart
+    /// finds only 6..=10.
+    pub async fn test_entries_written_after_a_purge_survive_a_restart<B: StorageEngineBuilder>(
+        builder: &B
+    ) -> Result<(), Error> {
+        {
+            let engine = builder.build().await?;
+            engine.persist_entries(create_test_entries(1..=10)).await?;
+            engine.purge(LogId { index: 5, term: 5 }).await?;
+            engine.persist_entries(create_test_entries(11..=12)).await?;
+            engine.flush()?;
+        }
+
+        let restarted = builder.reopen().await?;
+
+        assert_eq!(
+            restarted.last_index(),
+            12,
+            "entries written after a purge must survive a restart"
+        );
+        for index in 6..=12 {
+            assert!(
+                restarted.entry_at(index)?.is_some(),
+                "entry {index} was written after or kept by the purge and must survive a restart"
+            );
+        }
+        assert!(
+            restarted.entry_at(5)?.is_none(),
+            "entry 5 was purged and must stay gone"
+        );
         Ok(())
     }
 
