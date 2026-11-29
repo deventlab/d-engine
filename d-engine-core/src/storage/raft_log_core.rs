@@ -458,6 +458,16 @@ where
         &self,
         cutoff_index: LogId,
     ) -> Result<()> {
+        // The boundary only moves forward: entries up to it are gone, and a lower cutoff would
+        // make the log forget the term of its last purged entry.
+        let purged = self.last_purged_index.load(Ordering::Acquire);
+        if cutoff_index.index < purged {
+            return Err(Error::Fatal(format!(
+                "purge_logs_up_to({}) is below the purge boundary {purged}",
+                cutoff_index.index
+            )));
+        }
+
         let _timer = ScopedTimer::new("purge_logs_up_to");
         debug!(?self.node_id, ?cutoff_index, "purge_logs_up_to");
 

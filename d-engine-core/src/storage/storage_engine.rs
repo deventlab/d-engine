@@ -44,6 +44,9 @@ pub trait StorageEngine: Send + Sync + 'static {
     /// Remove every entry with index `<= cutoff.index`, and store `cutoff` as the purge boundary
     /// that `load_purge_boundary()` returns.
     ///
+    /// `cutoff` is never below the boundary of an earlier call: the engine owns that rule and
+    /// fails before calling, so an implementation stores `cutoff` without comparing.
+    ///
     /// The engine purges only entries already covered by a snapshot. A crash midway may leave
     /// the removed entries in place, but must never lose the boundary while the entries are gone:
     /// write both in one atomic batch, or the boundary first. Durable after the next `flush()`.

@@ -390,12 +390,42 @@ async fn test_purge_logs_removes_entries_up_to_index() {
     );
 }
 
-/// Test concurrent purge operations are safe
+/// Purging below the current purge boundary is a caller bug: it fails fatally and the boundary
+/// is kept.
+///
+/// Scenario: a node purged up to (10, 2) after a snapshot. A later call asks to purge up to
+/// (5, 1). Entries 1..=10 are already gone and cannot come back; recording (5, 1) would make the
+/// node forget the term of entry 10, and after a restart an AppendEntries whose previous entry
+/// is 10 could no longer be matched. Only the Raft log owns the boundary, so it refuses the
+/// call instead of each storage engine guarding against it.
+#[tokio::test]
+async fn test_purge_logs_up_to_below_the_purge_boundary_is_fatal() {
+    let ctx = RaftLogCoreTestContext::new("test_purge_logs_up_to_below_the_purge_boundary_is_fatal");
+    ctx.raft_log.append_entries(mock_empty_entries(1, 12, 2)).await.unwrap();
+    ctx.raft_log.purge_logs_up_to(LogId { index: 10, term: 2 }).await.unwrap();
+
+    let err = ctx
+        .raft_log
+        .purge_logs_up_to(LogId { index: 5, term: 1 })
+        .await
+        .expect_err("purging below the purge boundary must fail");
+    assert!(err.is_fatal(), "expected a fatal error, got {err:?}");
+
+    assert_eq!(
+        ctx.raft_log.entry_term(10),
+        Some(2),
+        "the purge boundary must be kept"
+    );
+}
+
+/// Concurrent purge requests leave a consistent log: each one either succeeds or fails
+/// fatally, and the purge boundary ends at the highest cutoff, never below it.
 ///
 /// # Scenario
 /// - Insert 10 entries
-/// - Spawn 7 concurrent purge operations
-/// - Expected: All complete successfully without data corruption
+/// - Spawn 7 concurrent purges up to 1..=7, in no particular order
+/// - Expected: a purge arriving after a higher one is refused as a breach; entries 1..=7 are
+///   gone, the boundary is (7, 1), and entry 8 is the first one left
 #[tokio::test]
 async fn test_concurrent_purge_operations_are_safe() {
     let ctx = RaftLogCoreTestContext::new("test_concurrent_purge_operations_are_safe");
@@ -411,15 +441,23 @@ async fn test_concurrent_purge_operations_are_safe() {
             let log = ctx.raft_log.clone();
             tokio::spawn(async move {
                 let log_id = LogId { index: i, term: 1 };
-                log.purge_logs_up_to(log_id).await
+                (i, log.purge_logs_up_to(log_id).await)
             })
         })
         .collect();
 
-    // Assert: All operations complete successfully
+    // Assert: every call succeeds or is refused as a breach, never another error
     for handle in handles {
-        handle.await.unwrap().unwrap();
+        let (i, result) = handle.await.unwrap();
+        if let Err(e) = result {
+            assert!(e.is_fatal(), "purge up to {i}: expected Ok or a fatal error, got {e:?}");
+        }
     }
+
+    // Assert: the boundary ends at the highest cutoff
+    assert_eq!(ctx.raft_log.entry_term(7), Some(1), "the boundary must be (7, 1)");
+    assert_eq!(ctx.raft_log.first_entry_id(), 8);
+    assert_eq!(ctx.raft_log.last_entry_id(), 10);
 }
 
 /// Test first_entry_id updates after purge
