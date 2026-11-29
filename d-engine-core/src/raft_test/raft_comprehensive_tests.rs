@@ -2612,13 +2612,14 @@ async fn test_snapshot_consistency_validation() {
     assert!(is_follower(_raft.role.as_i32()));
 }
 
-/// Test: Graceful shutdown persists HardState
+/// Test: graceful shutdown closes the log and exits cleanly, without saving the hard state.
 ///
-/// Verifies that when Raft receives shutdown signal, it persists
-/// HardState (current term, voted_for) to stable storage before exiting.
-/// This ensures no data loss during graceful shutdown.
+/// No data is lost on shutdown because the term and vote are saved, durably, the moment they
+/// change, before the node acts on them. Shutdown therefore has nothing left to save, and must
+/// not block on a disk write with no time limit. The mock has no `save_hard_state`
+/// expectation, so a save during shutdown panics.
 #[tokio::test]
-async fn test_graceful_shutdown_persists_hardstate() {
+async fn test_graceful_shutdown_closes_log_and_exits_cleanly() {
     tokio::time::pause();
 
     // 1. Create Raft instance with mocked log storage
@@ -2626,8 +2627,7 @@ async fn test_graceful_shutdown_persists_hardstate() {
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
     let mut raft_log = crate::MockRaftLog::new();
-    raft_log.expect_save_hard_state().times(1).returning(|_| Ok(()));
-    raft_log.expect_close().returning(|| ());
+    raft_log.expect_close().times(1).returning(|| ());
     raft.ctx.storage.raft_log = Arc::new(raft_log);
 
     // 2. Start the Raft main loop
@@ -2640,7 +2640,7 @@ async fn test_graceful_shutdown_persists_hardstate() {
     tokio::time::advance(std::time::Duration::from_millis(2)).await;
     tokio::time::sleep(std::time::Duration::from_millis(2)).await;
 
-    // 5. Verify Raft exits cleanly and HardState was persisted
+    // 5. Verify Raft exits cleanly; dropping it ran no hard-state save
     let result = raft_handle.await;
     assert!(
         matches!(result, Ok(Ok(()))),
