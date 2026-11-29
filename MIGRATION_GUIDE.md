@@ -6,14 +6,18 @@
 
 ---
 
+## Upgrading to v0.3.0: start with empty data directories
+
+v0.3.0 cannot read data written by v0.2.x. There is no in-place upgrade.
+
+Stop all nodes. Delete their data directories and any snapshot archives. Then start every node on v0.3.0 at the same time.
+
 ## Upgrading to v0.3.0: TTL Removed
 
 - Remove calls to `put_with_ttl` and the `ttl_secs` field of `Command::Insert`. Implement key expiry in the layer above d-engine.
 - Delete the `[raft.state_machine.lease]` section from your config files.
 - Custom state machines: see [Upgrading to v0.3.0: your `StateMachine`](#upgrading-to-v030-your-statemachine).
 - Proto: `WriteCommand.Insert.ttl_secs` (field 3) is removed. Regenerate your client code.
-- The file state machine storage format changed. Start with a fresh data directory; old files are not supported.
-- RocksDB state machine: keys written with `put_with_ttl` under v0.2.x are kept forever after the upgrade. v0.3.0 neither reads the old `ttl_state` entry nor deletes expired keys. Before upgrading, either delete the keys you no longer want, or record their deadlines and have your own expiry layer delete them. Or start with a fresh data directory.
 - A read that fails in the state machine now returns an error to the client instead of an empty result (before, it looked like "key not found"). Handle it in your client.
 
 ## Upgrading to v0.3.0: your `StateMachine`
@@ -76,19 +80,19 @@ EmbeddedEngine::start_custom(dir, storage, sm, None).await?;
 
 The Raft log and the hard state (current term and vote) are one trait now. Implement `StorageEngine` only.
 
-| If you have | Do this |
-| --- | --- |
-| `impl LogStore for MyLogStore` | Make it `impl StorageEngine for MyStorageEngine`; move the fields of `MyLogStore` into `MyStorageEngine` |
-| `impl MetaStore for ...` | Delete it. Move `save_hard_state` and `load_hard_state` into your `StorageEngine` |
-| `type LogStore`, `fn log_store()`, `type MetaStore` and `fn meta_store()` in your `StorageEngine` | Delete them |
-| `engine.log_store().persist_entries(..)` and similar calls | Call the method on the engine: `engine.persist_entries(..)` |
-| `FileLogStore` or `RocksDBLogStore` | Use `FileStorageEngine` or `RocksDBStorageEngine` |
-| `flush()` left to its default | Implement it. Make log entries durable; `Ok(())` if your writes already are |
-| `flush_async()` | Delete it. The engine never called it |
-| `reset()` | Delete it. The engine never called it |
-| `replace_range()` | Delete it. The engine now calls `truncate` then `persist_entries`; `truncate` past the last entry must leave `last_index` unchanged |
-| `is_write_durable()` returning `false` | Delete it. `flush()` already does the sync |
-| `is_write_durable()` returning `true` | Delete it, and make `flush()` return `Ok(())`: your writes are already on disk |
+| If you have                                                                                       | Do this                                                                                                                             |
+| ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `impl LogStore for MyLogStore`                                                                    | Make it `impl StorageEngine for MyStorageEngine`; move the fields of `MyLogStore` into `MyStorageEngine`                            |
+| `impl MetaStore for ...`                                                                          | Delete it. Move `save_hard_state` and `load_hard_state` into your `StorageEngine`                                                   |
+| `type LogStore`, `fn log_store()`, `type MetaStore` and `fn meta_store()` in your `StorageEngine` | Delete them                                                                                                                         |
+| `engine.log_store().persist_entries(..)` and similar calls                                        | Call the method on the engine: `engine.persist_entries(..)`                                                                         |
+| `FileLogStore` or `RocksDBLogStore`                                                               | Use `FileStorageEngine` or `RocksDBStorageEngine`                                                                                   |
+| `flush()` left to its default                                                                     | Implement it. Make log entries durable; `Ok(())` if your writes already are                                                         |
+| `flush_async()`                                                                                   | Delete it. The engine never called it                                                                                               |
+| `reset()`                                                                                         | Delete it. The engine never called it                                                                                               |
+| `replace_range()`                                                                                 | Delete it. The engine now calls `truncate` then `persist_entries`; `truncate` past the last entry must leave `last_index` unchanged |
+| `is_write_durable()` returning `false`                                                            | Delete it. `flush()` already does the sync                                                                                          |
+| `is_write_durable()` returning `true`                                                             | Delete it, and make `flush()` return `Ok(())`: your writes are already on disk                                                      |
 
 `save_hard_state` must be durable when it returns: the node answers a vote right after it and no `flush()` follows. Sync the write inside `save_hard_state`. `HardState::encode_to_vec()` and `HardState::decode()` give you an encoding that later versions can still read.
 
@@ -100,12 +104,12 @@ The Raft log and the hard state (current term and vote) are one trait now. Imple
 
 If you never set `[storage] unified_db = true`, nothing changes: delete the `[storage]` section if you have one, it is ignored.
 
-If you did, v0.3.0 does not read the old data in `data_dir/db`, and there is no migration tool. To keep the data, read it out with a client before upgrading and write it back afterwards.
+If you did, v0.3.0 cannot read the old data in `data_dir/db`, and there is no upgrade path: start v0.3.0 on an empty data directory.
 
-| If you have | Do this |
-| --- | --- |
-| `RocksDBUnifiedEngine::open(path)` | `open_rocksdb(data_dir)`: it opens `data_dir/storage` and `data_dir/state_machine` |
-| `[storage] unified_db = ...` in a config file | Delete it |
+| If you have                                   | Do this                                                                            |
+| --------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `RocksDBUnifiedEngine::open(path)`            | `open_rocksdb(data_dir)`: it opens `data_dir/storage` and `data_dir/state_machine` |
+| `[storage] unified_db = ...` in a config file | Delete it                                                                          |
 
 ## For v0.2.4 Users: Wire Protocol Changes in v0.3.0
 
@@ -226,13 +230,13 @@ grep "WAL" /var/log/d-engine.log
 
 ## TTL Behavior Changes
 
-| Aspect               | Old (pre-v0.2.0)            | New (v0.2.0+)              |
-| -------------------- | --------------------------- | -------------------------- |
-| TTL Storage          | Relative (seconds from now) | Absolute (UNIX timestamp)  |
-| After Restart        | TTL resets               | TTL preserved           |
-| WAL Replay           | All entries loaded          | Expired entries skipped |
-| Expiration Semantics | Relative TTL                | Absolute timestamp      |
-| Crash Safe           | No                       | Yes                     |
+| Aspect               | Old (pre-v0.2.0)            | New (v0.2.0+)             |
+| -------------------- | --------------------------- | ------------------------- |
+| TTL Storage          | Relative (seconds from now) | Absolute (UNIX timestamp) |
+| After Restart        | TTL resets                  | TTL preserved             |
+| WAL Replay           | All entries loaded          | Expired entries skipped   |
+| Expiration Semantics | Relative TTL                | Absolute timestamp        |
+| Crash Safe           | No                          | Yes                       |
 
 ---
 
@@ -246,9 +250,9 @@ grep "WAL" /var/log/d-engine.log
 
 ## Timeline
 
-| Version       | WAL Format             | Wire Protocol                                                                               | Migration Required                                                                                                                                                                                      |
-| ------------- | ---------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| v0.1.x        | Relative TTL           | Compatible                                                                                  | -                                                                                                                                                                                                       |
+| Version       | WAL Format             | Wire Protocol                                                                               | Migration Required                                                                                                                                                                                   |
+| ------------- | ---------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| v0.1.x        | Relative TTL           | Compatible                                                                                  | -                                                                                                                                                                                                    |
 | v0.2.0–v0.2.2 | Absolute expiration    | Compatible                                                                                  | Yes (clear WAL from v0.1.x)                                                                                                                                                                          |
 | v0.2.3        | Same as v0.2.0+        | **Incompatible**                                                                            | Yes (protobuf enum changes + API changes)                                                                                                                                                            |
 | v0.2.4        | Same as v0.2.0+        | Compatible (additive)                                                                       | Yes (delete `snapshot/` — format changed to CF export)                                                                                                                                               |
