@@ -78,6 +78,11 @@ impl FileStorageEngine {
     pub fn new(data_dir: PathBuf) -> Result<Self, Error> {
         let log_dir = data_dir.join("logs");
         let meta_dir = data_dir.join("meta");
+
+        // The nearest ancestor that already exists: every directory below it is created here.
+        let data_dir_abs = std::path::absolute(&data_dir)?;
+        let existing = data_dir_abs.ancestors().find(|p| p.exists()).map(Path::to_path_buf);
+
         fs::create_dir_all(&log_dir)?;
         fs::create_dir_all(&meta_dir)?;
 
@@ -88,6 +93,17 @@ impl FileStorageEngine {
             .create(true)
             .truncate(false)
             .open(log_file_path)?;
+
+        // A new file or directory survives a power loss only once its entry in the parent
+        // directory is synced. `logs` holds `log.data`; `data_dir` holds `logs` and `meta`; each
+        // directory created above `data_dir` holds the next one down.
+        sync_dir(&log_dir)?;
+        for dir in data_dir_abs.ancestors() {
+            sync_dir(dir)?;
+            if Some(dir) == existing.as_deref() {
+                break;
+            }
+        }
 
         let mut inner = FileStorageEngineInner {
             entries: BTreeMap::new(),
@@ -185,6 +201,13 @@ impl FileStorageEngine {
         self.last_index.store(0, Ordering::SeqCst);
         Ok(())
     }
+}
+
+/// Sync a directory so the entries it holds survive a power loss.
+fn sync_dir(dir: &Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 impl FileStorageEngineInner {
