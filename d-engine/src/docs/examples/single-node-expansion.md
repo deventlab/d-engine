@@ -51,15 +51,15 @@
 node_id = 1
 listen_address = "0.0.0.0:9081"
 initial_cluster = [
-    { id = 1, address = "0.0.0.0:9081", role = 2, status = 2 }
+    { id = 1, address = "0.0.0.0:9081", role = 3, status = 3 }
 ]
 
 ```
 
 **Config field reference**:
 
-- `role = 2`: Leader (NodeRole: 0=Follower, 1=Candidate, 2=Leader, 3=Learner)
-- `status = 2`: ACTIVE (NodeStatus: 0=PROMOTABLE, 1=READ_ONLY, 2=ACTIVE)
+- `role = 3`: Leader (NodeRole: 1=Follower, 2=Candidate, 3=Leader, 4=Learner)
+- `status = 3`: ACTIVE (NodeStatus: 1=PROMOTABLE, 2=READ_ONLY, 3=ACTIVE)
 
 **Start**:
 
@@ -89,26 +89,28 @@ Node 1 is now leader, accepting writes.
 node_id = 2
 listen_address = "0.0.0.0:9082"
 initial_cluster = [
-    { id = 1, address = "0.0.0.0:9081", role = 2, status = 2 },  # Existing leader
-    { id = 2, address = "0.0.0.0:9082", role = 3, status = 0 },  # Self: Learner
+    { id = 1, address = "0.0.0.0:9081", role = 3, status = 3 },  # Existing leader
+    { id = 2, address = "0.0.0.0:9082", role = 4, status = 1 },  # Self: Learner
 ]
 
 ```
 
 **Key fields**:
 
-- `role = 3`: Learner (will auto-promote to Voter)
-- `status = 0`: PROMOTABLE (learner eligible for promotion)
+- `role = 4`: Learner (will auto-promote to Voter)
+- `status = 1`: PROMOTABLE (learner eligible for promotion)
 
-> **Note**: `status = 0` (PROMOTABLE) means this node is a learner that can be promoted to voter.  
-> `status = 2` (ACTIVE) means the node is already a formal voting member (like Node 1).
+> **Note**: `status = 1` (PROMOTABLE) means this node is a learner that can be promoted to voter.
+> `status = 3` (ACTIVE) means the node is already a formal voting member (like Node 1).
+> `status = 2` (READ_ONLY) makes a learner that is never promoted. Reads served by a READ_ONLY
+> node may lag behind the leader: they are eventually consistent only.
 
 **Why join as Learner (not Follower)?**
 
-| Join Method              | Safety                                     | Quorum Impact                           |
-| ------------------------ | ------------------------------------------ | --------------------------------------- |
-| **Learner** (role=3) ✅  | Safe - doesn't affect quorum during sync   | None - promotes after catching up       |
-| **Follower** (role=2) ⚠️ | Risky - immediately participates in quorum | High - can slow down writes if unstable |
+| Join Method           | Safety                                     | Quorum Impact                           |
+| --------------------- | ------------------------------------------ | --------------------------------------- |
+| **Learner** (role=4)  | Safe - doesn't affect quorum during sync   | None - promotes after catching up       |
+| **Follower** (role=1) | Risky - immediately participates in quorum | High - can slow down writes if unstable |
 
 **IMPORTANT**: Always join new nodes as Learner. Joining as Follower can impact cluster availability if the new node is slow or unstable.
 
@@ -122,7 +124,7 @@ make join-node2
 
 ```text
 [Node 2] Learner → Follower (term 2)
-🎊 NODE 2 PROMOTED TO VOTER!
+NODE 2 PROMOTED TO VOTER!
 ```
 
 **Sync mechanism**: InstallSnapshot (bulk data) + AppendEntries (incremental logs), then auto-promotes to Voter.
@@ -140,17 +142,17 @@ make join-node2
 node_id = 3
 listen_address = "0.0.0.0:9083"
 initial_cluster = [
-    { id = 1, address = "0.0.0.0:9081", role = 2, status = 2 },  # Leader, ACTIVE
-    { id = 2, address = "0.0.0.0:9082", role = 1, status = 2 },  # Follower (promoted), ACTIVE
-    { id = 3, address = "0.0.0.0:9083", role = 3, status = 0 },  # Self: Learner, PROMOTABLE
+    { id = 1, address = "0.0.0.0:9081", role = 3, status = 3 },  # Leader, ACTIVE
+    { id = 2, address = "0.0.0.0:9082", role = 1, status = 3 },  # Follower (promoted), ACTIVE
+    { id = 3, address = "0.0.0.0:9083", role = 4, status = 1 },  # Self: Learner, PROMOTABLE
 ]
 
 ```
 
-**Key**: Node 2 listed as `role = 1, status = 2` assumes it's already promoted to Follower and ACTIVE.
+**Key**: Node 2 listed as `role = 1, status = 3` assumes it's already promoted to Follower and ACTIVE.
 
 > **Alternative (safer)**: If unsure about Node 2's promotion status, use conservative config:  
-> `{ id = 2, ..., role = 3, status = 0 }` - System will auto-correct if Node 2 is already promoted.
+> `{ id = 2, ..., role = 4, status = 1 }` - System will auto-correct if Node 2 is already promoted.
 
 **Start**:
 
@@ -234,8 +236,8 @@ Node rejoins as follower, syncs missing data from new leader.
 node_id = 2
 listen_address = "192.168.1.11:9082"
 initial_cluster = [
-    { id = 1, address = "192.168.1.10:9081", role = 2, status = 2 },
-    { id = 2, address = "192.168.1.11:9082", role = 3, status = 0 },
+    { id = 1, address = "192.168.1.10:9081", role = 3, status = 3 },
+    { id = 2, address = "192.168.1.11:9082", role = 4, status = 1 },
 ]
 
 ```

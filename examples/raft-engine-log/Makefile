@@ -52,7 +52,7 @@ build:
 # Cluster Management (Normal Mode)
 # ===============================
 start-node1:
-	@echo "🚀 Starting Node 1..."
+	@echo "Starting Node 1..."
 	@trap 'echo "[Node1] Received shutdown signal"; kill -INT $$PID 2>/dev/null; wait $$PID' INT TERM; \
 	RUST_LOG=raft-engine-log=$(LOG_LEVEL),d_engine=$(LOG_LEVEL),timing=$(LOG_LEVEL) \
 	RUST_BACKTRACE=1 \
@@ -68,7 +68,7 @@ start-node1:
 	exit $$EXIT_CODE
 
 start-node2:
-	@echo "🚀 Starting Node 2..."
+	@echo "Starting Node 2..."
 	@trap 'echo "[Node2] Received shutdown signal"; kill -INT $$PID 2>/dev/null; wait $$PID' INT TERM; \
 	RUST_LOG=raft-engine-log=$(LOG_LEVEL),d_engine=$(LOG_LEVEL),timing=$(LOG_LEVEL) \
 	RUST_BACKTRACE=1 \
@@ -84,7 +84,7 @@ start-node2:
 	exit $$EXIT_CODE
 
 start-node3:
-	@echo "🚀 Starting Node 3..."
+	@echo "Starting Node 3..."
 	@trap 'echo "[Node3] Received shutdown signal"; kill -INT $$PID 2>/dev/null; wait $$PID' INT TERM; \
 	RUST_LOG=raft-engine-log=$(LOG_LEVEL),d_engine=$(LOG_LEVEL),timing=$(LOG_LEVEL) \
 	RUST_BACKTRACE=1 \

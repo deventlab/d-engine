@@ -49,8 +49,8 @@ RUST_LOG=d_engine=trace make run
 You'll see:
 
 ```
-🚀 Starting d-engine...
-✅ d-engine ready!
+Starting d-engine...
+d-engine ready!
    → Data directory: ./data/single-node
    → Node ID: 1
    → Listening on: 127.0.0.1:9081
@@ -58,25 +58,25 @@ You'll see:
 ─────────────────────────────────────
 === Quick Start Demo ===
 1. Store workflow state
-   ✓ workflow:status = running
+   workflow:status = running
 2. Read workflow state
-   ✓ workflow:status = running
+   workflow:status = running
 3. Store task results
-   ✓ task:1 stored
-   ✓ task:2 stored
-   ✓ task:3 stored
+   task:1 stored
+   task:2 stored
+   task:3 stored
 4. Retrieve task results
-   ✓ task:1 = completed
-   ✓ task:2 = completed
-   ✓ task:3 = completed
+   task:1 = completed
+   task:2 = completed
+   task:3 = completed
 
 === Demo Complete ===
 All data persisted locally and durable
 Scale to cluster: https://docs.rs/d-engine/latest/d_engine/docs/examples/single_node_expansion/index.html
 
 ─────────────────────────────────────
-🛑 Shutting down...
-✅ Stopped cleanly
+Shutting down...
+Stopped cleanly
 ```
 
 ## How It Works
@@ -176,8 +176,8 @@ make run
 
 ## Key Takeaways
 
-✅ Single node = full durability  
-✅ Zero serialization overhead  
-✅ Sub-millisecond latency  
-✅ Scales to 3+ nodes without code changes  
-✅ Production-ready today
+Single node = full durability  
+Zero serialization overhead  
+Sub-millisecond latency  
+Scales to 3+ nodes without code changes  
+Production-ready today

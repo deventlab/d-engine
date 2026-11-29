@@ -1,10 +1,16 @@
 # Migration Guide for d-engine
 
-## 🎯 For New Users
+## For New Users
 
 **Starting fresh with the latest version?** No migration needed - skip this guide and go to [Quick Start](./examples/quick-start/).
 
 ---
+
+## Upgrading to v0.3.0: start with empty data directories
+
+v0.3.0 cannot read data written by v0.2.x. There is no in-place upgrade and no migration tool: existing data is discarded.
+
+Stop all nodes. Delete their data directories and any snapshot archives. Then start every node on v0.3.0 at the same time.
 
 ## Upgrading to v0.3.0: TTL Removed
 
@@ -12,8 +18,6 @@
 - Delete the `[raft.state_machine.lease]` section from your config files.
 - Custom state machines: see [Upgrading to v0.3.0: your `StateMachine`](#upgrading-to-v030-your-statemachine).
 - Proto: `WriteCommand.Insert.ttl_secs` (field 3) is removed. Regenerate your client code.
-- The file state machine storage format changed. Start with a fresh data directory; old files are not supported.
-- RocksDB state machine: keys written with `put_with_ttl` under v0.2.x are kept forever after the upgrade. v0.3.0 neither reads the old `ttl_state` entry nor deletes expired keys. Before upgrading, either delete the keys you no longer want, or record their deadlines and have your own expiry layer delete them. Or start with a fresh data directory.
 - A read that fails in the state machine now returns an error to the client instead of an empty result (before, it looked like "key not found"). Handle it in your client.
 
 ## Upgrading to v0.3.0: your `StateMachine`
@@ -72,6 +76,41 @@ EmbeddedEngine::start_custom(dir, storage, sm, None).await?;
 
 ---
 
+## Upgrading to v0.3.0: your `StorageEngine`
+
+The Raft log and the hard state (current term and vote) are one trait now. Implement `StorageEngine` only.
+
+| If you have                                                                                       | Do this                                                                                                                             |
+| ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `impl LogStore for MyLogStore`                                                                    | Make it `impl StorageEngine for MyStorageEngine`; move the fields of `MyLogStore` into `MyStorageEngine`                            |
+| `impl MetaStore for ...`                                                                          | Delete it. Move `save_hard_state` and `load_hard_state` into your `StorageEngine`                                                   |
+| `type LogStore`, `fn log_store()`, `type MetaStore` and `fn meta_store()` in your `StorageEngine` | Delete them                                                                                                                         |
+| `engine.log_store().persist_entries(..)` and similar calls                                        | Call the method on the engine: `engine.persist_entries(..)`                                                                         |
+| `FileLogStore` or `RocksDBLogStore`                                                               | Use `FileStorageEngine` or `RocksDBStorageEngine`                                                                                   |
+| `flush()` left to its default                                                                     | Implement it. Make log entries durable; `Ok(())` if your writes already are                                                         |
+| `flush_async()`                                                                                   | Delete it. The engine never called it                                                                                               |
+| `reset()`                                                                                         | Delete it. The engine never called it                                                                                               |
+| `replace_range()`                                                                                 | Delete it. The engine now calls `truncate` then `persist_entries`; `truncate` past the last entry must leave `last_index` unchanged |
+| `is_write_durable()` returning `false`                                                            | Delete it. `flush()` already does the sync                                                                                          |
+| `is_write_durable()` returning `true`                                                             | Delete it, and make `flush()` return `Ok(())`: your writes are already on disk                                                      |
+
+`save_hard_state` must be durable when it returns: the node answers a vote right after it and no `flush()` follows. Sync the write inside `save_hard_state`. `HardState::encode_to_vec()` and `HardState::decode()` give you an encoding that later versions can still read.
+
+**Tests.** `StorageEngineBuilder::build()` returns an engine on new, empty storage. Implement the new `reopen()` to restart the same storage.
+
+**Test suite feature.** If your `[dev-dependencies]` enable `__test_support` to reach `d_engine::storage_engine_test` or `d_engine::state_machine_test`, enable `test-suite` instead.
+
+## Upgrading to v0.3.0: RocksDB unified mode removed
+
+If you never set `[storage] unified_db = true`, only your configuration changes: delete the `[storage]` section if you have one, it is ignored. The data still starts empty, as above.
+
+If you did, v0.3.0 cannot read the old data in `data_dir/db`, and there is no upgrade path: start v0.3.0 on an empty data directory.
+
+| If you have                                   | Do this                                                                            |
+| --------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `RocksDBUnifiedEngine::open(path)`            | `open_rocksdb(data_dir)`: it opens `data_dir/storage` and `data_dir/state_machine` |
+| `[storage] unified_db = ...` in a config file | Delete it                                                                          |
+
 ## For v0.2.4 Users: Wire Protocol Changes in v0.3.0
 
 v0.3.0 nodes and clients cannot talk to v0.2.4 ones. There is no rolling upgrade: stop the whole cluster, upgrade every node, then upgrade every client.
@@ -89,7 +128,7 @@ Clients in other languages: regenerate your stubs from the v0.3.0 `.proto` files
 
 ---
 
-## 🚨 For v0.1.x Users: WAL Format Change
+## For v0.1.x Users: WAL Format Change
 
 ### What Changed
 
@@ -115,7 +154,7 @@ Entry fields: ..., expire_at_secs: u64 (8 bytes, absolute expiration time in UNI
 
 ### Impact
 
-⚠️ **WAL files from pre-v0.2.0 are NOT compatible with v0.2.0+**
+**WAL files from pre-v0.2.0 are NOT compatible with v0.2.0+**
 
 - Reading old WAL files will cause deserialization errors
 - Node startup will fail if old WAL files are present
@@ -136,7 +175,7 @@ Entry fields: ..., expire_at_secs: u64 (8 bytes, absolute expiration time in UNI
    ```
 4. **Start with v0.2.0**
 
-⚠️ **Warning**: This will lose all uncommitted/unreplicated data in the WAL.
+**Warning**: This will lose all uncommitted/unreplicated data in the WAL.
 
 ---
 
@@ -191,13 +230,13 @@ grep "WAL" /var/log/d-engine.log
 
 ## TTL Behavior Changes
 
-| Aspect               | Old (pre-v0.2.0)            | New (v0.2.0+)              |
-| -------------------- | --------------------------- | -------------------------- |
-| TTL Storage          | Relative (seconds from now) | Absolute (UNIX timestamp)  |
-| After Restart        | TTL resets 🔄               | TTL preserved ✅           |
-| WAL Replay           | All entries loaded          | Expired entries skipped ✅ |
-| Expiration Semantics | Relative TTL                | Absolute timestamp ✅      |
-| Crash Safe           | ❌ No                       | ✅ Yes                     |
+| Aspect               | Old (pre-v0.2.0)            | New (v0.2.0+)             |
+| -------------------- | --------------------------- | ------------------------- |
+| TTL Storage          | Relative (seconds from now) | Absolute (UNIX timestamp) |
+| After Restart        | TTL resets                  | TTL preserved             |
+| WAL Replay           | All entries loaded          | Expired entries skipped   |
+| Expiration Semantics | Relative TTL                | Absolute timestamp        |
+| Crash Safe           | No                          | Yes                       |
 
 ---
 
@@ -211,23 +250,23 @@ grep "WAL" /var/log/d-engine.log
 
 ## Timeline
 
-| Version       | WAL Format             | Wire Protocol                                                                               | Migration Required                                                                                                                                                                                      |
-| ------------- | ---------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| v0.1.x        | Relative TTL           | Compatible                                                                                  | -                                                                                                                                                                                                       |
-| v0.2.0–v0.2.2 | Absolute expiration    | Compatible                                                                                  | ✅ Yes (clear WAL from v0.1.x)                                                                                                                                                                          |
-| v0.2.3        | Same as v0.2.0+        | **Incompatible**                                                                            | ✅ Yes (protobuf enum changes + API changes)                                                                                                                                                            |
-| v0.2.4        | Same as v0.2.0+        | Compatible (additive)                                                                       | ✅ Yes (delete `snapshot/` — format changed to CF export)                                                                                                                                               |
-| v0.3.0        | File SM format changed | **Incompatible** (proto field and enum renumbering; upgrade all nodes and clients together) | ⚠️ Yes (TTL removed; fresh data directory; custom SM: remove `entry_term()`, `lease_background_cleanup`, rename `close_storage()` to `close()`; use `start_node` instead of `start_custom_with_config`) |
+| Version       | WAL Format             | Wire Protocol                                                                               | Migration Required                                                                                                                                                                                   |
+| ------------- | ---------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| v0.1.x        | Relative TTL           | Compatible                                                                                  | -                                                                                                                                                                                                    |
+| v0.2.0–v0.2.2 | Absolute expiration    | Compatible                                                                                  | Yes (clear WAL from v0.1.x)                                                                                                                                                                          |
+| v0.2.3        | Same as v0.2.0+        | **Incompatible**                                                                            | Yes (protobuf enum changes + API changes)                                                                                                                                                            |
+| v0.2.4        | Same as v0.2.0+        | Compatible (additive)                                                                       | Yes (delete `snapshot/` — format changed to CF export)                                                                                                                                               |
+| v0.3.0        | File SM format changed | **Incompatible** (proto field and enum renumbering; upgrade all nodes and clients together) | Yes (TTL removed; fresh data directory; custom SM: remove `entry_term()`, `lease_background_cleanup`, rename `close_storage()` to `close()`; use `start_node` instead of `start_custom_with_config`) |
 
 ---
 
-## 🚨 For v0.2.2 Users: Protobuf Enum Breaking Changes in v0.2.3
+## For v0.2.2 Users: Protobuf Enum Breaking Changes in v0.2.3
 
 ### What Changed
 
 v0.2.3 introduces **breaking wire protocol changes** due to protobuf enum value shifts to comply with buf lint standards.
 
-### ⚠️ Critical Impact
+### Critical Impact
 
 **Wire Protocol Incompatibility:**
 
@@ -297,7 +336,7 @@ status = 1      # NODE_STATUS_PROMOTABLE
 
 ### Step 2: Upgrade All Cluster Nodes Simultaneously
 
-**⚠️ No Rolling Upgrade Possible**
+**Breaking: No Rolling Upgrade Possible**
 
 Since the wire protocol is incompatible, you must upgrade all nodes at once:
 
@@ -348,7 +387,7 @@ d-engine-cli get test-key
 
 ---
 
-## 🚨 For v0.2.2 Users: API Changes in v0.2.3
+## For v0.2.2 Users: API Changes in v0.2.3
 
 ### What Changed
 
@@ -403,7 +442,7 @@ If you want to restore v0.2.2 behavior, add to config:
 persistence_strategy = "MemFirst"
 ```
 
-⚠️ **Warning:** `MemFirst` trades durability for performance. Only use in scenarios where data loss is acceptable.
+**Warning:** `MemFirst` trades durability for performance. Only use in scenarios where data loss is acceptable.
 
 ---
 
@@ -419,7 +458,7 @@ persistence_strategy = "MemFirst"
 
 ---
 
-## 🚨 For v0.2.3 Users: `StateMachine::apply_chunk` Signature Change (#388)
+## For v0.2.3 Users: `StateMachine::apply_chunk` Signature Change (#388)
 
 If you implemented a **custom `StateMachine`**, update `apply_chunk`:
 
@@ -435,7 +474,7 @@ fn apply_chunk(&mut self, entries: &[ApplyEntry]) -> Result<(), ...>
 
 ---
 
-## 🚨 For v0.2.3 Users: API Surface Changes in v0.2.4 (#326)
+## For v0.2.3 Users: API Surface Changes in v0.2.4 (#326)
 
 ### What Changed
 
@@ -520,7 +559,7 @@ These are internal connection pool types. Use `Client` and `ClientBuilder` inste
 
 ---
 
-## 🚨 For v0.2.3 Users: Snapshot Format Change in v0.2.4
+## For v0.2.3 Users: Snapshot Format Change in v0.2.4
 
 ### What Changed
 
@@ -587,7 +626,7 @@ to the Raft log layer, not the state machine — this was always an architectura
 
 ### Impact
 
-⚠️ **Breaking for custom `StateMachine` implementations.**
+**Breaking for custom `StateMachine` implementations.**
 
 If you implemented a custom `StateMachine`, delete the `entry_term` method from your impl block.
 Built-in implementations (`FileStateMachine`, `RocksDBStateMachine`, `SledStateMachine`) are
@@ -615,7 +654,7 @@ purge boundary).
 
 ### Impact
 
-⚠️ **Breaking for custom `Transport` and `StateMachineHandler` implementations.**
+**Breaking for custom `Transport` and `StateMachineHandler` implementations.**
 
 Two trait methods are removed:
 

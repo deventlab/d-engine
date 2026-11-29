@@ -1142,8 +1142,8 @@ impl StateMachineTestSuite {
                 "last_applied should be 3 after applying 3 entries"
             );
 
-            // ⚠️ NO stop() call here!
-            // ⚠️ NO flush() call here!
+            // NO stop() call here!
+            // NO flush() call here!
             // Just let Drop run when sm goes out of scope
         } // <- Drop runs here
 
@@ -1437,9 +1437,9 @@ impl StateMachineTestSuite {
         assert!(sm.get(b"crash_key1")?.is_some());
         assert_eq!(sm.last_applied().index, 2);
 
-        // ⚠️ NO flush() call here!
-        // ⚠️ NO stop() call here!
-        // 🔥 Simulate crash: drop without graceful shutdown
+        // NO flush() call here!
+        // NO stop() call here!
+        // Simulate crash: drop without graceful shutdown
         // Drop implementation MUST handle persistence
         drop(sm);
 
@@ -1535,7 +1535,7 @@ impl StateMachineTestSuite {
 
     /// Verify that get_multi preserves input key order in its output.
     ///
-    /// The caller maps result[i] back to keys[i] without a key lookup.
+    /// The caller maps `result[i]` back to `keys[i]` without a key lookup.
     /// Any reordering silently breaks that mapping.
     pub async fn test_get_multi_returns_values_in_key_order(
         sm: Arc<dyn StateMachine>

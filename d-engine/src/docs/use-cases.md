@@ -15,7 +15,7 @@
 
 ## Common Use Cases
 
-### ✅ Good Fit
+### Good Fit
 
 **1. Distributed Coordination**
 
@@ -39,7 +39,7 @@
 
 ## When NOT to Use
 
-### ❌ Not Suitable
+### Not Suitable
 
 - **Large-scale KV data storage**
 - **Applications requiring SQL interface**
@@ -54,12 +54,12 @@ simpler to operate, embeddable in Rust, but with a narrower API surface.
 
 | etcd feature                            | d-engine status                                                                                                                                                                                     |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Lease with keepalive                    | ✗ Not supported. d-engine has no key expiry; a layer above d-engine must implement it. Patterns relying on lease expiry for crash detection (service discovery, auto-releasing locks) are not directly portable. |
-| Distributed lock (`Lock` API)           | ✗ No built-in primitive. Can be approximated with `compare_and_swap` + `watch`, but without lease keepalive, safe auto-release on crash is not possible today.                                      |
+| Lease with keepalive                    | Not supported. d-engine has no key expiry; a layer above d-engine must implement it. Patterns relying on lease expiry for crash detection (service discovery, auto-releasing locks) are not directly portable. |
+| Distributed lock (`Lock` API)           | No built-in primitive. Can be approximated with `compare_and_swap` + `watch`, but without lease keepalive, safe auto-release on crash is not possible today.                                      |
 | Multi-key transactions (`txn`)          | Partial. d-engine has single-key `compare_and_swap`. Multi-key atomic operations are not supported.                                                                                                 |
-| Watch from historical revision          | ✗ Watches start from the current state only. Use `scan_prefix` to rebuild state at reconnect, then resume watching from current. If your logic depends on `start_revision` to replay exact event history, this pattern will not fully substitute. |
-| Auth / RBAC                             | ✗ Not available. All connected clients have full access.                                                                                                                                            |
-| Snapshot / backup                       | ✗ Not exposed via client API today.                                                                                                                                                                 |
+| Watch from historical revision          | Watches start from the current state only. Use `scan_prefix` to rebuild state at reconnect, then resume watching from current. If your logic depends on `start_revision` to replay exact event history, this pattern will not fully substitute. |
+| Auth / RBAC                             | Not available. All connected clients have full access.                                                                                                                                            |
+| Snapshot / backup                       | Not exposed via client API today.                                                                                                                                                                 |
 | Arbitrary range queries with limit/sort | Partial. Only prefix scans; no cursor-based pagination.                                                                                                                                             |
 
 **What d-engine offers instead:**

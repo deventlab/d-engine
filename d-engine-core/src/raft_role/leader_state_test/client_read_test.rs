@@ -249,8 +249,8 @@ async fn test_wait_until_applied_no_wait() {
 ///
 /// # When
 /// - wait_until_applied(95, ..., 90) is called
-/// - commit_index(100) >= read_index(95) ✓
-/// - last_applied(90) < read_index(95) ✗
+/// - commit_index(100) >= read_index(95)
+/// - last_applied(90) < read_index(95)
 ///
 /// # Then
 /// - Should call update_pending(95) to notify state machine
@@ -331,8 +331,8 @@ async fn test_wait_until_applied_with_slow_state_machine() {
 /// - last_applied = 100 (state machine is up-to-date)
 ///
 /// # When
-/// - commit_index(100) >= read_index(95) ✓
-/// - last_applied(100) >= read_index(95) ✓
+/// - commit_index(100) >= read_index(95)
+/// - last_applied(100) >= read_index(95)
 ///
 /// # Then
 /// - Should NOT wait for commit_index update

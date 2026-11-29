@@ -61,7 +61,7 @@ DB_PATH_2 ?= $(DB_ROOT)/2
 DB_PATH_3 ?= $(DB_ROOT)/3
 
 start-node1:
-	@echo "🚀 Starting Node 1..."
+	@echo "Starting Node 1..."
 	@CONFIG_PATH=config/n1 \
 	DB_PATH="$(DB_PATH_1)" \
 	LOG_DIR="./logs/1" \
@@ -71,7 +71,7 @@ start-node1:
 	$(BIN) 2>&1 | sed 's/^/[Node1] /'
 
 start-node2:
-	@echo "🚀 Starting Node 2..."
+	@echo "Starting Node 2..."
 	@CONFIG_PATH=config/n2 \
 	DB_PATH="$(DB_PATH_2)" \
 	LOG_DIR="./logs/2" \
@@ -80,7 +80,7 @@ start-node2:
 	$(BIN) 2>&1 | sed 's/^/[Node2] /'
 
 start-node3:
-	@echo "🚀 Starting Node 3..."
+	@echo "Starting Node 3..."
 	@CONFIG_PATH=config/n3 \
 	DB_PATH="$(DB_PATH_3)" \
 	LOG_DIR="./logs/3" \

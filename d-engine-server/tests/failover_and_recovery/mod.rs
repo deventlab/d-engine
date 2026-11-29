@@ -40,15 +40,15 @@
 //!
 //! ## Integration Modes
 //!
-//! - ✅ **Embedded Mode**: Full coverage
+//! - **Embedded Mode**: Full coverage
 //!   - `leader_failover_embedded.rs` - Leader failure and re-election
-//!   - `node_rejoin_embedded.rs` - ⚠️ IN FILE (needs phase 2 split)
-//!   - `minority_failure_blocks_writes_embedded.rs` - ⚠️ IN FILE (needs phase 2 split)
+//!   - `node_rejoin_embedded.rs` - IN FILE (needs phase 2 split)
+//!   - `minority_failure_blocks_writes_embedded.rs` - IN FILE (needs phase 2 split)
 //!
-//! - ✅ **Standalone Mode**: Full coverage
+//! - **Standalone Mode**: Full coverage
 //!   - `leader_failover_standalone.rs` - Leader failure via gRPC
-//!   - `node_rejoin_standalone.rs` - ❌ MISSING
-//!   - `minority_failure_blocks_writes_standalone.rs` - ⚠️ IN FILE (needs phase 2 split)
+//!   - `node_rejoin_standalone.rs` - MISSING
+//!   - `minority_failure_blocks_writes_standalone.rs` - IN FILE (needs phase 2 split)
 //!
 //! ## Test Files (Current Structure)
 //!
@@ -64,7 +64,7 @@
 //! - `minority_failure_blocks_writes_embedded.rs` - test_minority_failure_blocks_writes() only
 //! - `leader_failover_standalone.rs` - test_3_node_failover() only
 //! - `minority_failure_blocks_writes_standalone.rs` - test_minority_failure() only
-//! - `node_rejoin_standalone.rs` - ❌ TO BE IMPLEMENTED
+//! - `node_rejoin_standalone.rs` - TO BE IMPLEMENTED
 //!
 //! ## Failure Scenarios
 //!

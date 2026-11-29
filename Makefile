@@ -116,13 +116,13 @@ help:
 check-env:
 	@echo "$(BLUE)Verifying Rust environment...$(NC)"
 	@command -v $(CARGO) >/dev/null 2>&1 || \
-		{ echo "$(RED)✗ Error: cargo not found in PATH$(NC)"; exit 1; }
+		{ echo "$(RED)Error: cargo not found in PATH$(NC)"; exit 1; }
 	@command -v rustc >/dev/null 2>&1 || \
-		{ echo "$(RED)✗ Error: rustc not found in PATH$(NC)"; exit 1; }
+		{ echo "$(RED)Error: rustc not found in PATH$(NC)"; exit 1; }
 	@command -v rustup >/dev/null 2>&1 || \
-		{ echo "$(RED)✗ Error: rustup not found in PATH$(NC)"; exit 1; }
-	@echo "$(GREEN)✓ Cargo found: $$($(CARGO) --version)$(NC)"
-	@echo "$(GREEN)✓ Rustc found: $$(rustc --version)$(NC)"
+		{ echo "$(RED)Error: rustup not found in PATH$(NC)"; exit 1; }
+	@echo "$(GREEN)Cargo found: $$($(CARGO) --version)$(NC)"
+	@echo "$(GREEN)Rustc found: $$(rustc --version)$(NC)"
 
 ## install-tools        Install required Rust components (rustfmt, clippy, nextest)
 install-tools: check-env
@@ -136,7 +136,7 @@ install-tools: check-env
 		echo "$(YELLOW)Installing cargo-deny for supply chain checks...$(NC)"; \
 		cargo install cargo-deny --locked; \
 	fi
-	@echo "$(GREEN)✓ Components installed$(NC)"
+	@echo "$(GREEN)Components installed$(NC)"
 
 ## install              Alias for install-tools
 install: install-tools
@@ -150,12 +150,12 @@ check-workspace: check-env
 	@echo "$(BLUE)Validating workspace structure...$(NC)"
 	@for member in $(WORKSPACE_MEMBERS); do \
 		if [ ! -f "$$member/Cargo.toml" ]; then \
-			echo "$(RED)✗ Missing Cargo.toml in $$member$(NC)"; \
+			echo "$(RED)Missing Cargo.toml in $$member$(NC)"; \
 			exit 1; \
 		fi; \
-		echo "$(GREEN)✓ $$member/Cargo.toml found$(NC)"; \
+		echo "$(GREEN)$$member/Cargo.toml found$(NC)"; \
 	done
-	@echo "$(GREEN)✓ Workspace structure validated$(NC)"
+	@echo "$(GREEN)Workspace structure validated$(NC)"
 
 # ============================================================================
 # CODE QUALITY - FORMATTING
@@ -165,14 +165,14 @@ check-workspace: check-env
 fmt-check: check-workspace
 	@echo "$(BLUE)Checking code formatting...$(NC)"
 	@$(CARGO_FMT) --all -- --check || \
-		{ echo "$(RED)✗ Formatting issues found. Run 'make fmt-fix' to fix them.$(NC)"; exit 1; }
-	@echo "$(GREEN)✓ Code formatting check passed$(NC)"
+		{ echo "$(RED)Formatting issues found. Run 'make fmt-fix' to fix them.$(NC)"; exit 1; }
+	@echo "$(GREEN)Code formatting check passed$(NC)"
 
 ## fmt fmt-fix          Fix all code formatting issues automatically
 fmt fmt-fix: install-tools check-workspace
 	@echo "$(BLUE)Applying code formatting fixes...$(NC)"
 	@$(CARGO_FMT) --all
-	@echo "$(GREEN)✓ Code formatting fixed in all crates$(NC)"
+	@echo "$(GREEN)Code formatting fixed in all crates$(NC)"
 
 # ============================================================================
 # CODE QUALITY - LINTING (CLIPPY)
@@ -183,27 +183,27 @@ fmt fmt-fix: install-tools check-workspace
 clippy: check-workspace clippy-excluded
 	@echo "$(BLUE)Running Clippy linter on all crates...$(NC)"
 	@$(BREW_ROCKSDB_ENV) $(CARGO) clippy --workspace --lib --tests --all-features -- -D warnings || \
-		{ echo "$(RED)✗ Clippy warnings found. Run 'make clippy-fix' for suggestions.$(NC)"; exit 1; }
-	@echo "$(GREEN)✓ Clippy lint check passed$(NC)"
+		{ echo "$(RED)Clippy warnings found. Run 'make clippy-fix' for suggestions.$(NC)"; exit 1; }
+	@echo "$(GREEN)Clippy lint check passed$(NC)"
 
 ## clippy-excluded        Run Clippy on excluded projects (examples, benches)
 clippy-excluded:
 	@for example in examples/*/; do \
 		if [ -f "$$example/Cargo.toml" ]; then \
 			(cd "$$example" && $(BREW_ROCKSDB_ENV) $(CARGO) clippy --all-targets --all-features -- -D warnings) || \
-			{ echo "$(RED)✗ Clippy check failed for $$example$(NC)"; exit 1; }; \
+			{ echo "$(RED)Clippy check failed for $$example$(NC)"; exit 1; }; \
 		fi \
 	done
 	@for bench in benches/*/; do \
 		if [ -f "$$bench/Cargo.toml" ]; then \
 			(cd "$$bench" && $(BREW_ROCKSDB_ENV) $(CARGO) clippy --all-targets --all-features -- -D warnings) || \
-			{ echo "$(RED)✗ Clippy check failed for $$bench$(NC)"; exit 1; }; \
+			{ echo "$(RED)Clippy check failed for $$bench$(NC)"; exit 1; }; \
 		fi \
 	done
 	@for crate_dir in */; do \
 		if [ -d "$$crate_dir/benches" ] && [ "$$crate_dir" != "examples/" ] && [ "$$crate_dir" != "benches/" ]; then \
 			(cd "$$crate_dir" && $(BREW_ROCKSDB_ENV) $(CARGO) clippy --benches --all-features -- -D warnings) || \
-			{ echo "$(RED)✗ Clippy check failed for $$crate_dir benches$(NC)"; exit 1; }; \
+			{ echo "$(RED)Clippy check failed for $$crate_dir benches$(NC)"; exit 1; }; \
 		fi \
 	done
 
@@ -215,7 +215,7 @@ clippy-fix: install-tools check-workspace
 	@echo "$(YELLOW)Re-checking for remaining issues...$(NC)"
 	@$(BREW_ROCKSDB_ENV) $(CARGO) clippy --workspace --lib --tests --all-features -- -D warnings || \
 		{ echo "$(YELLOW)Note: Some warnings require manual review and fixes$(NC)"; }
-	@echo "$(GREEN)✓ Clippy fixes applied$(NC)"
+	@echo "$(GREEN)Clippy fixes applied$(NC)"
 	@echo "$(MAGENTA)IMPORTANT: Review changes before committing!$(NC)"
 
 # ============================================================================
@@ -226,7 +226,7 @@ clippy-fix: install-tools check-workspace
 check: fmt-check clippy deny
 	@echo ""
 	@echo "$(GREEN)╔════════════════════════════════════════╗$(NC)"
-	@echo "$(GREEN)║  ✓ All code quality checks passed!    ║$(NC)"
+	@echo "$(GREEN)║  All code quality checks passed!    ║$(NC)"
 	@echo "$(GREEN)╚════════════════════════════════════════╝$(NC)"
 
 ## quick-check          Fast validation (cargo check + fmt-check only)
@@ -234,7 +234,7 @@ quick-check: check-workspace
 	@echo "$(BLUE)Running quick validation...$(NC)"
 	@$(BREW_ROCKSDB_ENV) $(CARGO) check --workspace --lib --tests --all-features
 	@$(CARGO_FMT) --all -- --check || exit 1
-	@echo "$(GREEN)✓ Quick validation passed$(NC)"
+	@echo "$(GREEN)Quick validation passed$(NC)"
 
 # ============================================================================
 # BUILD TARGETS
@@ -244,13 +244,13 @@ quick-check: check-workspace
 build: check-workspace
 	@echo "$(BLUE)Building workspace (debug mode)...$(NC)"
 	@$(BREW_ROCKSDB_ENV) $(CARGO) build --workspace --lib --tests --all-features
-	@echo "$(GREEN)✓ Debug build completed$(NC)"
+	@echo "$(GREEN)Debug build completed$(NC)"
 
 ## build-release        Build all workspace crates in release mode (optimized)
 build-release: check check-workspace
 	@echo "$(BLUE)Building workspace (release mode, optimized)...$(NC)"
 	@$(BREW_ROCKSDB_ENV) $(CARGO) build --workspace --all-features --release
-	@echo "$(GREEN)✓ Release build completed$(NC)"
+	@echo "$(GREEN)Release build completed$(NC)"
 	@echo "$(CYAN)Release artifacts: target/release/$(NC)"
 
 # ============================================================================
@@ -272,7 +272,7 @@ test: install-tools check-workspace fmt-check check-all-projects
 	done
 	@echo ""
 	@echo "$(GREEN)╔════════════════════════════════════════╗$(NC)"
-	@echo "$(GREEN)║  ✓ All tests passed!                  ║$(NC)"
+	@echo "$(GREEN)║  All tests passed!                  ║$(NC)"
 	@echo "$(GREEN)╚════════════════════════════════════════╝$(NC)"
 
 # ============================================================================
@@ -284,17 +284,17 @@ test: install-tools check-workspace fmt-check check-all-projects
 bench: check-workspace
 	@echo "$(BLUE)Running performance benchmarks...$(NC)"
 	@BENCH_OP_TIMEOUT_MS=200 $(BREW_ROCKSDB_ENV) $(CARGO) bench --workspace --all-features || \
-		{ echo "$(RED)✗ Benchmark execution failed$(NC)"; \
+		{ echo "$(RED)Benchmark execution failed$(NC)"; \
 		  echo "$(YELLOW)Tip: On slow machines, try: BENCH_OP_TIMEOUT_MS=500 make bench$(NC)"; \
 		  exit 1; }
-	@echo "$(GREEN)✓ Benchmark run completed$(NC)"
+	@echo "$(GREEN)Benchmark run completed$(NC)"
 	@echo "$(CYAN)→ View detailed results: target/criterion/report/index.html$(NC)"
 
 ## bench-save           Save current benchmark results as new baseline
 bench-save: check-workspace
 	@echo "$(BLUE)Saving benchmark baseline...$(NC)"
 	@$(BREW_ROCKSDB_ENV) $(CARGO) bench --workspace --all-features
-	@echo "$(GREEN)✓ Baseline saved$(NC)"
+	@echo "$(GREEN)Baseline saved$(NC)"
 
 # ============================================================================
 # DOCUMENTATION
@@ -304,7 +304,7 @@ bench-save: check-workspace
 docs: check-workspace
 	@echo "$(BLUE)Generating API documentation for public crates...$(NC)"
 	@$(BREW_ROCKSDB_ENV) $(CARGO) doc --package d-engine --all-features --no-deps
-	@echo "$(GREEN)✓ Documentation generated$(NC)"
+	@echo "$(GREEN)Documentation generated$(NC)"
 	@echo "$(CYAN)Opening documentation at: target/doc/d_engine/index.html$(NC)"
 	@open "file://$$(pwd)/target/doc/d_engine/index.html" 2>/dev/null || xdg-open "file://$$(pwd)/target/doc/d_engine/index.html" 2>/dev/null || true
 
@@ -312,7 +312,7 @@ docs: check-workspace
 docs-all: check-workspace
 	@echo "$(BLUE)Generating documentation for all workspace crates...$(NC)"
 	@$(BREW_ROCKSDB_ENV) $(CARGO) doc --workspace --all-features --no-deps
-	@echo "$(GREEN)✓ All documentation generated$(NC)"
+	@echo "$(GREEN)All documentation generated$(NC)"
 	@echo "$(CYAN)Opening documentation at: target/doc/d_engine/index.html$(NC)"
 	@open "file://$$(pwd)/target/doc/d_engine/index.html" 2>/dev/null || xdg-open "file://$$(pwd)/target/doc/d_engine/index.html" 2>/dev/null || true
 
@@ -325,13 +325,13 @@ docs-check: check-workspace
 		echo "  Checking $$crate..."; \
 		RUSTDOCFLAGS="-D warnings" $(BREW_ROCKSDB_ENV) $(CARGO) rustdoc --lib -p $$crate --all-features || exit 1; \
 	done
-	@echo "$(GREEN)✓ Documentation compiled without warnings$(NC)"
+	@echo "$(GREEN)Documentation compiled without warnings$(NC)"
 
 ## docs-clean           Remove generated documentation artifacts
 docs-clean:
 	@echo "$(BLUE)Cleaning documentation artifacts...$(NC)"
 	@rm -rf target/doc
-	@echo "$(GREEN)✓ Documentation cleaned$(NC)"
+	@echo "$(GREEN)Documentation cleaned$(NC)"
 
 # ============================================================================
 # SECURITY & DEPENDENCY AUDITING
@@ -364,7 +364,7 @@ clean:
 	@echo "$(BLUE)Cleaning build artifacts...$(NC)"
 	@$(BREW_ROCKSDB_ENV) $(CARGO) clean
 	@rm -rf target/ coverage/ *.log
-	@echo "$(GREEN)✓ Cleanup completed$(NC)"
+	@echo "$(GREEN)Cleanup completed$(NC)"
 
 ## clean-deps           Aggressive cleanup: remove artifacts, cache, and Cargo.lock
 clean-deps: clean
@@ -372,7 +372,7 @@ clean-deps: clean
 	@rm -f Cargo.lock
 	@echo "$(YELLOW)Updating Rust toolchain...$(NC)"
 	@rustup self update
-	@echo "$(GREEN)✓ Deep cleanup completed$(NC)"
+	@echo "$(GREEN)Deep cleanup completed$(NC)"
 
 # ============================================================================
 # COMPOSITE WORKFLOWS
@@ -385,10 +385,10 @@ pre-release: install-tools check-workspace check docs-check fmt-check test audit
 	for crate in d-engine-proto d-engine-core d-engine-client d-engine-server d-engine; do \
 		crate_version=$$(grep '^version' $$crate/Cargo.toml | head -n1 | cut -d'"' -f2); \
 		if [ "$$crate_version" != "$$version" ]; then \
-			echo "$(RED)✗ Version mismatch: $$crate has $$crate_version but expected $$version$(NC)"; \
+			echo "$(RED)Version mismatch: $$crate has $$crate_version but expected $$version$(NC)"; \
 			exit 1; \
 		fi; \
-		echo "$(GREEN)✓ $$crate: $$crate_version$(NC)"; \
+		echo "$(GREEN)$$crate: $$crate_version$(NC)"; \
 	done
 	@echo "$(BLUE)Simulating docs.rs build...$(NC)"
 	@for crate in d-engine-proto d-engine-core d-engine-client d-engine-server d-engine; do \
@@ -398,7 +398,7 @@ pre-release: install-tools check-workspace check docs-check fmt-check test audit
 	done
 	@echo ""
 	@echo "$(GREEN)╔═══════════════════════════════════════════════════════╗$(NC)"
-	@echo "$(GREEN)║  ✓ ALL PRE-RELEASE CHECKS PASSED SUCCESSFULLY!       ║$(NC)"
+	@echo "$(GREEN)║  ALL PRE-RELEASE CHECKS PASSED SUCCESSFULLY!       ║$(NC)"
 	@echo "$(GREEN)╚═══════════════════════════════════════════════════════╝$(NC)"
 	@echo ""
 	@echo "$(MAGENTA)Next Steps:$(NC)"
@@ -411,12 +411,12 @@ pre-release: install-tools check-workspace check docs-check fmt-check test audit
 ## fix                  Run automatic fixes (fmt-fix + clippy-fix)
 fix: fmt-fix clippy-fix
 	@echo ""
-	@echo "$(GREEN)✓ Automatic fixes completed$(NC)"
+	@echo "$(GREEN)Automatic fixes completed$(NC)"
 	@echo "$(MAGENTA)IMPORTANT: Review and test your changes before committing!$(NC)"
 
 ## all                  Default target: run full check suite
 all: check
-	@echo "$(GREEN)✓ Check suite completed$(NC)"
+	@echo "$(GREEN)Check suite completed$(NC)"
 
 # ============================================================================
 # EXAMPLES AND BENCHMARKS VALIDATION
@@ -430,13 +430,13 @@ check-examples:
 			example_name=$$(basename "$$example"); \
 			echo "$(YELLOW)→ Checking example: $$example_name$(NC)"; \
 			(cd "$$example" && $(BREW_ROCKSDB_ENV) $(CARGO) check 2>&1) || { \
-				echo "$(RED)✗ Example $$example_name failed$(NC)"; \
+				echo "$(RED)Example $$example_name failed$(NC)"; \
 				exit 1; \
 			}; \
-			echo "$(GREEN)✓ Example $$example_name OK$(NC)"; \
+			echo "$(GREEN)Example $$example_name OK$(NC)"; \
 		fi \
 	done
-	@echo "$(GREEN)✓ All examples checked successfully$(NC)"
+	@echo "$(GREEN)All examples checked successfully$(NC)"
 
 ## check-benches        Check all benchmarks compile without errors
 check-benches:
@@ -446,19 +446,19 @@ check-benches:
 			bench_name=$$(basename "$$bench"); \
 			echo "$(YELLOW)→ Checking benchmark: $$bench_name$(NC)"; \
 			(cd "$$bench" && $(BREW_ROCKSDB_ENV) $(CARGO) check 2>&1) || { \
-				echo "$(RED)✗ Benchmark $$bench_name failed$(NC)"; \
+				echo "$(RED)Benchmark $$bench_name failed$(NC)"; \
 				exit 1; \
 			}; \
-			echo "$(GREEN)✓ Benchmark $$bench_name OK$(NC)"; \
+			echo "$(GREEN)Benchmark $$bench_name OK$(NC)"; \
 		fi \
 	done
-	@echo "$(GREEN)✓ All benchmarks checked successfully$(NC)"
+	@echo "$(GREEN)All benchmarks checked successfully$(NC)"
 
 ## check-all-projects   Check workspace + examples + benchmarks
 check-all-projects: check check-examples check-benches
 	@echo ""
 	@echo "$(GREEN)════════════════════════════════════════$(NC)"
-	@echo "$(GREEN)✓ ALL PROJECTS VALIDATED SUCCESSFULLY$(NC)"
+	@echo "$(GREEN)ALL PROJECTS VALIDATED SUCCESSFULLY$(NC)"
 	@echo "$(GREEN)════════════════════════════════════════$(NC)"
 
 

@@ -18,8 +18,8 @@
 //! ## Test Files
 //!
 //! - `single_node_bootstrap_embedded.rs` - Single-node lifecycle and self-election
-//! - `cluster_bootstrap_embedded.rs` - Multi-node cluster bootstrap (embedded) - ❌ MISSING
-//! - `cluster_bootstrap_standalone.rs` - Multi-node cluster bootstrap (standalone/gRPC) - ❌
+//! - `cluster_bootstrap_embedded.rs` - Multi-node cluster bootstrap (embedded) - MISSING
+//! - `cluster_bootstrap_standalone.rs` - Multi-node cluster bootstrap (standalone/gRPC) -
 //!   MISSING
 //! - `scale_single_to_three_node_embedded.rs` - Scaling without data loss
 //! - `config_loading_embedded.rs` - Configuration file parsing and validation

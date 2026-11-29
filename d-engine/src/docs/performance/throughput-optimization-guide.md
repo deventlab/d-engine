@@ -27,12 +27,12 @@ pub(crate) enum ConnectionType {
   fsynced (`flush_wal(true)` / `sync_all()`) before `durable_index` advances. Raft only counts an
   entry toward quorum after fsync completes.
 - **Durability**:
-  - _Process crash_: OS page cache survives a process restart → full recovery via WAL replay. ✅
+  - _Process crash_: OS page cache survives a process restart → full recovery via WAL replay. 
   - _Power loss (single node)_: In a multi-node cluster, Raft quorum ensures committed data
-    survives a single-node power failure — the other quorum members retain the data. ✅
+    survives a single-node power failure — the other quorum members retain the data. 
   - _Power loss (majority of nodes simultaneously)_: Entries not yet fsynced on a quorum may be
     lost. Raft has not yet counted these entries toward quorum, so no client-acknowledged write
-    is lost — the leader will re-replicate after re-election. ⚠️
+    is lost — the leader will re-replicate after re-election. 
 - **Throughput**: High. Concurrent writes are coalesced into a single fsync by `FsyncWorker`; no
   per-write fsync overhead.
 
@@ -445,7 +445,7 @@ size_threshold = 100-150  # Works for most workloads
 **Step 3: Validate with benchmarks**
 
 **Good configuration**: Most batches flush via `size_threshold`, not timeout  
-❌ **Bad configuration**: P99 latency approaches `time_threshold_ms` (all batches timing out)
+**Bad configuration**: P99 latency approaches `time_threshold_ms` (all batches timing out)
 
 #### Validated Configurations
 
@@ -455,8 +455,8 @@ size_threshold = 100-150  # Works for most workloads
 | ---------- | ------------ | ----------- | ----------------------------------- |
 | `100/50ms` | 141K ops/sec | 1.09ms      | Optimal                             |
 | `100/10ms` | 138K ops/sec | 1.15ms      | Good for low-latency networks       |
-| `120/50ms` | 1.9K ops/sec | 52ms        | ❌ Threshold too high, all timeouts |
-| `10/5ms`   | 24K ops/sec  | 5.4ms       | ❌ Window too short                 |
+| `120/50ms` | 1.9K ops/sec | 52ms        | Threshold too high, all timeouts |
+| `10/5ms`   | 24K ops/sec  | 5.4ms       | Window too short                 |
 
 #### Troubleshooting
 

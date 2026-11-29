@@ -22,8 +22,8 @@ help: ## Show this help message
 
 check-cluster:
 	@echo "Checking connectivity to 127.0.0.1:9081..."
-	@nc -z 127.0.0.1 9081 || (echo "❌ Cluster not reachable. Please start three-nodes-standalone first." && exit 1)
-	@echo "✅ Cluster reachable"
+	@nc -z 127.0.0.1 9081 || (echo "Cluster not reachable. Please start three-nodes-standalone first." && exit 1)
+	@echo "Cluster reachable"
 
 # ---------------------------------------------------------------------------
 # Mode 1 — exact-key watch

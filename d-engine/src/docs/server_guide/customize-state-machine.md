@@ -134,7 +134,12 @@ impl StateMachine for CustomStateMachine {
 
 ### 4.1 Functional Tests
 
-Implement `StateMachineBuilder` once, then run the built-in suite against your state machine. It checks the contract described above, including that a restart finds the last applied entry together with its data:
+Implement `StateMachineBuilder` once, then run the built-in suite against your state machine. It checks the contract described above, including that a restart finds the last applied entry together with its data. Enable the `test-suite` feature in your `[dev-dependencies]`:
+
+```toml
+[dev-dependencies]
+d-engine = { version = "0.3", features = ["test-suite"] }
+```
 
 ```rust,ignore
 use d_engine::state_machine_test::{StateMachineBuilder, StateMachineTestSuite};
@@ -217,5 +222,5 @@ See complete implementations in:
 Enable RocksDB feature in your `Cargo.toml`:
 
 ```toml
-d-engine = { version = "0.2", features = ["rocksdb"] }
+d-engine = { version = "0.3", features = ["rocksdb"] }
 ```

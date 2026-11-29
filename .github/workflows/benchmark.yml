@@ -52,7 +52,7 @@ jobs:
           cargo bench --package d-engine-server 2>&1 | tee benchmark_output.txt
 
           echo ""
-          echo "✅ Benchmarks completed successfully"
+          echo "Benchmarks completed successfully"
 
       - name: Upload detailed results as artifact
         uses: actions/upload-artifact@v4
@@ -69,10 +69,10 @@ jobs:
           echo "Performance Benchmark Summary"
           echo "========================================="
           echo ""
-          echo "📊 Benchmark results uploaded as artifacts"
+          echo "Benchmark results uploaded as artifacts"
           echo ""
           echo "To view detailed results:"
           echo "  1. Download the artifact"
           echo "  2. Open target/criterion/report/index.html in your browser"
           echo ""
-          echo "✅ Performance monitoring complete"
+          echo "Performance monitoring complete"

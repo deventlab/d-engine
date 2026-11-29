@@ -330,7 +330,7 @@ where
                 storage_engine.clone(),
                 Some(internal_event_tx.clone()),
                 node_config.raft.persistence.shutdown_timeout_ms,
-            )
+            )?
         };
         raft_log.align_with_state_machine(state_machine.last_applied()).await?;
 

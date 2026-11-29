@@ -117,7 +117,8 @@ async fn test_partial_flush_with_graceful_shutdown() {
         let storage = Arc::new(FileStorageEngine::new(storage_path.clone()).unwrap());
         let raft_log = RaftLogCore::<RaftTypeConfig<FileStorageEngine, FileStateMachine>>::new(
             1, storage, None, 5000,
-        );
+        )
+        .expect("RaftLogCore::new");
 
         // Add 75 entries (1.5 batches)
         for i in 1..=75 {
@@ -143,7 +144,8 @@ async fn test_partial_flush_with_graceful_shutdown() {
     let storage = Arc::new(FileStorageEngine::new(storage_path).unwrap());
     let raft_log = RaftLogCore::<RaftTypeConfig<FileStorageEngine, FileStateMachine>>::new(
         1, storage, None, 5000,
-    );
+    )
+    .expect("RaftLogCore::new");
 
     tokio::time::sleep(Duration::from_millis(50)).await;
 
@@ -176,7 +178,8 @@ async fn test_partial_flush_after_crash() {
         let storage = Arc::new(FileStorageEngine::new(storage_path.clone()).unwrap());
         let raft_log = RaftLogCore::<RaftTypeConfig<FileStorageEngine, FileStateMachine>>::new(
             1, storage, None, 5000,
-        );
+        )
+        .expect("RaftLogCore::new");
 
         // Add first batch (50 entries)
         for i in 1..=50 {
@@ -214,7 +217,8 @@ async fn test_partial_flush_after_crash() {
     let storage = Arc::new(FileStorageEngine::new(storage_path).unwrap());
     let raft_log = RaftLogCore::<RaftTypeConfig<FileStorageEngine, FileStateMachine>>::new(
         1, storage, None, 5000,
-    );
+    )
+    .expect("RaftLogCore::new");
 
     tokio::time::sleep(Duration::from_millis(50)).await;
 
@@ -302,7 +306,8 @@ async fn test_memfirst_crash_recovery_durability() {
     let storage = Arc::new(FileStorageEngine::new(PathBuf::from(&recovered_path)).unwrap());
     let raft_log = RaftLogCore::<RaftTypeConfig<FileStorageEngine, FileStateMachine>>::new(
         1, storage, None, 5000,
-    );
+    )
+    .expect("RaftLogCore::new");
 
     tokio::time::sleep(Duration::from_millis(50)).await;
 
@@ -325,7 +330,8 @@ async fn test_diskfirst_crash_recovery_durability() {
         let storage = Arc::new(FileStorageEngine::new(storage_path.clone()).unwrap());
         let raft_log = RaftLogCore::<RaftTypeConfig<FileStorageEngine, FileStateMachine>>::new(
             1, storage, None, 5000,
-        );
+        )
+        .expect("RaftLogCore::new");
 
         let entries: Vec<_> = (1..=100)
             .map(|index| Entry {
@@ -348,7 +354,8 @@ async fn test_diskfirst_crash_recovery_durability() {
     let storage = Arc::new(FileStorageEngine::new(storage_path).unwrap());
     let raft_log = RaftLogCore::<RaftTypeConfig<FileStorageEngine, FileStateMachine>>::new(
         1, storage, None, 5000,
-    );
+    )
+    .expect("RaftLogCore::new");
 
     tokio::time::sleep(Duration::from_millis(50)).await;
 

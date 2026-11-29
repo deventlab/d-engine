@@ -6,146 +6,75 @@ All notable changes to this project will be documented in this file.
 
 ## [v0.3.0] - 2026-XX-XX
 
-### Added
+### Upgrading from v0.2.4
 
-- **AppendEntries coalescing + speculative replication** (#407): Consecutive same-term `AppendEntries` in the receive buffer are merged before dispatch (heartbeats absorbed via `max(leader_commit_index)`); leader advances `next_index` speculatively on send, eliminating stop-and-wait per replication round.
-
-- **ReadActor fast path for Eventual/LeaseRead** (#392): Dedicated `ReadActor` serves `EventualConsistency` and `LeaseRead` off the Raft loop, eliminating channel contention under high read concurrency. Lease Read +10.9%, Eventual Read +13.1% vs v0.2.4 (100 concurrent clients, local embedded).
-
-- **`Command::Batch` — atomic multi-key writes** (#415): New `client.batch(ops)` API commits multiple Insert/Delete operations as a single Raft entry. All ops in a batch succeed or fail together. Library wrappers (e.g. service registration, distributed locks) no longer need workarounds like reserved-key encoding.
-
-- **`start_node()` public API** (#415): Both `EmbeddedEngine` and `StandaloneEngine` now expose `start_node(config, storage, sm)` — start an engine with a programmatic `RaftNodeConfig`, no config file required. For library wrappers that build their own config layer in Rust.
-
-- **`start_with()` accepts `impl AsRef<Path>`** (#415): Callers can now pass `&str`, `String`, `&Path`, or `PathBuf` — backward compatible, no migration needed.
-
-- **PreVote and leader lease guard** (#423): An isolated node no longer inflates its term and forces a healthy leader to step down. Elections run a PreVote round first (reusing `VoteRequest`/`VoteResponse` over a new `PreVote` RPC; no term bump, nothing persisted), and followers and leaders ignore vote/PreVote requests while a leader is alive (Raft dissertation §4.2.3).
-
-- **Write admission and CheckQuorum** (#423): A leader without a recent quorum ACK rejects new client writes with `NotLeader` after `election_timeout_min`, before anything is appended, so clients can retry safely. After `election_timeout_max x write_admission_election_timeout_multiple` (new key in `[raft.backpressure]`, default `2`) without a quorum ACK it steps down. A new leader gets one window for its first ACK; single-voter clusters are exempt.
-
-- **Queue-wait metrics** (#455): `core.raft.client_cmd.issue_to_push_ms`, `core.raft.sm_worker.queue_wait_ms` and `core.raft.central_loop.apply_completed_queue_wait_ms` show where a write waits between the client, the Raft loop and the state machine worker.
-
-- **`raft.state_machine.shutdown_apply_timeout_ms`** (#455, default `5000`): how long shutdown waits for the state machine worker to apply the entries already committed. On timeout it logs an error and shuts down anyway; a restart replays what was not applied.
-
-- **Crash-recovery test for state machines** (#400): `StateMachineTestSuite` now checks that a restart after a crash reports a position that matches the data. Implement `StateMachineBuilder::build_from_crash_image` to enable it.
+- **No rolling upgrade.** v0.3.0 nodes and clients cannot talk to v0.2.4 ones: stop the whole cluster, upgrade every node, then every client.
+- **Start from empty data directories.** v0.3.0 stores the term and vote in a new format and cannot read a v0.2.4 data directory. Delete snapshot archives made by older versions too. Existing data is discarded; there is no migration tool. See [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md#upgrading-to-v030-start-with-empty-data-directories).
+- **Check your config file.** Some settings were renamed or removed, and two new checks can stop a node from starting. See Configuration below.
+- **Custom `StorageEngine` or `StateMachine`?** Both traits changed. Follow [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md).
 
 ### Fixed
 
-- **🛑 Snapshot data corruption — label/data mismatch** (#418): `last_included` in snapshot metadata was computed by subtracting `retained_log_entries` from `last_applied`, but the snapshot data already reflected the full `last_applied` state. Followers installing such snapshots would re-apply entries 91–100 after restoring state through index 100, causing double-application and permanent cluster state divergence. Also fixes a fabricated `LogId` where `last_included.term` was copied from `last_applied.term` instead of queried from the log. Snapshot label is now always truthful: `last_included == last_applied`.
+- **Critical: an acknowledged write could be lost on power loss** (#446). A write is now acknowledged only after a majority of nodes have it on disk, so a power loss can no longer undo a write the client was told succeeded. Writes take longer to acknowledge as a result; see the [Throughput Optimization Guide](./d-engine/src/docs/performance/throughput-optimization-guide.md) to tune `idle_flush_interval_ms`.
+- **Critical: snapshots could make followers apply entries twice** (#418). A snapshot claimed to end before the data it contained, so a follower that installed it applied the last entries again and diverged from the cluster.
+- **A node could vote twice in one term** (#423, #470). The term and vote are now on disk before a node answers a vote request, and a failed write stops the node.
+- **A leader cut off from the majority could keep serving reads** (#423). In clusters of five or more voters, one reachable follower was enough to keep its read lease. A leader now needs a quorum to answer its latest heartbeat.
+- **Elections** (#423): a node isolated by a network partition no longer forces a healthy leader to step down when it returns; the first election starts at once instead of after two timeouts; the read lease starts only once the new leader's first entry is applied.
+- **Raft log safety** (#400): a node that installs a snapshot drops its own entries after it; a follower stops instead of overwriting an entry it already committed; a node that crashed between installing a snapshot and purging its log repairs it at startup, or refuses to start when the log and the state machine disagree.
+- **Storage and state machine fixes**:
+  - RocksDB: a snapshot taken during writes could be ahead of its data (#400), and a crash during a purge could lose the term of the last purged entry (#470).
+  - File state machine: lost values written as empty after a restart (#464); reported an old position after a crash (#400); a crash during a checkpoint could leave truncated files (#400).
+  - The snapshot checksum now covers every file, including sub-directories (#400).
+- **Write latency under load** (#422): every write waited for its own disk sync. Writes that arrive during a sync now share the next one.
+- **`RaftNodeConfig::new()` started with an empty cluster** (#415): it now has the same default node as a config file.
 
-- **`ClusterConfig::default()` now consistent with serde default** (#415): `Default::default()` previously produced an empty `initial_cluster`, but `#[serde(default)]` returned `[{id:1, ...}]`. `RaftNodeConfig::new()` uses the Rust `Default` impl, so programmatic configs always got an empty cluster. Fixed.
+### Added
 
-- **WAL fsync serialization regression (#422)**: #407 enabled per-batch `flush_wal(true)` (Level 3 durability),
-  but the IO thread blocked inline on fsync — every entry paid the full fsync penalty individually under
-  moderate load. Introduced `FsyncCoordinator`: fsync is dispatched to `spawn_blocking`, the IO thread
-  returns immediately, and entries arriving during an in-flight fsync are coalesced into the same physical
-  disk flush. Storage-level group commit is restored without artificial batching windows.
+- **Atomic multi-key writes** (#415): `client.batch(ops)` commits several inserts and deletes as one entry; they all succeed or all fail.
+- **Start a node without a config file** (#415): `start_node(config, storage, state_machine)` on `EmbeddedEngine` and `StandaloneEngine`.
+- **Faster reads** (#392): eventual and lease reads no longer go through the Raft loop; about 11–13% more reads per second with 100 concurrent clients.
+- **Faster replication** (#407): the leader sends the next entries without waiting for the previous reply, and a follower merges entries that arrive together.
+- **A leader that lost its majority rejects writes** (#423), with `NotLeader`, before anything is written, so the client can retry elsewhere. After `election_timeout_max x write_admission_election_timeout_multiple` (`[raft.backpressure]`, default `2`) it steps down.
+- **Test suites for custom engines**: enable the `test-suite` feature in `[dev-dependencies]` to run `d_engine::storage_engine_test` and `d_engine::state_machine_test` against your implementation, including a restart after a crash.
+- **Metrics** (#455) showing where a write waits between the client, the Raft loop and the state machine.
 
-- **🛑 Client-acknowledged writes could be lost on correlated power loss (#446)**: Raft commit quorum
-  counted the leader's own log contribution using its in-memory tail (`last_entry_id()`), not its
-  fsync-confirmed position (`durable_index()`) — a write could reach a majority-looking commit index,
-  and be acknowledged to the client, before enough replicas had actually synced it to disk. If those
-  nodes then lost power before their next fsync, the acknowledged write was gone. Fixed: leader quorum
-  calculation, follower `AppendEntries` ACK timing (a follower now withholds its response until its own
-  `durable_index` reaches the acknowledged entry), and single-voter clusters (previously exempted from
-  this class of fix, see #329) all gate on `durable_index`. RPO=0 for acknowledged writes is now a
-  mandatory invariant. Net effect: write acknowledgment latency now includes fsync time on a quorum of
-  replicas — see [Throughput Optimization Guide](./d-engine/src/docs/performance/throughput-optimization-guide.md)
-  for tuning `idle_flush_interval_ms`.
+### Breaking changes
 
-- **Vote protocol hardening** (#423): Hard state (term + vote) is now fsynced before replying to a vote request and a flush failure is fatal (a lost vote could allow two leaders in one term). A vote from an older term no longer blocks a request in a newer term, a same-term step-down keeps the term's vote, a candidate adopts a higher term even when it cannot grant the vote (§5.1), only active voters campaign (none while a committed membership change is unapplied), the first election round starts immediately instead of after two election timeouts, and the read lease is published only after the leader's noop is applied (§8). After a long snapshot install the follower re-arms its election timer and leader-contact guard.
+**Configuration**
+- A node refuses to start when `election.election_timeout_min` is below 3 x `replication.rpc_append_entries_clock_in_ms` (defaults 500 / 100), or when `backpressure.max_pending_writes` / `max_pending_reads` is not above `batching.max_batch_size` (`0` means unlimited) (#423).
+- `data_dir` is an argument of every engine constructor, no longer a config setting. Remove `[cluster] data_dir` and `[cluster] db_root_dir`.
+- Removed: `cluster.log_dir`, `[raft.persistence] strategy` (#446), the `[storage]` section (#466), `[raft.metrics]`, `[raft.state_machine.lease]` (#464). Snapshots are always in `data_dir/snapshots`.
+- Renamed: `[raft] ordered_channel_capacity` is now `max_pending_append_responses` (#446); `read_actor_channel_capacity` / `read_actor_max_drain` move to `[raft.read_actor]`.
+- Settings that were removed or renamed are ignored without an error: check that your values still apply.
+- New: `[raft.persistence] shutdown_timeout_ms` and `raft.state_machine.shutdown_apply_timeout_ms` (default `5000` each) bound how long shutdown waits; `max_unpack_total_bytes`, `max_unpack_file_bytes` and `max_unpack_entries` in `[raft.snapshot]` limit what a received snapshot may unpack to (#477).
 
-- **Quorum confirmation no longer derives from replicated history** (#423): In a 5+ voter cluster, a leader cut off from the majority but still reached by one follower kept renewing its read lease and never stepped down, because the commit median over every peer's stored `match_index` stayed true. A leader is now confirmed only when a quorum of voters acknowledged a newer heartbeat round; unreachable peers stop counting. Applies to lease reads, queued linearizable reads, CheckQuorum, write admission and the vote guard.
+**Custom `StorageEngine`** (#470)
+- One trait: `LogStore` and `MetaStore` are merged into `StorageEngine`, which now also saves the term and vote.
+- `save_hard_state` must be durable when it returns. `flush` has no default and makes log entries durable. `last_index` is the last entry stored, or 0 when none is.
+- Removed: `flush_async`, `reset`, `replace_range`, `entry`, `is_write_durable`; `load_purge_boundary` has no default.
+- `HardState::encode_to_vec` and `HardState::decode` give you an encoding later versions can still read.
 
-- **File state machine lost empty values on WAL replay** (#464): `replay_wal` treated a zero value length as "no value", so an `Insert` with an empty value was dropped after a restart. It now restores the empty value.
+**Custom `StateMachine`** (#400, #418, #436, #455, #469)
+- The trait has 8 methods instead of 17. Methods return `std::io::Result`. `close_storage` is now `close`, and `stop`, `entry_term` and the snapshot-metadata methods are gone.
+- The engine takes the state machine by value, not `Arc`; `EmbeddedEngine` and `EmbeddedClient` have no type parameters.
+- `apply_snapshot_from_file` is called only for a snapshot the engine decided to install.
 
-- **RocksDB snapshot could be ahead of its data** (#400): a snapshot taken during writes could make a node skip entries after it installed it. Snapshots are now exported from one consistent copy.
-
-- **File state machine reported an old position after a crash** (#400): recovery now restores `last_applied` together with the data.
-
-- **Snapshot checksum now covers every file** (#400), including sub-directories. Delete snapshot archives made by older versions when you upgrade.
-
-- **Raft log safety fixes** (#400): a node that installs a leader's snapshot now drops its own entries after the snapshot boundary; a follower refuses to overwrite an entry it already committed, and stops instead; a node that stopped between installing a snapshot and purging its log repairs the log at startup, or refuses to start if the log and the state machine contradict each other. The commit quorum counts every voter, and a candidate that steps down to its leader announces it.
-- **File state machine checkpoints are written atomically** (#400): a crash during a checkpoint can no longer leave a truncated `state.data` or `metadata.bin`.
+**Client and protocol**
+- Wire protocol: not compatible with v0.2.4 (see Upgrading). New RPC `PreVote`.
+- `scan_prefix` with an empty prefix returns `InvalidRequest` (#400).
+- TTL is removed: `put_with_ttl`, the `Lease` trait and per-key expiry (#464). Key expiry belongs to the layer above d-engine. Lease reads are not affected.
+- RocksDB unified single-database mode is removed (#466): the log and the state machine are always two databases, opened together by `open_rocksdb(data_dir)`.
+- `NodeBuilder` is no longer public: use `EmbeddedEngine::start_custom` or `StandaloneEngine::run_custom`.
+- Metrics from `d-engine-core` are prefixed `core.`.
+- Rust 1.89 or newer is required.
 
 ### Changed
 
-- **⚠️ Wire protocol is not compatible with v0.2.4**: `ClientResponse.metadata` moved from field 4 to 5 (field 4 is now `scan_data`); `HandleClientScan` returns `ClientResponse` (the `ScanResponse` message is now `ScanResults`); the `ChunkStatus` values are renumbered with `CHUNK_STATUS_UNSPECIFIED = 0`; `WriteCommand.Insert.ttl_secs` (field 3) is reserved; new RPC `PreVote`. Do not run v0.2.4 and v0.3.0 nodes or clients together. See `MIGRATION_GUIDE.md`.
-
-- **⚠️ `StateMachine::stop()` removed; `StateMachine::close_storage()` renamed to `close()`** (#455): `stop()` had no caller in d-engine. `close()` is now the single, permanent, idempotent end-of-life hook and also persists what must survive a restart (lease state). It returns `std::io::Result<()>`: release your resources even if persisting fails, and return the first error; the node logs it at ERROR level. Custom implementations: delete `stop()`, rename `close_storage()` to `close()`, and move any lease persistence from `stop()` into `close()`. See `MIGRATION_GUIDE.md`.
-
-- **State machine worker lifecycle** (#455): the `NodeBuilder` only assembles the worker; `Node::run()` starts it and stops it. `StateMachineWorker::new` no longer takes a shutdown signal.
-
-- **Known limitation: re-opening a RocksDB directory while you still hold the storage engine** (#455): the state machine now releases its RocksDB handle at shutdown, but the log store keeps its own handle until the `RocksDBStorageEngine` is dropped. If you keep your own clone of the storage engine after `stop()`, opening the same directory again fails with a lock error until that clone is dropped. Passing the engine to `EmbeddedEngine` without keeping a clone is unaffected.
-
-- **Internal commit path** (#455): the separate commit handler task is merged into the Raft loop (`dispatch_committed`). `ClientCmd::Propose`, `StateMachineCommand::ApplyEntries` and `InternalEvent::ApplyCompleted` each carry one more timestamp field (internal types).
-
-- **MSRV raised to Rust 1.89**: The `data_dir` startup lock (prevents two node processes from
-  sharing the same directory) uses `std::fs::File::try_lock()`, stable since 1.89.0. CI and
-  `rust-toolchain.toml` were already pinned to 1.89.0 — only the `rust-version` field in
-  `Cargo.toml` needed to catch up. If you're building on 1.88, upgrade your toolchain.
-
-- `[raft.read_actor]` replaces the previous flat `read_actor_channel_capacity` / `read_actor_max_drain` fields in `[raft]`. Update existing config files accordingly.
-
-- **⚠️ `StateMachine::entry_term()` removed from trait** (#418): Term lookup belongs to the log layer, not the state machine. Custom `StateMachine` implementations must delete this method — it is no longer part of the trait. See [Migration Guide](./MIGRATION_GUIDE.md) for details.
-
-- **⚠️ `StateMachine::apply_snapshot_from_file` returns `std::io::Result<()>` and is only called for a snapshot the engine has decided to install** (#436, #400): the engine ignores stale and duplicate snapshots itself, so the method reports nothing but success or failure. Custom `StateMachine` implementations: change the error type to `std::io::Error`.
-
-- **⚠️ Learner initial-snapshot PULL path removed** (#436): `Transport::request_snapshot_from_leader` and `StateMachineHandler::apply_snapshot_stream_from_leader` are removed. New learners catch up via the leader's PUSH replication loop (AppendEntries / InstallSnapshot) instead of eagerly pulling a snapshot on startup. See [Migration Guide](./MIGRATION_GUIDE.md) for details.
-
-- **KV encoding moved out of `d-engine-core`** (#415): `ClientWriteRequest.command` is now `Option<Bytes>` (pre-serialized). Serialization happens in the server transport layer (embedded/standalone/gRPC handler). Core is encoding-agnostic.
-
-- **Metrics renamed with `core.` namespace prefix**: all `d-engine-core` metrics now use the `core.*`
-  prefix (e.g. `core.raft.fsync.duration_ms`, `core.raft.write.propose_to_apply_ms`,
-  `core.state_machine.apply_chunk.duration_ms`). The `[raft.metrics]` config section (`MetricsConfig`)
-  has been removed — metrics are always-on, disabled only by not installing a recorder.
-
-- **New `shutdown_timeout_ms` in `[raft.persistence]`** (default `5000`): bounds `close()` wait
-  against a stuck fsync task. The task itself continues running in the background.
-
-- **⚠️ Two new startup config checks** (#423). A config that violated them started before and now fails with a config error:
-  - `election.election_timeout_min` must be at least 3 x `replication.rpc_append_entries_clock_in_ms` (defaults 500 / 100). Raise `election_timeout_min` or lower the heartbeat interval.
-  - `backpressure.max_pending_writes` / `max_pending_reads` must be greater than `batching.max_batch_size`, or `0` (unlimited).
-
-- **Writes are at-least-once across a leader failover** (#423): a write already proposed when the leader steps down can still be committed by the new leader although the client received an error (`NotLeader`, `ProposeFailed` or `TermOutdated`). There is no request-id deduplication yet, so retrying a non-idempotent command can apply it twice.
-
-- **`data_dir` removed from `ClusterConfig`** — it is now a required explicit argument to all engine constructors (`EmbeddedEngine::start(data_dir)`, `StandaloneEngine::run(data_dir, shutdown_rx)`, etc.). Remove `[cluster] data_dir` / `[cluster] db_root_dir` from all config files; the constructor argument always wins and the config field is silently ignored.
-
-- **`cluster.log_dir` removed** — was validated but never consumed.
-
-- **`snapshots_dir` is no longer configurable** — always `data_dir/snapshots`. Fixes cross-node snapshot corruption when running multiple nodes on one machine (was a shared `/tmp/snapshots`).
-
-- **`NodeBuilder` is no longer public** — use `EmbeddedEngine::start_custom`/`StandaloneEngine::run_custom` to plug in a custom storage engine or state machine. See [Migration Guide](./MIGRATION_GUIDE.md) for details.
-
-- **⚠️ `[raft] ordered_channel_capacity` renamed to `max_pending_append_responses`** (#446): Follows the
-  gRPC `AppendEntries` forwarder rewrite (`FuturesUnordered`-based, no longer strict-FIFO) that shipped
-  alongside the durability fix above. Old field name is silently ignored, not an error — update existing
-  configs to the new name to keep the setting in effect.
-
-- **⚠️ `[raft.persistence] strategy` removed** (#446): `PersistenceStrategy` was a single-variant enum
-  (`MemFirst`) left over from #268; its only meaning now lives in whether an entry has reached
-  `durable_index`, which is no longer a configurable choice. Existing configs setting `strategy =
-"MemFirst"` or `"DiskFirst"` are silently ignored, not an error — remove the field, `flush_policy`
-  is the only persistence knob now.
-
-- **⚠️ `StateMachine` trait slimmed from 17 methods to 8** (#400, #455, #469): `start`, `stop`, `is_running`, `len`, `is_empty`, `reset` and the snapshot-metadata methods are removed, `close_storage` is now `close`, every method except `last_applied()` (which returns the `LogId` directly) returns `std::io::Result` instead of `d_engine::Error` (as do the constructors of the built-in file and RocksDB state machines), and `generate_snapshot_data(dir)` returns the position of what it exported. The engine now owns snapshot checksums, records and install decisions. See [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md).
-
-- **⚠️ The engine takes the state machine by value** (#400): `start_custom`, `start_node` and `run_custom` take `SM` instead of `Arc<SM>`, and `EmbeddedEngine` and `EmbeddedClient` no longer have type parameters.
-
-- **⚠️ `StateMachineBuilder` (test support)** (#400): `build()` returns new empty storage and the new `reopen()` restarts it.
-
-- **⚠️ `scan_prefix` rejects an empty prefix** (#400): it returns `InvalidRequest` instead of the whole keyspace (file state machine) or nothing (RocksDB).
-
-- **A node starts once a majority of the cluster is healthy** (#400): the startup health check no longer waits for every peer, so a node can restart while one peer is down.
-
-- **Snapshot archives are checked when they are unpacked** (#477): the archive comes from another node, so unpacking now accepts only regular files and directories inside the target directory, refuses `..`, absolute paths, links, devices and duplicate paths, and stops at limits. New settings under `[raft.snapshot]`: `max_unpack_total_bytes` (default 256 GiB), `max_unpack_file_bytes` (64 GiB) and `max_unpack_entries` (100,000); raise them if your snapshots are larger. The unmaintained `astral-tokio-tar` (RUSTSEC-2026-0440) is replaced by `tar` and `flate2`, and packing no longer runs on an async worker thread.
-
-- **Client errors are built in one place** (#400): `ClientApiError::from_response` builds the error for a failed response, including the leader hint and retry delay of `NotLeader`, for the embedded and the gRPC client.
-
-### Removed
-
-- **TTL and per-key lease** (#464): d-engine now does consensus and replication only. Removed `put_with_ttl`, the `Lease` trait, `TtlLease`, the `[raft.state_machine.lease]` config section and `StateMachine::lease_background_cleanup`. `Command::Insert` no longer has `ttl_secs`. In the proto, `WriteCommand.Insert.ttl_secs` (field 3) is removed and the number is reserved. Key expiry is now the job of the layer above d-engine. The leader read lease (`LeaseRead`) is a different feature and is unchanged.
-
-- **File state machine storage format** (#464): The WAL record no longer has an `expire_at` slot, and `snapshot.bin` no longer ends with a TTL section. See [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md).
+- **RocksDB uses far less memory** (#470): the default peak drops from about 1 GB to under 200 MB per node.
+- **A node starts once a majority of the cluster is healthy** (#400), so one peer being down no longer blocks a restart.
+- **A write can be applied twice across a leader change** (#423): a client that got `NotLeader`, `ProposeFailed` or `TermOutdated` may find its write committed anyway. Retry only idempotent writes until request deduplication lands.
+- **Received snapshots are checked before they are unpacked** (#477): only regular files and directories inside the target directory, within the size limits above.
+- **Known limitation** (#455): if you keep your own clone of `RocksDBStorageEngine` after `stop()`, reopening the same directory fails until you drop the clone.
 
 ---
 
@@ -188,14 +117,14 @@ All notable changes to this project will be documented in this file.
   Uses a single RocksDB instance with 4 column families instead of two separate instances.
   - Reduces memory RSS and file descriptor usage
   - **Experimental**: both paths are supported in v0.2.4; a future release will standardize on one
-  - When enabled: data path changes to `db_root_dir/db/` (⚠️ existing `storage/` data not migrated automatically)
+  - When enabled: data path changes to `db_root_dir/db/` (existing `storage/` data not migrated automatically)
 
 - **Simplified startup API** (#303): Pass a data directory directly — no config file required for common cases
   - `EmbeddedEngine::start(data_dir)` replaces the config-file-only constructor
   - `StandaloneEngine::run(data_dir, shutdown_rx)` for standalone deployments
   - Config file path still accepted via existing constructors; new API uses sensible defaults
 
-### 🟡 Important Fixes
+### Important Fixes
 
 - **fix(crash-safety) #329**: Leader now commits against durable index, not in-memory index
   - Previously, entries could be marked committed before being flushed to disk, risking data loss on leader crash
@@ -242,7 +171,7 @@ All notable changes to this project will be documented in this file.
   restarting nodes. Detection now emits a `warn` log only — removal remains
   a deliberate operator or upper-layer decision.
 
-### ⚠️ Breaking Change — Snapshot Format
+### Breaking Change — Snapshot Format
 
 The internal snapshot format changed from RocksDB **checkpoint** (v0.2.3) to
 **CF export** (v0.2.4). Existing v0.2.3 snapshots cannot be loaded by v0.2.4.
@@ -254,14 +183,14 @@ the log size threshold is reached.
 > Note: d-engine does not currently provide a manual snapshot trigger API.
 > Snapshots are created automatically based on the configure: e.g. `log_size_threshold`.
 
-### ⚙️ Operational Notes
+### Operational Notes
 
 - **Minimum recommended CPU: 2 cores per node.**
   Each node runs a dedicated WAL IO thread (`buffered_raft_log`) plus tokio async workers
   (defaults to `num_cpus`). On single-core machines all threads share one CPU and latency
   degrades significantly under write load.
 
-### ⚠️ Migration Note — WAL Purge After Snapshot
+### Migration Note — WAL Purge After Snapshot
 
 v0.2.4 purges WAL files after each successful snapshot. If you upgrade from v0.2.3 and
 the node starts replaying from WAL before a new snapshot is taken, ensure sufficient
@@ -270,7 +199,7 @@ trigger a snapshot install from the leader instead of WAL replay.
 
 ---
 
-## [v0.2.3] - 2026-02-21 [✅ Released]
+## [v0.2.3] - 2026-02-21
 
 ### Added
 
@@ -285,13 +214,13 @@ trigger a snapshot install from the leader instead of WAL replay.
 
 ### Changed
 
-- **⚠️ BREAKING: Protobuf Enum Value Shifts** (#279): All protobuf enums now follow buf lint standards with `UNSPECIFIED = 0`
+- **Breaking: Protobuf Enum Value Shifts** (#279): All protobuf enums now follow buf lint standards with `UNSPECIFIED = 0`
   - **NodeRole**: Old (Follower=0, Candidate=1, Leader=2, Learner=3) → New (UNSPECIFIED=0, Follower=1, Candidate=2, Leader=3, Learner=4)
   - **NodeStatus**: Old (Promotable=0, ReadOnly=1, Active=2) → New (UNSPECIFIED=0, Promotable=1, ReadOnly=2, Active=3)
   - **ErrorCode**: Old (None=0, NotLeader=1, ...) → New (UNSPECIFIED=0, NotLeader=1, ...)
   - All enum values now have proper prefixes (`NODE_ROLE_*`, `NODE_STATUS_*`, `ERROR_CODE_*`)
   - All fields now use snake_case naming (`leader_id`, `prev_log_index`, etc.)
-  - **⚠️ Wire protocol incompatibility**: v0.2.3 cannot communicate with v0.2.2 or earlier
+  - **Breaking: Wire protocol incompatibility**: v0.2.3 cannot communicate with v0.2.2 or earlier
   - **Migration Required**: Update all TOML config files, upgrade all cluster nodes simultaneously (no rolling upgrade), upgrade client SDKs to v0.2.3
 
 - **Unified Client API** (#258): Merged KV and cluster operations into single `ClientApi` trait
@@ -327,7 +256,7 @@ trigger a snapshot install from the leader instead of WAL replay.
 
 #### Protobuf Breaking Changes
 
-- **⚠️ Wire protocol incompatible with v0.2.2**: All cluster nodes must upgrade simultaneously
+- **Breaking: Wire protocol incompatible with v0.2.2**: All cluster nodes must upgrade simultaneously
 - Update configuration files: Change `role` and `status` enum values (e.g., `role = 0` → `role = 1` for Follower)
 - Upgrade all client SDKs to v0.2.3 before connecting to upgraded cluster
 - See [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md#-for-v022-users-protobuf-enum-breaking-changes-in-v023) for detailed migration steps
@@ -340,9 +269,9 @@ trigger a snapshot install from the leader instead of WAL replay.
 
 ---
 
-## [v0.2.2] - 2026-01-12 [✅ Released]
+## [v0.2.2] - 2026-01-12
 
-### 🎯 Key Improvements
+### Key Improvements
 
 - **ReadIndex Batching** - 440% linearizable read performance improvement (#236)
 - **Embedded Mode Benchmarks** - Zero-copy performance validated (#233)
@@ -352,7 +281,7 @@ trigger a snapshot install from the leader instead of WAL replay.
 
 ---
 
-### 🐛 Critical Fixes
+### Critical Fixes
 
 - **Inconsistent Reads** (#228): Single-node mode returning stale data
 - **Learner Promotion** (#212): Promotion stuck due to voter count bugs
@@ -362,15 +291,15 @@ trigger a snapshot install from the leader instead of WAL replay.
 
 ---
 
-### ⚠️ Breaking Changes
+### Breaking Changes
 
 **None** - All changes are backward compatible
 
 ---
 
-## [v0.2.1] - 2026-01-01 [✅ Released]
+## [v0.2.1] - 2026-01-01
 
-### 🎯 Highlights for Developers
+### Highlights for Developers
 
 #### Workspace Structure - Modular Dependencies
 
@@ -427,7 +356,7 @@ while let Some(event) = watcher.next().await {
 
 ---
 
-### 📚 New Examples
+### New Examples
 
 - `examples/quick-start/` - 5-minute single-node setup
 - `examples/single-node-expansion/` - Dynamic 1→3 node scaling
@@ -436,7 +365,7 @@ while let Some(event) = watcher.next().await {
 
 ---
 
-### ⚠️ Breaking Changes
+### Breaking Changes
 
 **File-based State Machine WAL Format**
 
@@ -446,7 +375,7 @@ while let Some(event) = watcher.next().await {
 
 ---
 
-### 🚀 Performance & Quality
+### Performance & Quality
 
 - Watch API: Lock-free, tested with 1000+ concurrent watchers, <0.1ms notification latency
 - TTL cleanup: Lazy (read-time check) + Background (scheduled task), <1% CPU overhead
@@ -455,7 +384,7 @@ while let Some(event) = watcher.next().await {
 
 ---
 
-## [v0.1.4] - 2025-10-12 [✅ Released]
+## [v0.1.4] - 2025-10-12
 
 ### Features
 
@@ -477,7 +406,7 @@ while let Some(event) = watcher.next().await {
 
 ---
 
-## [v0.1.3] - 2025-09-XX [✅ Released]
+## [v0.1.3] - 2025-09-01
 
 ### Features
 
@@ -501,7 +430,7 @@ while let Some(event) = watcher.next().await {
 
 ---
 
-## [v0.1.2] - 2025-04-20 [✅ Released]
+## [v0.1.2] - 2025-04-20
 
 ### Features
 
@@ -520,7 +449,7 @@ while let Some(event) = watcher.next().await {
 
 ---
 
-## [v0.1.0] - 2025-04-11 [✅ Released]
+## [v0.1.0] - 2025-04-11
 
 ### Added
 

@@ -282,9 +282,9 @@ async fn test_watch_node_crash_standalone_mode() -> Result<(), Box<dyn std::erro
     // - No memory leaks, watcher auto-removed from registry
     //
     // Verification points:
-    // ✓ gRPC stream properly closes
-    // ✓ Server-side cleanup on send failure
-    // ✓ New watcher can be registered after cleanup
+    // gRPC stream properly closes
+    // Server-side cleanup on send failure
+    // New watcher can be registered after cleanup
 
     let (client, test_ctx, _temp_dir) = setup_standalone_cluster().await?;
     let key = b"test-key";

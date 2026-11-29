@@ -7,7 +7,7 @@ Client library for interacting with d-engine Raft clusters
 
 ---
 
-## ⚠️ You Probably Don't Need This Crate
+## You Probably Don't Need This Crate
 
 **Use [`d-engine`](https://crates.io/crates/d-engine) instead:**
 

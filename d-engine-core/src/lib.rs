@@ -10,7 +10,7 @@
 //! The API is unstable before v1.0.
 //!
 //! ```toml
-//! # ❌ Don't use this directly
+//! # Don't use this directly
 //! [dependencies]
 //! d-engine-core = "0.2"
 //!
@@ -42,10 +42,8 @@
 //!
 //! ## Key Traits
 //!
-//! - [`StorageEngine`] - Persistent storage for Raft logs
+//! - [`StorageEngine`] - Log entry and hard state (term, voted_for) persistence
 //! - [`StateMachine`] - Application-specific state transitions
-//! - [`LogStore`] - Log entry persistence
-//! - [`MetaStore`] - Metadata persistence (term, voted_for)
 //!
 //! ## Documentation
 //!

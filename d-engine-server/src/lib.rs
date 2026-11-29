@@ -143,14 +143,8 @@ pub use d_engine_core::Command;
 /// Unified error type for all d-engine operations
 pub use d_engine_core::Error;
 // Internal types required by storage implementations — not part of user API
-/// Persisted Raft hard state (current term + voted-for). Required by
-/// [`MetaStore::save_hard_state`]/[`MetaStore::load_hard_state`] — implement these if
-/// you're building a custom storage engine.
+/// Persisted Raft hard state (current term + voted-for).
 pub use d_engine_core::HardState;
-/// Log storage trait
-pub use d_engine_core::LogStore;
-/// Metadata storage trait
-pub use d_engine_core::MetaStore;
 // Purely internal — only reachable via `?`/`From` conversions inside `Error`.
 // No public trait method requires implementors to construct this directly.
 #[doc(hidden)]
@@ -211,7 +205,7 @@ pub use node::Node;
 pub use storage::{FileStateMachine, FileStorageEngine};
 // Conditional RocksDB exports
 #[cfg(feature = "rocksdb")]
-pub use storage::{RocksDBStateMachine, RocksDBStorageEngine, RocksDBUnifiedEngine};
+pub use storage::{RocksDBStateMachine, RocksDBStorageEngine, open_rocksdb};
 
 // -------------------- Data Types --------------------
 
@@ -249,12 +243,9 @@ mod utils;
 /// a "transfer started but not completed" window without racing wall-clock
 /// timing.
 ///
-/// Enable the `__test_support` feature in your `[dev-dependencies]` to access this:
-/// ```toml
-/// [dev-dependencies]
-/// d-engine = { version = "...", features = ["server", "__test_support"] }
-/// ```
+/// Internal to this workspace's tests (feature `__test_support`); not a public API.
 #[cfg(feature = "__test_support")]
+#[doc(hidden)]
 pub use d_engine_core::SnapshotTransferGate;
 #[cfg(feature = "__test_support")]
 pub use d_engine_core::SnapshotTransferGateGuard;
@@ -262,21 +253,21 @@ pub use d_engine_core::SnapshotTransferGateGuard;
 pub use d_engine_core::install_snapshot_transfer_gate;
 /// Standardized test suite for custom [`StateMachine`] implementations.
 ///
-/// Enable the `__test_support` feature in your `[dev-dependencies]` to access this module:
+/// Enable the `test-suite` feature in your `[dev-dependencies]` to access this module:
 /// ```toml
 /// [dev-dependencies]
-/// d-engine = { version = "...", features = ["server", "__test_support"] }
+/// d-engine = { version = "...", features = ["test-suite"] }
 /// ```
-#[cfg(feature = "__test_support")]
+#[cfg(feature = "test-suite")]
 pub use d_engine_core::state_machine_test;
 /// Standardized test suite for custom [`StorageEngine`] implementations.
 ///
-/// Enable the `__test_support` feature in your `[dev-dependencies]` to access this module:
+/// Enable the `test-suite` feature in your `[dev-dependencies]` to access this module:
 /// ```toml
 /// [dev-dependencies]
-/// d-engine = { version = "...", features = ["server", "__test_support"] }
+/// d-engine = { version = "...", features = ["test-suite"] }
 /// ```
-#[cfg(feature = "__test_support")]
+#[cfg(feature = "test-suite")]
 pub use d_engine_core::storage_engine_test;
 
 /// Test utilities for d-engine-server

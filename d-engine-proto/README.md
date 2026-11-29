@@ -17,17 +17,17 @@ This crate contains the Protocol Buffer definitions and generated Rust code for 
 
 ## When to use this crate
 
-- ✅ Building **non-Rust clients** (Python/Go/C#) for d-engine clusters
-- ✅ Need raw `.proto` files for code generation
-- ✅ Contributing to d-engine protocol development
-- ✅ Implementing custom protocol extensions
+- Building **non-Rust clients** (Python/Go/C#) for d-engine clusters
+- Need raw `.proto` files for code generation
+- Contributing to d-engine protocol development
+- Implementing custom protocol extensions
 
 ---
 
 ## When NOT to use this crate
 
-- ❌ **Writing Rust applications** → Use [`d-engine`](https://crates.io/crates/d-engine) or [`d-engine-client`](https://crates.io/crates/d-engine-client) for higher-level APIs
-- ❌ **Need a working client immediately** → See language-specific client libraries (coming soon)
+- **Writing Rust applications** → Use [`d-engine`](https://crates.io/crates/d-engine) or [`d-engine-client`](https://crates.io/crates/d-engine-client) for higher-level APIs
+- **Need a working client immediately** → See language-specific client libraries (coming soon)
 
 ---
 
@@ -47,7 +47,7 @@ cd d-engine/d-engine-proto
 **Step 2: Generate client code**
 
 ```bash
-# Go example (✅ Tested - see https://github.com/deventlab/d-engine/tree/main/examples/quick-start-standalone)
+# Go example (Tested - see https://github.com/deventlab/d-engine/tree/main/examples/quick-start-standalone)
 protoc -I. \
   --go_out=./go \
   --go_opt=module=github.com/deventlab/d-engine/proto \
@@ -57,7 +57,7 @@ protoc -I. \
   proto/error.proto \
   proto/client/client_api.proto
 
-# Python example (⚠️ Command verified, end-to-end integration not yet tested)
+# Python example (Command verified, end-to-end integration not yet tested)
 protoc --python_out=./out \
   proto/common.proto \
   proto/error.proto \
@@ -66,9 +66,9 @@ protoc --python_out=./out \
 
 **Language Support Status:**
 
-- ✅ **Go** - Production-ready with [working example](https://github.com/deventlab/d-engine/tree/main/examples/quick-start-standalone)
-- ⚠️ **Python** - Proto generation verified, client integration pending
-- 🔜 **Other languages** - Community contributions welcome
+- **Go** - Production-ready with [working example](https://github.com/deventlab/d-engine/tree/main/examples/quick-start-standalone)
+- **Python** - Proto generation verified, client integration pending
+- **Other languages** - Community contributions welcome
 
 **Note:**
 

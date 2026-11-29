@@ -1,10 +1,11 @@
 mod rocksdb_state_machine;
 mod rocksdb_storage_engine;
-mod rocksdb_unified_engine;
 
+use std::path::Path;
+
+use d_engine_core::Error;
 pub use rocksdb_state_machine::*;
 pub use rocksdb_storage_engine::*;
-pub use rocksdb_unified_engine::RocksDBUnifiedEngine;
 
 #[cfg(test)]
 mod rocksdb_state_machine_test;
@@ -13,7 +14,7 @@ mod rocksdb_state_machine_test;
 mod rocksdb_storage_engine_test;
 
 #[cfg(test)]
-mod rocksdb_unified_engine_test;
+mod rocksdb_open_test;
 
 // Column family names — single source of truth for all RocksDB adaptors
 pub(super) const LOG_CF: &str = "logs";
@@ -21,8 +22,41 @@ pub(super) const META_CF: &str = "meta";
 pub(super) const STATE_MACHINE_CF: &str = "state_machine";
 pub(super) const STATE_MACHINE_META_CF: &str = "state_machine_meta";
 
+// Directories under a node's data directory. This is the layout a default start has always used.
+const STORAGE_DIR: &str = "storage";
+const STATE_MACHINE_DIR: &str = "state_machine";
+
+/// Opens the Raft log and the state machine of one node: two RocksDB databases under `data_dir`.
+///
+/// The log is in `data_dir/storage` and the state machine in `data_dir/state_machine`. They are
+/// separate databases so the write load of one cannot stall the other, and this is the layout a
+/// node's default start uses, so an existing data directory is found again.
+///
+/// To put the two databases in directories of your own, open them separately with
+/// [`RocksDBStorageEngine::new`] and [`RocksDBStateMachine::new`], which take any path.
+///
+/// # Errors
+///
+/// Returns an error if either database cannot be opened, for example because another process
+/// holds it.
+///
+/// # Examples
+///
+/// ```rust,ignore
+/// let (storage, sm) = d_engine_server::open_rocksdb("/data/raft")?;
+/// ```
+pub fn open_rocksdb<P: AsRef<Path>>(
+    data_dir: P
+) -> Result<(RocksDBStorageEngine, RocksDBStateMachine), Error> {
+    let data_dir = data_dir.as_ref();
+    let storage = RocksDBStorageEngine::new(data_dir.join(STORAGE_DIR))?;
+    let sm = RocksDBStateMachine::new(data_dir.join(STATE_MACHINE_DIR))?;
+    Ok((storage, sm))
+}
+
 // ── Shared DB + CF option functions ──────────────────────────────────────────
-// Both One DB and Two DB paths call these functions so tuning changes apply uniformly.
+// The log database and the state machine database call these functions so tuning changes apply
+// uniformly.
 
 use rocksdb::BlockBasedOptions;
 use rocksdb::Cache;
@@ -42,10 +76,6 @@ pub(super) fn base_db_options() -> Options {
     // but provides no durability guarantee. Pairs well with Level 3 (flush_wal) if added.
     opts.set_wal_bytes_per_sync(1024 * 1024);
     opts.set_manual_wal_flush(true);
-    // State machine writes skip the WAL, so its data and `last_applied` column families must reach
-    // disk together; otherwise a flush of one without the other leaves `last_applied` ahead of the
-    // data. Checkpoints rely on the same guarantee.
-    opts.set_atomic_flush(true);
     opts.set_max_background_jobs(2);
     opts.set_max_open_files(5000);
     opts.set_use_direct_io_for_flush_and_compaction(true);
@@ -56,13 +86,16 @@ pub(super) fn base_db_options() -> Options {
     opts
 }
 
-/// Log CF: sequential writes, range reads, prefix truncation.
+/// Log CF: sequential writes, prefix truncation, read back only once at startup.
 /// Universal Compaction reduces write amplification for append-only + bulk-delete workload.
+/// Memtables: 32 MB x 2. The engine keeps the whole log in memory, so a larger write buffer buys
+/// no read speed; it only changes how often a memtable is flushed. Kept small so an embedded node
+/// runs on a modest machine.
 pub(super) fn log_cf_options(cache: &Cache) -> Options {
     let mut opts = Options::default();
-    opts.set_write_buffer_size(128 * 1024 * 1024);
-    opts.set_max_write_buffer_number(4);
-    opts.set_min_write_buffer_number_to_merge(2);
+    opts.set_write_buffer_size(32 * 1024 * 1024);
+    opts.set_max_write_buffer_number(2);
+    opts.set_min_write_buffer_number_to_merge(1);
     opts.set_compression_type(rocksdb::DBCompressionType::Lz4);
     opts.set_bottommost_compression_type(rocksdb::DBCompressionType::Zstd);
     opts.set_compression_options(-14, 0, 0, 0);
@@ -75,10 +108,11 @@ pub(super) fn log_cf_options(cache: &Cache) -> Options {
 }
 
 /// SM CF: high-frequency random reads/writes (user KV data).
+/// Memtables: 32 MB x 2, small enough for an embedded node on a modest machine.
 pub(super) fn sm_cf_options(cache: &Cache) -> Options {
     let mut opts = Options::default();
-    opts.set_write_buffer_size(64 * 1024 * 1024);
-    opts.set_max_write_buffer_number(4);
+    opts.set_write_buffer_size(32 * 1024 * 1024);
+    opts.set_max_write_buffer_number(2);
     opts.set_min_write_buffer_number_to_merge(1);
     opts.set_compression_type(rocksdb::DBCompressionType::Lz4);
     opts.set_bottommost_compression_type(rocksdb::DBCompressionType::Zstd);
@@ -97,6 +131,9 @@ pub(super) fn meta_cf_options(cache: &Cache) -> Options {
     bb.set_block_cache(cache);
     bb.set_bloom_filter(10.0, false);
     let mut opts = Options::default();
+    // A few small keys: a 4 MB memtable instead of RocksDB's 64 MB default.
+    opts.set_write_buffer_size(4 * 1024 * 1024);
+    opts.set_max_write_buffer_number(2);
     opts.set_block_based_table_factory(&bb);
     opts
 }

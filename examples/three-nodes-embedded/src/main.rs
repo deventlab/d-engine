@@ -67,13 +67,13 @@ async fn main() {
     let leader_info = match engine.wait_ready(Duration::from_secs(5)).await {
         Ok(info) => info,
         Err(err) => {
-            eprintln!("✗ node failed to become ready: {err}");
+            eprintln!("node failed to become ready: {err}");
             std::process::exit(1);
         }
     };
 
     println!(
-        "✓ node {} ready — leader {}",
+        "node {} ready — leader {}",
         engine.node_id(),
         leader_info.leader_id,
     );
@@ -107,15 +107,15 @@ async fn main() {
     tokio::select! {
         res = tokio::signal::ctrl_c() => {
             if let Err(e) = res {
-                eprintln!("✗ failed to install Ctrl+C handler: {e}");
+                eprintln!("failed to install Ctrl+C handler: {e}");
             }
             println!("shutting down...");
         }
         _ = &mut health_handle => {
-            eprintln!("✗ health check server task exited unexpectedly");
+            eprintln!("health check server task exited unexpectedly");
         }
         _ = &mut business_handle => {
-            eprintln!("✗ business server task exited unexpectedly");
+            eprintln!("business server task exited unexpectedly");
         }
     }
 
@@ -129,15 +129,15 @@ async fn main() {
     match Arc::try_unwrap(engine) {
         Ok(engine) => {
             if let Err(e) = engine.stop().await {
-                eprintln!("✗ error during shutdown: {e}");
+                eprintln!("error during shutdown: {e}");
             }
         }
         Err(_) => {
-            eprintln!("✗ warning: cannot stop engine - references still exist");
+            eprintln!("warning: cannot stop engine - references still exist");
         }
     }
 
-    println!("✓ shutdown complete");
+    println!("shutdown complete");
 }
 
 async fn start_health_check_server(

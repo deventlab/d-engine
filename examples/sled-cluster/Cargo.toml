@@ -20,14 +20,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tracing-appender = "0.2"
 async-trait = "0.1"
 bytes = "1.10"
-bincode = { version = "2.0", features = ["serde"] }
 arc-swap = "1.7"
 parking_lot = "0.12"
 anyhow = "1.0"
 uuid = { version = "1.4", features = ["v4"] }
 
 [dev-dependencies]
-d-engine = { path = "../../d-engine", features = ["server", "__test_support"], default-features = false }
+d-engine = { path = "../../d-engine", features = ["server", "test-suite"], default-features = false }
 tempfile = "3.19"
 mockall = "0.12"
 tracing-test = "0.2"

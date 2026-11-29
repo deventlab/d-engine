@@ -62,17 +62,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // Wait for leader election (single-node: instant)
     let leader = engine.wait_ready(Duration::from_secs(5)).await?;
-    println!("✓ Cluster is ready: leader {} (term {})\n", leader.leader_id, leader.term);
+    println!("Cluster is ready: leader {} (term {})\n", leader.leader_id, leader.term);
 
     // Get KV client (zero-overhead, in-process)
     let client = engine.client();
 
     // Store and retrieve data
     client.put(b"hello".to_vec(), b"world".to_vec()).await?;
-    println!("✓ Stored: hello = world");
+    println!("Stored: hello = world");
 
     if let Some(value) = client.get(b"hello".to_vec()).await? {
-        println!("✓ Retrieved: hello = {}\n", String::from_utf8_lossy(&value));
+        println!("Retrieved: hello = {}\n", String::from_utf8_lossy(&value));
     }
 
     // Graceful shutdown
@@ -96,10 +96,10 @@ cargo run
 ```text
 Starting d-engine...
 
-✓ Cluster is ready: leader 1 (term 1)
+Cluster is ready: leader 1 (term 1)
 
-✓ Stored: hello = world
-✓ Retrieved: hello = world
+Stored: hello = world
+Retrieved: hello = world
 
 Done!
 ```
@@ -119,9 +119,8 @@ DefaultEmbeddedEngine::start("./data").await?
 This one line:
 
 1. Created `./data/storage/` (`logs`, `meta`) and `./data/state_machine/`
-   (`state_machine`, `state_machine_meta`) — two separate RocksDB instances by
-   default, for workload isolation. (Set `[storage] unified_db = true` for one
-   shared instance at `./data/db/` instead.)
+   (`state_machine`, `state_machine_meta`) — two separate RocksDB instances, for
+   workload isolation.
 2. Built Raft node with node_id=1
 3. Spawned `node.run()` in background (Raft protocol)
 4. Returned immediately (non-blocking)
@@ -392,11 +391,11 @@ For advanced usage:
 
 ## Key Takeaways
 
-- ✅ **2-line startup**: `start()` → `wait_ready()`
-- ✅ **Zero boilerplate**: No manual spawn, no shutdown channels
-- ✅ **Event-driven**: No polling, <1ms notification latency
-- ✅ **Production-ready**: Auto-creates directories, graceful shutdown
-- ✅ **Single-node simplicity**: Perfect for development and small workloads
+- **2-line startup**: `start()` → `wait_ready()`
+- **Zero boilerplate**: No manual spawn, no shutdown channels
+- **Event-driven**: No polling, <1ms notification latency
+- **Production-ready**: Auto-creates directories, graceful shutdown
+- **Single-node simplicity**: Perfect for development and small workloads
 
 **This is what "embedded distributed engine" means**: complexity hidden, power exposed.
 

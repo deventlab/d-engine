@@ -902,25 +902,6 @@ where
     }
 }
 
-impl<T> Drop for Raft<T>
-where
-    T: TypeConfig,
-{
-    fn drop(&mut self) {
-        info!("Raft been dropped.");
-
-        if let Err(e) = self
-            .ctx
-            .raft_log()
-            .save_hard_state(&self.role.state().shared_state().hard_state())
-        {
-            error!(?e, "State storage persist node hard state failed.");
-        }
-
-        info!("Graceful shutdown node state ...");
-    }
-}
-
 #[cfg(test)]
 #[path = "raft_test/commit_path_tests.rs"]
 mod commit_path_tests;

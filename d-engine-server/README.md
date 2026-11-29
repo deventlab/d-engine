@@ -17,18 +17,18 @@ This crate provides a **complete Raft server implementation** with gRPC networki
 
 ## When to use this crate
 
-- ✅ **Embedding server** in a larger Rust application
-- ✅ Need **programmatic access** to server APIs
-- ✅ Building **custom tooling** around d-engine
-- ✅ Already have your own client implementation
+- **Embedding server** in a larger Rust application
+- Need **programmatic access** to server APIs
+- Building **custom tooling** around d-engine
+- Already have your own client implementation
 
 ---
 
 ## When NOT to use this crate
 
-- ❌ **Most applications** → Use [`d-engine`](https://crates.io/crates/d-engine) for simpler dependency management
-- ❌ **Need client + server** → Use [`d-engine`](https://crates.io/crates/d-engine) with `features = ["server", "client"]`
-- ❌ **Quick start preferred** → Use [`d-engine`](https://crates.io/crates/d-engine) for unified API
+- **Most applications** → Use [`d-engine`](https://crates.io/crates/d-engine) for simpler dependency management
+- **Need client + server** → Use [`d-engine`](https://crates.io/crates/d-engine) with `features = ["server", "client"]`
+- **Quick start preferred** → Use [`d-engine`](https://crates.io/crates/d-engine) for unified API
 
 ---
 
@@ -148,9 +148,11 @@ d-engine-server = { version = "0.2", features = ["rocksdb"] }
 ```
 
 ```rust
-use d_engine_server::RocksDBUnifiedEngine;
+use d_engine_server::open_rocksdb;
 
-let (storage, sm) = RocksDBUnifiedEngine::open("./data/db")?;
+// Two RocksDB databases under ./data: the Raft log in ./data/storage, the state machine in
+// ./data/state_machine.
+let (storage, sm) = open_rocksdb("./data")?;
 let storage = Arc::new(storage);
 ```
 

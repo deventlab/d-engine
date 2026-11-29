@@ -64,10 +64,10 @@ make join-node2
 Expected output:
 
 ```
-✅ NODE 2 SUCCESSFULLY JOINED CLUSTER
-Role: 🎓 Learner → Syncing data from Leader 1
+NODE 2 SUCCESSFULLY JOINED CLUSTER
+Role: Learner → Syncing data from Leader 1
 [Node 2] Learner → Follower (term 2)
-🎊 NODE 2 PROMOTED TO VOTER!
+NODE 2 PROMOTED TO VOTER!
 ```
 
 **Terminal 3: Join Node 3**
@@ -79,9 +79,9 @@ make join-node3
 Expected output:
 
 ```
-✅ NODE 3 SUCCESSFULLY JOINED CLUSTER
+NODE 3 SUCCESSFULLY JOINED CLUSTER
 [Node 3] Learner → Follower (term 2)
-🎊 NODE 3 PROMOTED TO VOTER!
+NODE 3 PROMOTED TO VOTER!
 ```
 
 ---
@@ -90,11 +90,11 @@ Expected output:
 
 **What to verify:**
 
-- ✅ Node 1 becomes leader immediately (no election)
-- ✅ Node 2 joins as Learner, syncs data, promotes to Voter
-- ✅ Node 3 joins as Learner, syncs data, promotes to Voter
-- ✅ Final cluster: 1 Leader + 2 Followers (3 voters total)
-- ✅ Node 1 never restarted during expansion
+- Node 1 becomes leader immediately (no election)
+- Node 2 joins as Learner, syncs data, promotes to Voter
+- Node 3 joins as Learner, syncs data, promotes to Voter
+- Final cluster: 1 Leader + 2 Followers (3 voters total)
+- Node 1 never restarted during expansion
 
 **How nodes sync:**
 
@@ -179,4 +179,4 @@ make clean-logs   # Remove logs and DB only
 
 ---
 
-**Test Status:** ✅ Verified working (2025-12-30)
+**Test Status:** Verified working (2025-12-30)

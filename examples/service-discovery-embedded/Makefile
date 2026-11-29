@@ -12,4 +12,4 @@ run: ## Start the demo
 
 clean: ## Clean up data directory
 	rm -rf data
-	@echo "✓ Data directory cleaned"
+	@echo "Data directory cleaned"

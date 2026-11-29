@@ -290,8 +290,11 @@ pub trait RaftLog: Send + Sync + 'static {
     /// # Contract
     /// - The caller holds a durable snapshot that covers `cutoff`; nothing up to `cutoff` is
     ///   needed again.
-    /// - The purge is durable when this returns `Ok`.
-    /// - A crash during the call leaves the log either exactly as before or fully purged: the
+    /// - The purge is not synced when this returns `Ok`; the next fsync of the log makes it
+    ///   durable, and any later append triggers one. A crash before that may bring the purged
+    ///   entries back, together with the earlier boundary. Nothing is lost: the snapshot covers
+    ///   them, and the next purge removes them again.
+    /// - A crash at any point leaves the log either exactly as before or fully purged: the
     ///   removed entries and the boundary always agree, and entries after `cutoff` are never lost.
     ///
     /// # Errors
@@ -316,20 +319,6 @@ pub trait RaftLog: Send + Sync + 'static {
     /// has stopped.
     async fn flush(&self) -> Result<()>;
 
-    /// Resets the entire log storage (destructive operation).
-    ///
-    /// # Safety Invariants
-    /// - MUST clear all log entries
-    /// - MUST clear all metadata
-    /// - MUST reset first_entry_id() and last_entry_id() to 0
-    /// - MUST clear term indexes
-    /// - MUST be atomic (no partial state visible)
-    /// - MUST NOT be called during normal operation (only during initialization/recovery)
-    ///
-    /// # Durability Contract
-    /// - Changes MUST be durable before returning Ok(())
-    async fn reset(&self) -> Result<()>;
-
     // =========================================================================
     // PERSISTENT STATE (Raft Paper §5.2)
     // =========================================================================
@@ -343,20 +332,12 @@ pub trait RaftLog: Send + Sync + 'static {
     /// Returns an error if the stored state cannot be read or decoded. Startup treats it as fatal.
     fn load_hard_state(&self) -> Result<Option<crate::HardState>>;
 
-    /// Saves the current term and vote, and returns only once they are on disk.
+    /// Saves the current term and vote; returns only once they are on disk.
     ///
-    /// A node that votes, restarts and forgets the vote can vote again in the same term, and two
-    /// candidates can then both win it. Role code changes the term or the vote only through
-    /// `commit_hard_state`, which calls this before the change is acted on (for example before a
-    /// vote is sent). It is also called once more on shutdown.
+    /// A forgotten vote lets the node vote twice in one term. Role code calls this through
+    /// `commit_hard_state`, before it acts on a new term or vote.
     ///
-    /// # Contract
-    /// - Durable on return: after `Ok(())`, `load_hard_state` returns this state, even after a crash.
-    /// - The caller never lowers the term; this method does not check it.
-    ///
-    /// # Errors
-    /// Returns a fatal error if the log is poisoned or the metadata store write or flush fails.
-    /// The log is then marked poisoned and the node stops.
+    /// Errors are fatal: the log is poisoned and the node stops.
     fn save_hard_state(
         &self,
         hard_state: &crate::HardState,

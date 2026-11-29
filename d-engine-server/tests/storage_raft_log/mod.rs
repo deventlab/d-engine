@@ -47,7 +47,8 @@ impl TestContext {
         let storage = Arc::new(FileStorageEngine::new(path.clone()).unwrap());
 
         let (log_flush_tx, log_flush_rx) = tokio::sync::mpsc::unbounded_channel();
-        let raft_log = RaftLogCore::new(1, storage.clone(), Some(log_flush_tx), 5000);
+        let raft_log = RaftLogCore::new(1, storage.clone(), Some(log_flush_tx), 5000)
+            .expect("RaftLogCore::new");
 
         Self {
             path: path.to_str().unwrap().to_string(),
@@ -89,7 +90,8 @@ impl TestContext {
         let storage = Arc::new(FileStorageEngine::new(PathBuf::from(self.path.clone())).unwrap());
 
         let (log_flush_tx, log_flush_rx) = tokio::sync::mpsc::unbounded_channel();
-        let raft_log = RaftLogCore::new(1, storage.clone(), Some(log_flush_tx), 5000);
+        let raft_log = RaftLogCore::new(1, storage.clone(), Some(log_flush_tx), 5000)
+            .expect("RaftLogCore::new");
 
         Self {
             raft_log,

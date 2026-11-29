@@ -8,23 +8,23 @@
 
 **Why Standalone Mode?**
 
-- ✅ Multi-language support (Go, Python, Java via gRPC)
-- ✅ Microservices architecture
-- ✅ Independent deployment
+- Multi-language support (Go, Python, Java via gRPC)
+- Microservices architecture
+- Independent deployment
 
 **vs etcd 3.5.0**:
 
-- ✅ **Write**: 34% faster under high concurrency (59,302 vs 44,341 ops/sec)
-- ⚠️ **Read**: etcd 2.2x faster in linearizable reads (hardware difference)
-- ✅ **Unique**: LeaseRead provides 1.2x performance vs linearizable with strong consistency
+- **Write**: 34% faster under high concurrency (59,302 vs 44,341 ops/sec)
+- **Read**: etcd 2.2x faster in linearizable reads (hardware difference)
+- **Unique**: LeaseRead provides 1.2x performance vs linearizable with strong consistency
 
 **vs v0.2.2**:
 
-- ✅ **Linearizable Read**: **+440%** throughput (63,928 vs 11,839 ops/sec) - **MAJOR WIN**
-- ✅ **Single Client Write**: +1.7% throughput (544 vs 535 ops/sec)
-- ⚠️ **High Conc Write**: -1.8% throughput (59,302 vs 60,411 ops/sec)
-- ⚠️ **LeaseRead**: -0.4% throughput (74,739 vs 75,032 ops/sec)
-- ⚠️ **Eventual Read**: -11.2% throughput (99,975 vs 112,639 ops/sec)
+- **Linearizable Read**: **+440%** throughput (63,928 vs 11,839 ops/sec) - **MAJOR WIN**
+- **Single Client Write**: +1.7% throughput (544 vs 535 ops/sec)
+- **High Conc Write**: -1.8% throughput (59,302 vs 60,411 ops/sec)
+- **LeaseRead**: -0.4% throughput (74,739 vs 75,032 ops/sec)
+- **Eventual Read**: -11.2% throughput (99,975 vs 112,639 ops/sec)
 
 **Key Achievement**: Linearizable read latency reduced by **81.5%** (3.1ms vs 16.9ms), achieving production-grade performance for strong consistency reads.
 
@@ -47,7 +47,7 @@
 | Scenario                | d-engine v0.2.2 | etcd 3.5.0   | Advantage   |
 | ----------------------- | --------------- | ------------ | ----------- |
 | Single Client (10K)     | 544 ops/s       | 583 ops/s    | -6.7%       |
-| High Concurrency (100K) | 59,302 ops/s    | 44,341 ops/s | **+34%** ✅ |
+| High Concurrency (100K) | 59,302 ops/s    | 44,341 ops/s | **+34%** |
 
 **Takeaway**: d-engine maintains significant advantage in write-heavy concurrent workloads with 34% higher throughput than etcd.
 
@@ -76,8 +76,8 @@
 
 | Scenario          | Before (v0.2.2) | After (optimized) | Change       | Key Improvement                    |
 | ----------------- | --------------- | ----------------- | ------------ | ---------------------------------- |
-| Linearizable Read | 12,111 ops/s    | 63,928 ops/s      | **+428%** ✅ | Avg latency -81% (16.5ms → 3.1ms)  |
-| Hot-Key           | 12,371 ops/s    | 69,610 ops/s      | **+463%** ✅ | Avg latency -81% (16.2ms → 2.9ms)  |
+| Linearizable Read | 12,111 ops/s    | 63,928 ops/s      | **+428%** | Avg latency -81% (16.5ms → 3.1ms)  |
+| Hot-Key           | 12,371 ops/s    | 69,610 ops/s      | **+463%** | Avg latency -81% (16.2ms → 2.9ms)  |
 | LeaseRead         | 83,258 ops/s    | 74,739 ops/s      | -10.2%       | Acceptable trade-off for batching  |
 | Eventual Read     | 118,375 ops/s   | 99,975 ops/s      | -15.5%       | Acceptable trade-off for batching  |
 | High Conc. Write  | 64,509 ops/s    | 59,302 ops/s      | -8.1%        | Acceptable trade-off for read perf |
@@ -108,7 +108,7 @@ d-engine offers three read consistency levels:
 **Quick Start:** See [benches/standalone-bench/README.md](../../README.md) for detailed reproduction steps.
 
 <details>
-<summary>📋 Command Reference (Click to expand)</summary>
+<summary>Command Reference (Click to expand)</summary>
 
 ### Start Cluster
 
@@ -161,7 +161,7 @@ make start-cluster
 ---
 
 <details>
-<summary>📊 Detailed Test Results (Click to expand)</summary>
+<summary>Detailed Test Results (Click to expand)</summary>
 
 ## Test Environment
 
@@ -285,12 +285,12 @@ make start-cluster
 
 d-engine v0.2.2 Standalone mode demonstrates **significant performance improvements** in linearizable reads with acceptable trade-offs:
 
-- ✅ **Write-heavy workloads**: 34% higher throughput than etcd under high concurrency
-- ✅ **Latency optimization**: 85% lower write latency than etcd in concurrent scenarios
-- ✅ **LeaseRead innovation**: 1.2x performance improvement over linearizable reads
-- ✅ **Linearizable read breakthrough**: 440% throughput improvement (11,839 → 63,928 ops/sec) and 81% latency reduction vs v0.1.4
-- ⚠️ **Trade-offs**: Minor regressions in write (-1.8%), eventual read (-11.2%), and LeaseRead (-0.4%) are acceptable for production-grade strong consistency
-- ✅ **Stability**: Enhanced error handling with superior performance (not traded for it)
+- **Write-heavy workloads**: 34% higher throughput than etcd under high concurrency
+- **Latency optimization**: 85% lower write latency than etcd in concurrent scenarios
+- **LeaseRead innovation**: 1.2x performance improvement over linearizable reads
+- **Linearizable read breakthrough**: 440% throughput improvement (11,839 → 63,928 ops/sec) and 81% latency reduction vs v0.1.4
+- **Trade-offs**: Minor regressions in write (-1.8%), eventual read (-11.2%), and LeaseRead (-0.4%) are acceptable for production-grade strong consistency
+- **Stability**: Enhanced error handling with superior performance (not traded for it)
 
 **Unique Value**: LeaseRead consistency level fills critical gap between linearizable and eventual consistency, providing strong guarantees with near-eventual performance.
 

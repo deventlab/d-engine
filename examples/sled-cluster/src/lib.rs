@@ -8,4 +8,6 @@ pub use sled_storage_engine::*;
 #[cfg(test)]
 mod sled_engine_test;
 #[cfg(test)]
+mod storage_engine_suite_test;
+#[cfg(test)]
 mod state_machine;

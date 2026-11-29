@@ -67,14 +67,14 @@ fn test_p0_batch_buffer_single_item_no_batching() {
     let elapsed = start.elapsed();
 
     // **Assertions**:
-    // ✅ Single item drained immediately
+    // Single item drained immediately
     assert_eq!(drained.len(), 1);
     assert_eq!(drained[0], 42);
 
-    // ✅ Buffer is now empty
+    // Buffer is now empty
     assert!(buffer.is_empty());
 
-    // ✅ Latency is minimal (no batching wait)
+    // Latency is minimal (no batching wait)
     assert!(
         elapsed < Duration::from_millis(5),
         "Drain latency should be <5ms, got {elapsed:?}"
@@ -115,13 +115,13 @@ fn test_p0_batch_buffer_empty_flush_idempotent() {
     let drained2 = buffer.take_all();
 
     // **Assertions**:
-    // ✅ is_empty() returns true
+    // is_empty() returns true
     assert!(buffer.is_empty());
 
-    // ✅ Second drain returns empty VecDeque
+    // Second drain returns empty VecDeque
     assert_eq!(drained2.len(), 0);
 
-    // ✅ No panic, system stable
+    // No panic, system stable
 }
 
 // NOTE: Removed test_p0_batch_buffer_max_batch_size_one

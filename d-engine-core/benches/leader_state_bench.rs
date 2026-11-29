@@ -60,12 +60,12 @@
 //! ```
 //! LeaderState::new        time:   [425.32 ns 437.45 ns 449.78 ns]
 //!                         change: [-2.5% -1.2% +0.3%] (p = 0.15 > 0.05)
-//!                         No significant change detected ✅
+//!                         No significant change detected
 //!
 //! process_pending_promotions_2_nodes
 //!                         time:   [18.452 ms 18.591 ms 18.740 ms]
 //!                         change: [-3.234% -1.456% +0.823%] (p = 0.25 > 0.05)
-//!                         No significant change detected ✅
+//!                         No significant change detected
 //! ```
 //! **Verdict**: PASS - Both within target thresholds and no regression
 //!
@@ -73,7 +73,7 @@
 //! ```
 //! LeaderState::new        time:   [1.2453 µs 1.2678 µs 1.2901 µs]
 //!                         change: [+180.234% +185.456% +190.823%] (p = 0.00 < 0.05)
-//!                         Performance regressed! ❌
+//!                         Performance regressed!
 //! ```
 //! **Verdict**: FAIL - Exceeded 1000 ns threshold and shows 185% regression
 //! **Action Required**:
@@ -85,8 +85,8 @@
 //! ```
 //! batch_promotion/batch_1     time:   [10.123 ms ...]
 //! batch_promotion/batch_2     time:   [22.456 ms ...] (2.2x instead of 2.0x)
-//! batch_promotion/batch_5     time:   [75.890 ms ...] (7.5x instead of 5.0x) ❌
-//! batch_promotion/batch_10    time:   [210.345 ms ...] (20.8x instead of 10.0x) ❌
+//! batch_promotion/batch_5     time:   [75.890 ms ...] (7.5x instead of 5.0x)
+//! batch_promotion/batch_10    time:   [210.345 ms ...] (20.8x instead of 10.0x)
 //! ```
 //! **Verdict**: FAIL - Indicates O(n²) complexity or worse
 //! **Action Required**:

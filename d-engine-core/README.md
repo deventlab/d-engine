@@ -7,18 +7,18 @@ Pure Raft consensus algorithm - for building custom Raft-based systems
 
 ---
 
-## ⚠️ Internal Crate - Not Ready for Standalone Use
+## Internal Crate - Not Ready for Standalone Use
 
 **Use [`d-engine`](https://crates.io/crates/d-engine) instead.**
 
 This crate contains the pure Raft consensus algorithm used internally by d-engine. The API is unstable before v1.0.
 
 ```toml
-# ❌ Don't use this directly
+# Don't use this directly
 [dependencies]
 d-engine-core = "0.2"
 
-# ✅ Use this instead
+# Use this instead
 [dependencies]
 d-engine = "0.2"
 ```
@@ -38,10 +38,8 @@ This crate provides the core Raft consensus algorithm:
 
 **Key traits to understand**:
 
-- `StorageEngine` - Persistent storage for Raft logs
+- `StorageEngine` - Log entry and hard state (term, voted_for) persistence
 - `StateMachine` - Application-specific state transitions
-- `LogStore` - Log entry persistence
-- `MetaStore` - Metadata persistence (term, voted_for)
 
 See the [API documentation](https://docs.rs/d-engine-core) for detailed trait definitions.
 

@@ -1,4 +1,4 @@
-# 📡 Prometheus + Node Exporter Integration Guide (for `d-engine` Cluster Monitoring)
+# Prometheus + Node Exporter Integration Guide (for `d-engine` Cluster Monitoring)
 
 This guide is part of the `d-engine` distributed system monitoring setup.
 
