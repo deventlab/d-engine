@@ -3,7 +3,7 @@
 //! This module is a child of `fsync_worker` (see the `#[path = ...] mod
 //! fsync_worker_test;` at the bottom of `fsync_worker.rs`), so it can construct
 //! `FsyncWorker` directly and inspect its private fields (`inflight` /
-//! `pending_max` / `pending_replies` / `generation`) without going through
+//! `pending_max` / `pending_replies`) without going through
 //! `RaftLogCore`'s append/flush pipeline at all. `run_until_caught_up` is a
 //! plain sync fn, so most tests need no tokio runtime.
 //!
@@ -37,10 +37,10 @@ fn minimal_worker(storage: Arc<MockStorageEngine>) -> Arc<FsyncWorker<MockStorag
 
 // ── Initial state ──────────────────────────────────────────────────────────
 
-/// `FsyncWorker::new()` starts with no work pending and no fence armed.
+/// `FsyncWorker::new()` starts with no work pending.
 ///
 /// Expected:
-///   - `inflight == false`, `pending_max == 0`, `pending_replies` empty, `generation == 0`.
+///   - `inflight == false`, `pending_max == 0`, `pending_replies` empty.
 #[test]
 fn test_new_initializes_empty_state() {
     let worker = minimal_worker(Arc::new(MockStorageEngine::new()));
@@ -58,14 +58,7 @@ fn test_new_initializes_empty_state() {
         worker.pending_replies.lock().is_empty(),
         "pending_replies must start empty"
     );
-    assert_eq!(
-        worker.generation.load(Ordering::Acquire),
-        0,
-        "generation must start at 0"
-    );
 }
-
-// ── fence_reset() ────────────────────────────────────────────────────────────
 
 // ── submit() ─────────────────────────────────────────────────────────────
 
@@ -246,73 +239,31 @@ fn test_run_until_caught_up_sends_err_to_replies_on_flush_failure() {
     );
 }
 
-/// The reset fence: a round whose generation no longer matches at completion
-/// must be discarded — no `FsyncCompleted`, replies get `Err`.
-#[test]
-fn test_run_until_caught_up_discards_stale_generation_result_without_advancing() {
-    // `Arc::new_cyclic` lets the mock's flush() closure bump the worker's own
-    // `generation` field — the worker owns the mock, so the closure needs a
-    // `Weak` upgraded at flush time.
-    let worker: Arc<FsyncWorker<MockStorageEngine>> =
-        Arc::new_cyclic(|weak: &std::sync::Weak<FsyncWorker<MockStorageEngine>>| {
-            let weak_in_mock = weak.clone();
-            let mut mock = MockStorageEngine::new();
-            mock.expect_flush().returning(move || {
-                if let Some(w) = weak_in_mock.upgrade() {
-                    w.generation.fetch_add(1, Ordering::AcqRel);
-                }
-                Ok(())
-            });
-            FsyncWorker::new(1, Arc::new(mock), Arc::new(AtomicBool::new(false)), None)
-        });
-
-    let (tx, mut rx) = oneshot::channel::<Result<()>>();
-    worker.inflight.store(true, Ordering::Release);
-    *worker.pending_max.lock() = LogId { term: 1, index: 5 };
-    worker.pending_replies.lock().push(tx);
-
-    worker.run_until_caught_up();
-
-    assert!(
-        rx.try_recv().expect("reply must have been answered").is_err(),
-        "a stale-generation result must send Err, not a resurrected Ok"
-    );
-}
-
-/// A failed physical flush must poison the node even when a truncation / reset
-/// bumps `generation` while the flush is in flight.
+/// A failed physical flush must poison the node and notify `FatalError`.
 ///
-/// Scenario: a follower's fdatasync for entries 1..=10 fails (EIO) at the same
-/// moment a new leader's conflict truncation bumps `generation`. The stale-generation
-/// fence only decides whether a *successful* result may be published; it must never
-/// swallow a *failure*. Otherwise the node keeps running, a later fsync may report
-/// success over pages the kernel already gave up on, and `durable_index` could
-/// advance past data that is not on disk.
+/// Scenario: a follower's fdatasync for entries 1..=10 fails (EIO). If the failure
+/// were swallowed, the node would keep running, a later fsync might report success
+/// over pages the kernel already gave up on, and `durable_index` could advance past
+/// data that is not on disk.
 ///
 /// Expected:
 ///   - `poisoned == true`
 ///   - a `FatalError` event is sent
 ///   - no `FsyncCompleted` is sent
 #[test]
-fn test_run_until_caught_up_poisons_on_flush_failure_even_when_generation_changed() {
+fn test_run_until_caught_up_poisons_and_notifies_fatal_on_flush_failure() {
     let poisoned = Arc::new(AtomicBool::new(false));
     let (tx, mut rx) = mpsc::unbounded_channel();
 
-    let worker: Arc<FsyncWorker<MockStorageEngine>> = Arc::new_cyclic({
-        let poisoned = poisoned.clone();
-        move |weak: &std::sync::Weak<FsyncWorker<MockStorageEngine>>| {
-            let weak_in_mock = weak.clone();
-            let mut mock = MockStorageEngine::new();
-            mock.expect_flush().returning(move || {
-                // Truncation lands while the fdatasync is in flight, then it fails.
-                if let Some(w) = weak_in_mock.upgrade() {
-                    w.generation.fetch_add(1, Ordering::AcqRel);
-                }
-                Err(crate::Error::Fatal("simulated fdatasync EIO".into()))
-            });
-            FsyncWorker::new(1, Arc::new(mock), poisoned, Some(tx))
-        }
-    });
+    let mut mock = MockStorageEngine::new();
+    mock.expect_flush()
+        .returning(|| Err(crate::Error::Fatal("simulated fdatasync EIO".into())));
+    let worker = Arc::new(FsyncWorker::new(
+        1,
+        Arc::new(mock),
+        poisoned.clone(),
+        Some(tx),
+    ));
 
     worker.inflight.store(true, Ordering::Release);
     *worker.pending_max.lock() = LogId { term: 1, index: 10 };
@@ -321,7 +272,7 @@ fn test_run_until_caught_up_poisons_on_flush_failure_even_when_generation_change
 
     assert!(
         poisoned.load(Ordering::Acquire),
-        "a failed fsync must poison the node even if generation changed mid-flight"
+        "a failed fsync must poison the node"
     );
 
     let mut saw_fatal = false;
@@ -335,45 +286,6 @@ fn test_run_until_caught_up_poisons_on_flush_failure_even_when_generation_change
         }
     }
     assert!(saw_fatal, "a failed fsync must notify FatalError");
-}
-
-/// The other half of the fence: a matching generation accepts the result —
-/// `FsyncCompleted` emitted, replies resolve `Ok`.
-#[test]
-fn test_run_until_caught_up_accepts_result_when_generation_unchanged() {
-    let (storage, _flush_call_count) = MockStorageEngine::with_flush_counter(
-        "run_until_caught_up_accepts_result_when_generation_unchanged".into(),
-    );
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let worker = Arc::new(FsyncWorker::new(
-        1,
-        Arc::new(storage),
-        Arc::new(AtomicBool::new(false)),
-        Some(tx),
-    ));
-
-    // Two unrelated fences happened earlier — generation is 2, not 0.
-    worker.bump_generation();
-    worker.bump_generation();
-    assert_eq!(worker.generation.load(Ordering::Acquire), 2);
-
-    let (reply_tx, mut reply_rx) = oneshot::channel::<Result<()>>();
-    worker.inflight.store(true, Ordering::Release);
-    *worker.pending_max.lock() = LogId { term: 1, index: 5 };
-    worker.pending_replies.lock().push(reply_tx);
-
-    worker.run_until_caught_up();
-
-    match rx.try_recv().expect("must emit FsyncCompleted") {
-        InternalEvent::FsyncCompleted { mark, sent_at: _ } => {
-            assert_eq!(mark, LogId { term: 1, index: 5 });
-        }
-        other => panic!("expected FsyncCompleted, got {other:?}"),
-    }
-    assert!(
-        reply_rx.try_recv().expect("reply must have been answered").is_ok(),
-        "a matching generation must resolve replies as Ok"
-    );
 }
 
 /// Multiple queued `submit()`s are coalesced into one physical `flush()` call.
@@ -446,26 +358,22 @@ fn test_submit_term_first_keeps_valid_mark_over_stale_higher_index() {
     }
 }
 
-/// A mark submitted after a truncation must be reported, even when the round that picks it
-/// up read `generation` before that truncation.
+/// A mark submitted after a truncation, while a round is running, must be reported.
 ///
-/// Scenario: a follower replaces a conflicting tail. The fsync worker starts a round and reads
-/// `generation`. Before it takes `pending_max`, the Raft task truncates (bumping `generation`),
-/// writes the replacement entries and submits their mark. The worker then takes that mark and
-/// fsyncs it: the replacement is on disk. Whether the mark is still valid is decided by
-/// `RaftLogCore::try_advance_durable_index`, not by the worker, so the worker must report
-/// `FsyncCompleted`. If it drops the report, nothing else reports it: with no later write the
-/// follower's durable index never reaches the replacement.
+/// Scenario: a follower replaces a conflicting tail. The fsync worker is mid-round when the
+/// Raft task truncates, writes the replacement entries and submits their mark. The worker
+/// takes that mark and fsyncs it: the replacement is on disk. Whether the mark is still valid
+/// is decided by `RaftLogCore::try_advance_durable_index`, not by the worker, so the worker
+/// must report `FsyncCompleted`. If it dropped the report, nothing else would report it: with
+/// no later write the follower's durable index would never reach the replacement (#470: the
+/// worker used to drop it when a truncation landed between the start of a round and taking
+/// the mark).
 ///
-/// The test holds the `pending_max` lock so the worker stops between reading `generation` and
-/// taking the mark. A short sleep lets the worker reach that point; if it has not, the worker
-/// reads the bumped `generation` and the test passes without exercising the race. It can pass
-/// falsely, never fail falsely.
+/// The test holds the `pending_max` lock so the mark lands while the worker is running.
 #[test]
-fn test_run_until_caught_up_truncation_between_generation_read_and_take_still_reports_completion()
-{
+fn test_run_until_caught_up_mark_submitted_mid_round_is_reported() {
     let (storage, _flush_call_count) = MockStorageEngine::with_flush_counter(
-        "run_until_caught_up_truncation_between_generation_read_and_take".into(),
+        "run_until_caught_up_mark_submitted_mid_round_is_reported".into(),
     );
     let (tx, mut rx) = mpsc::unbounded_channel();
     let worker = Arc::new(FsyncWorker::new(
@@ -476,16 +384,14 @@ fn test_run_until_caught_up_truncation_between_generation_read_and_take_still_re
     ));
     worker.inflight.store(true, Ordering::Release);
 
-    // Stop the worker after it reads `generation`, before it takes the mark.
+    // Hold back the worker's take while the Raft task submits.
     let mut pending = worker.pending_max.lock();
     let runner = {
         let worker = Arc::clone(&worker);
         std::thread::spawn(move || worker.run_until_caught_up())
     };
-    std::thread::sleep(std::time::Duration::from_millis(100));
 
     // The Raft task truncates, writes the replacement, and submits its mark.
-    worker.bump_generation();
     *pending = LogId { term: 2, index: 4 };
     drop(pending);
 
@@ -497,8 +403,48 @@ fn test_run_until_caught_up_truncation_between_generation_read_and_take_still_re
             LogId { term: 2, index: 4 },
             "must report the replacement's mark"
         ),
-        other => panic!(
-            "the replacement was fsynced, so FsyncCompleted must be sent; got {other:?}"
-        ),
+        other => {
+            panic!("the replacement was fsynced, so FsyncCompleted must be sent; got {other:?}")
+        }
     }
+}
+
+/// A reply queued after a truncation, while a round is running, must get `Ok` once its
+/// fsync succeeds.
+///
+/// Scenario: before installing a snapshot, a follower drops its conflicting tail with
+/// `truncate_from`, which truncates, submits a mark with a reply and waits on it. The worker
+/// is mid-round, takes the reply and fsyncs: the removal is on disk. An `Err` here would make
+/// `truncate_from` fail with a fatal error and stop the follower, although nothing went wrong
+/// (#470: the worker used to answer `Err` when a truncation landed between the start of a
+/// round and taking the reply).
+///
+/// The test holds the `pending_max` lock so the reply lands while the worker is running.
+#[test]
+fn test_run_until_caught_up_reply_submitted_mid_round_gets_ok() {
+    let (storage, _flush_call_count) = MockStorageEngine::with_flush_counter(
+        "run_until_caught_up_reply_submitted_mid_round_gets_ok".into(),
+    );
+    let worker = minimal_worker(Arc::new(storage));
+    worker.inflight.store(true, Ordering::Release);
+
+    // Hold back the worker's take while the Raft task submits.
+    let mut pending = worker.pending_max.lock();
+    let runner = {
+        let worker = Arc::clone(&worker);
+        std::thread::spawn(move || worker.run_until_caught_up())
+    };
+
+    // `truncate_from`: truncate, then submit a mark with a reply and wait on it.
+    let (tx, mut rx) = oneshot::channel::<Result<()>>();
+    *pending = LogId { term: 2, index: 5 };
+    worker.pending_replies.lock().push(tx);
+    drop(pending);
+
+    runner.join().expect("worker thread must not panic");
+
+    assert!(
+        rx.try_recv().expect("reply must have been answered").is_ok(),
+        "the fsync succeeded, so the waiting truncate_from must get Ok"
+    );
 }

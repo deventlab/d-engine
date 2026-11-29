@@ -398,8 +398,7 @@ where
 
         // Remove from the storage engine. Like every other write, the removal reaches disk
         // through the fsync worker: its next fsync covers whatever the engine has written.
-        // No later append carries it there, so wait for that fsync here. `remove_range` above
-        // already bumped the fsync generation, so this round cannot be judged stale.
+        // No later append carries it there, so wait for that fsync here.
         if let Err(e) = self.storage.truncate(from_index).await {
             error!(?self.node_id, "truncate_from failed (fatal): {e:?}");
             self.mark_poisoned_and_notify(format!("truncate_from failed: {e:?}"));
@@ -811,7 +810,6 @@ where
         self.memory_max_index.store(new_max, Ordering::Release);
 
         self.durable_index.fetch_min(new_max, Ordering::AcqRel);
-        self.fsync_worker.bump_generation();
         // `entries` guard drops here (end of scope) — write lock released.
     }
 

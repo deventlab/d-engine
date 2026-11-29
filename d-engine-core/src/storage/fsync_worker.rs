@@ -27,11 +27,6 @@ pub(super) struct FsyncWorker<E: StorageEngine> {
     pending_max: Mutex<LogId>,
     pending_replies: Mutex<Vec<oneshot::Sender<Result<()>>>>,
 
-    /// Bumped on truncation/reset. A round whose start predates the bump errs
-    /// its queued flush() replies. It never suppresses `FsyncCompleted`:
-    /// `RaftLogCore::try_advance_durable_index` decides whether a mark is stale.
-    generation: AtomicU64,
-
     storage: Arc<E>,
     poisoned: Arc<AtomicBool>,
     internal_event_tx: Option<mpsc::UnboundedSender<InternalEvent>>,
@@ -52,7 +47,6 @@ impl<E: StorageEngine> FsyncWorker<E> {
             inflight: AtomicBool::new(false),
             pending_max: Mutex::new(LogId::default()),
             pending_replies: Mutex::new(Vec::new()),
-            generation: AtomicU64::new(0),
             storage,
             poisoned,
             internal_event_tx,
@@ -99,8 +93,6 @@ impl<E: StorageEngine> FsyncWorker<E> {
     /// accumulated work until there's nothing left, then clears `inflight`.
     pub(super) fn run_until_caught_up(&self) {
         loop {
-            let gen_at_start = self.generation.load(Ordering::Acquire);
-
             let mark = std::mem::take(&mut *self.pending_max.lock());
             let replies = std::mem::take(&mut *self.pending_replies.lock());
 
@@ -144,7 +136,6 @@ impl<E: StorageEngine> FsyncWorker<E> {
             metrics::counter!("core.raft.fsync.busy_nanos_total")
                 .increment(elapsed.as_nanos() as u64);
 
-            // Before the generation fence: a truncation can't make a failed fsync harmless.
             if let Err(e) = &result {
                 self.mark_poisoned_and_notify(format!("fsync failed: {e:?}"));
                 error!(
@@ -163,23 +154,10 @@ impl<E: StorageEngine> FsyncWorker<E> {
             self.last_synced_index.store(mark.index, Ordering::Release);
             self.notify_fsync_completed(mark);
 
-            if self.generation.load(Ordering::Acquire) != gen_at_start {
-                for reply in replies {
-                    let _ = reply.send(Err(crate::Error::Fatal(
-                        "stale fsync generation, superseded by a truncation".into(),
-                    )));
-                }
-                continue;
-            }
-
             for reply in replies {
                 let _ = reply.send(Ok(()));
             }
         }
-    }
-
-    pub(super) fn bump_generation(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     fn is_poisoned(&self) -> bool {
