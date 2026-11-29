@@ -43,7 +43,8 @@ mod filter_out_conflicts_and_append_performance_tests {
                 Arc::new(FileStorageEngine::new(path).unwrap()),
                 None,
                 5000,
-            );
+            )
+            .expect("RaftLogCore::new");
 
             // Populate with test data (1000 entries)
             let mut entries = vec![];
@@ -111,7 +112,8 @@ mod filter_out_conflicts_and_append_performance_tests {
                 Arc::new(FileStorageEngine::new(path).unwrap()),
                 None,
                 5000,
-            );
+            )
+            .expect("RaftLogCore::new");
 
             // Populate with test data (1000 entries)
             let mut entries = vec![];

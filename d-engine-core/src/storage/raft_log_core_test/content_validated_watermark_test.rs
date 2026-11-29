@@ -36,7 +36,7 @@ async fn new_raft_log() -> Arc<RaftLogCore<MockTypeConfig>> {
     let storage = Arc::new(MockStorageEngine::with_id(
         "content_validated_watermark_test".into(),
     ));
-    RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000)
+    RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new")
 }
 
 /// Business scenario: follower has entries 1..=100 under term 1. A physical

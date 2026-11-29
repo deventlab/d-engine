@@ -185,7 +185,8 @@ async fn test_flush_propagates_io_error() {
     let storage = Arc::new(MockStorageEngine::always_failing_flush(
         "flush_propagates_io_error".into(),
     ));
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
     std::thread::sleep(Duration::from_millis(10));
 
     raft_log
@@ -235,7 +236,8 @@ async fn test_fsync_failure_poisons_and_rejects_later_writes() {
     let storage = Arc::new(MockStorageEngine::first_flush_fails(
         "fsync_failure_poisons_and_rejects_later_writes".into(),
     ));
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
     std::thread::sleep(Duration::from_millis(10)); // let the spawned fsync task start
 
     // Trigger a real fsync failure via the actual FsyncWorker path.
@@ -277,7 +279,8 @@ async fn test_conflict_truncate_failure_poisons() {
     let storage = Arc::new(MockStorageEngine::truncate_fails(
         "conflict_truncate_failure_poisons".into(),
     ));
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
     std::thread::sleep(Duration::from_millis(10)); // let the spawned fsync task start
 
     // Base log: 3 entries at term 1.
@@ -382,7 +385,8 @@ async fn test_conflict_persist_failure_after_truncate_poisons() {
     mock.expect_save_hard_state().returning(|_| Ok(()));
     mock.expect_load_hard_state().returning(|| Ok(None));
 
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(mock), None, 5000);
+    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(mock), None, 5000)
+        .expect("RaftLogCore::new");
 
     // Base log: 1..=3 at term 1, written while healthy.
     let base = (1..=3)
@@ -445,7 +449,8 @@ async fn test_purge_failure_poisons() {
     let storage = Arc::new(MockStorageEngine::purge_fails(
         "purge_failure_poisons".into(),
     ));
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
     std::thread::sleep(Duration::from_millis(10));
 
     raft_log
@@ -488,7 +493,8 @@ async fn test_save_hard_state_failure_poisons() {
     let storage = Arc::new(MockStorageEngine::save_hard_state_fails(
         "save_hard_state_failure_poisons".into(),
     ));
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
     std::thread::sleep(Duration::from_millis(10));
 
     let result = raft_log.save_hard_state(&HardState {
@@ -528,7 +534,8 @@ async fn test_save_hard_state_failure_poisons() {
 async fn test_save_hard_state_does_not_flush_the_store() {
     let (storage, flushes) =
         MockStorageEngine::with_flush_counter("save_hard_state_does_not_flush".into());
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 5000);
+    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 5000)
+        .expect("RaftLogCore::new");
 
     raft_log
         .save_hard_state(&HardState {
@@ -551,7 +558,8 @@ async fn test_poisoned_rejects_save_hard_state() {
     let storage = Arc::new(MockStorageEngine::with_id(
         "poisoned_rejects_save_hard_state".into(),
     ));
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
     std::thread::sleep(Duration::from_millis(10));
 
     raft_log.poisoned.store(true, Ordering::SeqCst);
@@ -587,7 +595,8 @@ async fn test_poisoned_skips_conflict_truncate() {
     let storage = Arc::new(MockStorageEngine::truncate_fails(
         "poisoned_skips_conflict_truncate".into(),
     ));
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
     std::thread::sleep(Duration::from_millis(10));
 
     // Base log, written while still healthy.
@@ -656,7 +665,8 @@ async fn test_poisoned_skips_purge() {
     let storage = Arc::new(MockStorageEngine::purge_fails(
         "poisoned_skips_purge".into(),
     ));
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
     std::thread::sleep(Duration::from_millis(10));
 
     // try_advance_durable_index() clamps against memory_max_index — simulate
@@ -689,7 +699,8 @@ async fn test_poisoned_skips_purge() {
 async fn test_new_raft_log_core_starts_unpoisoned() {
     let (storage, _flush_call_count) =
         MockStorageEngine::with_flush_counter("new_raft_log_core_starts_unpoisoned".into());
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 5000);
+    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 5000)
+        .expect("RaftLogCore::new");
     assert!(
         !raft_log.is_poisoned(),
         "A freshly constructed log is never born poisoned"
@@ -713,7 +724,8 @@ async fn test_new_raft_log_core_starts_unpoisoned() {
 #[tokio::test]
 async fn test_persist_entries_failure_poisons() {
     let storage = MockStorageEngine::first_persist_fails("persist_entries_failure_poisons".into());
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 5000);
+    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 5000)
+        .expect("RaftLogCore::new");
     std::thread::sleep(Duration::from_millis(10));
 
     // persist_from_memory hits the mock's first (failing) persist_entries()
@@ -777,7 +789,8 @@ async fn test_notify_fatal_channel_closed_still_poisons_and_logs() {
     let (tx, rx) = mpsc::unbounded_channel();
     drop(rx);
 
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), Some(tx), 5000);
+    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), Some(tx), 5000)
+        .expect("RaftLogCore::new");
 
     raft_log
         .append_entries(vec![Entry {
@@ -835,7 +848,8 @@ async fn test_persist_scan_tracks_frontier_not_stuck_durable_index() {
     let storage = Arc::new(mock);
     // No log_flush_tx: FsyncCompleted is never consumed, so durable_index
     // stays pinned at 0 for the whole test.
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
 
     const N: u64 = 100;
     for i in 1..=N {
@@ -904,7 +918,8 @@ async fn test_cold_start_persist_frontier_starts_past_durable_index() {
     mock.expect_load_hard_state().returning(|| Ok(None));
 
     let storage = Arc::new(mock);
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
     std::thread::sleep(Duration::from_millis(10));
 
     assert_eq!(

@@ -93,7 +93,8 @@ async fn test_close_completes_in_bounded_time() {
         "test_shutdown_slow_workers".to_string(),
     ));
     let (log_flush_tx, mut log_flush_rx) = tokio::sync::mpsc::unbounded_channel();
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, Some(log_flush_tx), 5000);
+    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, Some(log_flush_tx), 5000)
+        .expect("RaftLogCore::new");
 
     for i in 1..=10 {
         raft_log
@@ -180,7 +181,8 @@ async fn test_conflict_truncate_failure_poisons_log_and_rejects_future_writes() 
     mock.expect_load_hard_state().returning(|| Ok(None));
 
     let storage = Arc::new(mock);
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
 
     // Append [1..4] term=1 — persisted inline.
     raft_log
@@ -219,7 +221,8 @@ async fn test_conflict_truncate_failure_poisons_log_and_rejects_future_writes() 
 async fn test_close_with_nothing_to_flush_returns_while_disk_flush_is_stuck() {
     let (storage, flush_gate) =
         MockStorageEngine::gated_flush("close_with_nothing_to_flush".into());
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 100);
+    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 100)
+        .expect("RaftLogCore::new");
 
     // The gate stays closed: any call to the disk's flush() blocks its thread. Run close() on the
     // blocking pool so a blocked call cannot also stop this test's timer.

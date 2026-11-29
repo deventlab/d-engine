@@ -585,7 +585,7 @@ where
         storage: Arc<SOF<T>>,
         internal_event_tx: Option<mpsc::UnboundedSender<InternalEvent>>,
         shutdown_timeout_ms: u64,
-    ) -> Arc<Self> {
+    ) -> Result<Arc<Self>> {
         let disk_len = storage.last_index();
 
         let entries = SkipMap::new();
@@ -596,71 +596,49 @@ where
         let term_segments = TermSegments::new();
 
         // Load all entries from disk to memory
-        let mut loaded_count = 0;
         if disk_len > 0 {
-            match storage.get_entries(1..=disk_len) {
-                Ok(all_entries) if !all_entries.is_empty() => {
-                    loaded_count = all_entries.len();
-                    debug!(
-                        ?node_id,
-                        "Successfully loaded {} entries from disk", loaded_count
-                    );
-
-                    for entry in &all_entries {
-                        let index = entry.index;
-                        entries.insert(index, entry.clone());
-
-                        // MODIFIED: Initialize term indexes for each loaded entry
-                        // Update first index for term
-                        term_first_index
-                            .get_or_insert(entry.term, AtomicU64::new(u64::MAX))
-                            .value()
-                            .fetch_min(index, Ordering::AcqRel);
-                        // Update last index for term
-                        term_last_index
-                            .get_or_insert(entry.term, AtomicU64::new(0))
-                            .value()
-                            .fetch_max(index, Ordering::AcqRel);
-                    }
-                    term_segments.on_append(&all_entries);
-                }
-                Ok(_empty_entries) => {
-                    warn!(
-                        ?node_id,
-                        "Disk reported length {} but loaded 0 entries", disk_len
-                    );
-                }
-                Err(e) => {
-                    error!(?node_id, "Failed to load entries from storage: {:?}", e);
-                    // Handle critical error if needed
-                }
+            let all_entries = storage.get_entries(1..=disk_len).map_err(|e| {
+                Error::Fatal(format!(
+                    "startup: reading log entries 1..={disk_len} failed: {e:?}"
+                ))
+            })?;
+            if all_entries.is_empty() {
+                return Err(Error::Fatal(format!(
+                    "startup: storage reports last index {disk_len} but holds no entries"
+                )));
             }
+
+            debug!(?node_id, "Loaded {} entries from disk", all_entries.len());
+            for entry in &all_entries {
+                let index = entry.index;
+                entries.insert(index, entry.clone());
+
+                // MODIFIED: Initialize term indexes for each loaded entry
+                // Update first index for term
+                term_first_index
+                    .get_or_insert(entry.term, AtomicU64::new(u64::MAX))
+                    .value()
+                    .fetch_min(index, Ordering::AcqRel);
+                // Update last index for term
+                term_last_index
+                    .get_or_insert(entry.term, AtomicU64::new(0))
+                    .value()
+                    .fetch_max(index, Ordering::AcqRel);
+            }
+            term_segments.on_append(&all_entries);
         }
 
         // Initialize atomic boundaries
         let min_index = entries.front().map(|e| *e.key()).unwrap_or(0);
         let memory_max_index = entries.back().map(|e| *e.key()).unwrap_or(0);
 
-        if disk_len > 0 && loaded_count == 0 {
-            warn!(
-                ?node_id,
-                "Inconsistent state: disk_len={} but loaded_count=0", disk_len
-            );
-        }
-
         // Restore purge boundary from storage so entry_term() returns the correct
         // term for the snapshot boundary entry even after a restart.
-        let (last_purged_index_val, last_purged_term_val) = match storage.load_purge_boundary() {
-            Ok(Some(lid)) => (lid.index, lid.term),
-            Ok(None) => (0, 0),
-            Err(e) => {
-                warn!(
-                    ?node_id,
-                    "Failed to load purge boundary: {:?}, defaulting to 0", e
-                );
-                (0, 0)
-            }
-        };
+        let boundary = storage.load_purge_boundary().map_err(|e| {
+            Error::Fatal(format!("startup: reading the purge boundary failed: {e:?}"))
+        })?;
+        let (last_purged_index_val, last_purged_term_val) =
+            boundary.map(|lid| (lid.index, lid.term)).unwrap_or((0, 0));
 
         let poisoned = Arc::new(AtomicBool::new(false));
         let fsync_worker = Arc::new(FsyncWorker::new(
@@ -670,7 +648,7 @@ where
             internal_event_tx.clone(),
         ));
 
-        Arc::new(Self {
+        Ok(Arc::new(Self {
             node_id,
             storage,
             shutdown_timeout_ms,
@@ -687,7 +665,7 @@ where
             internal_event_tx,
             fsync_worker,
             poisoned,
-        })
+        }))
     }
 
     /// Insert entries into the in-memory index (SkipMap + term indexes + atomics).

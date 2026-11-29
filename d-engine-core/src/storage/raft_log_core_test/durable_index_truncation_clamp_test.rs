@@ -103,7 +103,8 @@ async fn test_stale_persist_after_truncation_does_not_advance_durable_index() {
         MockStorageEngine::gated_persist("stale_persist_after_truncation".into());
     let (log_flush_tx, mut log_flush_rx) = tokio::sync::mpsc::unbounded_channel();
     let raft_log =
-        RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), Some(log_flush_tx), 5000);
+        RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), Some(log_flush_tx), 5000)
+            .expect("RaftLogCore::new");
 
     // Step 1: replicate 1..=10 on its own task — this task blocks on the
     // gated persist_entries call until step 3 releases it.
@@ -174,7 +175,8 @@ async fn test_persist_from_memory_reports_written_max_not_scan_bound() {
     let storage = Arc::new(MockStorageEngine::with_id(
         "persist_from_memory_reports_written_max".into(),
     ));
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
 
     raft_log.append_entries((1..=7).map(|i| entry(i, 1)).collect()).await.unwrap();
 
@@ -221,7 +223,8 @@ async fn test_persist_frontier_skips_new_tail_after_truncation() {
     mock.expect_load_hard_state().returning(|| Ok(None));
 
     let storage = Arc::new(mock);
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
 
     // Old leader (term 1): entries 1..=10, persisted.
     raft_log.append_entries((1..=10).map(|i| entry(i, 1)).collect()).await.unwrap();
@@ -298,7 +301,8 @@ async fn test_persisted_index_corrected_downward_after_shrinking_truncation() {
     mock.expect_load_hard_state().returning(|| Ok(None));
 
     let storage = Arc::new(mock);
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
 
     // Old leader (term 1): 1..=10, all persisted — persisted_index reaches 10.
     raft_log.append_entries((1..=10).map(|i| entry(i, 1)).collect()).await.unwrap();
@@ -369,7 +373,8 @@ async fn test_flush_after_poisoned_does_not_call_persist_entries() {
     mock.expect_load_hard_state().returning(|| Ok(None));
 
     let storage = Arc::new(mock);
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
 
     // First append succeeds — persisted_index catches up to memory_max_index (1).
     raft_log.append_entries(vec![entry(1, 1)]).await.unwrap();
@@ -430,7 +435,8 @@ async fn test_flush_returns_catch_up_persist_error_instead_of_swallowing_it() {
     mock.expect_load_hard_state().returning(|| Ok(None));
 
     let storage = Arc::new(mock);
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
 
     // In memory only: persisted_index (0) < memory_max_index (1), log not poisoned yet.
     raft_log.insert_to_memory(&[entry(1, 1)]);

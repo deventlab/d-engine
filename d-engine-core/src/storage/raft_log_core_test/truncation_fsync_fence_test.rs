@@ -47,7 +47,8 @@ async fn test_durable_index_does_not_adopt_a_stale_fsync_after_truncation() {
     let (storage, flush_gate) = MockStorageEngine::gated_flush(
         "durable_index_does_not_adopt_a_stale_fsync_after_truncation".into(),
     );
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 5000);
+    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 5000)
+        .expect("RaftLogCore::new");
 
     // Old leader (term=1) replicates entries 1..=10. append_entries() persists
     // the range inline and submits a physical fsync for "up to index=10" to

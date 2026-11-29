@@ -51,12 +51,14 @@ async fn test_set_raft_log_replaces_default() {
     let mock_storage_engine =
         Arc::new(FileStorageEngine::new(temp_dir.path().join("storage_engine")).unwrap());
 
-    let buffered_raft_log = RaftLogCore::<RaftTypeConfig<FileStorageEngine, FileStateMachine>>::new(
-        id,
-        mock_storage_engine.clone(),
-        None,
-        5000,
-    );
+    let buffered_raft_log =
+        RaftLogCore::<RaftTypeConfig<FileStorageEngine, FileStateMachine>>::new(
+            id,
+            mock_storage_engine.clone(),
+            None,
+            5000,
+        )
+        .expect("RaftLogCore::new");
 
     // diff customization raft_log with orgional one
     let expected_raft_log_ids = vec![1, 2];
@@ -137,7 +139,8 @@ async fn test_build_purges_a_raft_log_that_disagrees_with_the_state_machine() {
         storage_engine.clone(),
         None,
         5000,
-    );
+    )
+    .expect("RaftLogCore::new");
     insert_raft_log(&raft_log, (1..=9).collect(), 2).await;
     let file_sm = FileStateMachine::new(temp_dir.path().join("state_machine")).await.unwrap();
     insert_state_machine(&file_sm, (1..=9).collect(), 4).await;

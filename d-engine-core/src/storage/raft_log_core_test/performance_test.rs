@@ -45,7 +45,7 @@ async fn test_filter_conflicts_performance_during_flush() {
     const FLUSH_DELAY_MS: u64 = 300;
 
     let storage = create_delayed_storage(FLUSH_DELAY_MS);
-    let log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
     let barrier = Arc::new(Barrier::new(2));
 
     // Populate with test data

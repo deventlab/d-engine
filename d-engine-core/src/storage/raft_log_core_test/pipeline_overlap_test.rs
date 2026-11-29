@@ -476,7 +476,8 @@ async fn test_conflict_resolution_truncates_then_persists_new_tail() {
     mock.expect_load_hard_state().returning(|| Ok(None));
 
     let storage = Arc::new(mock);
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
 
     // Populate in-memory SkipMap with [1,2,3,4] term=1 so conflict detection fires
     raft_log

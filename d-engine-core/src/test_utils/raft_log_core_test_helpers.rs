@@ -33,7 +33,8 @@ impl RaftLogCoreTestContext {
     pub fn new(instance_id: &str) -> Self {
         let storage = Arc::new(MockStorageEngine::with_id(instance_id.to_string()));
         let (log_flush_tx, log_flush_rx) = tokio::sync::mpsc::unbounded_channel();
-        let raft_log = RaftLogCore::new(1, storage.clone(), Some(log_flush_tx), 5000);
+        let raft_log = RaftLogCore::new(1, storage.clone(), Some(log_flush_tx), 5000)
+            .expect("RaftLogCore::new");
 
         Self {
             raft_log,
@@ -79,7 +80,8 @@ impl RaftLogCoreTestContext {
         let (storage, flush_count) = MockStorageEngine::with_flush_counter(instance_id.to_string());
         let storage = Arc::new(storage);
         let (log_flush_tx, log_flush_rx) = tokio::sync::mpsc::unbounded_channel();
-        let raft_log = RaftLogCore::new(1, storage.clone(), Some(log_flush_tx), 5000);
+        let raft_log = RaftLogCore::new(1, storage.clone(), Some(log_flush_tx), 5000)
+            .expect("RaftLogCore::new");
 
         let ctx = Self {
             raft_log,
@@ -94,7 +96,8 @@ impl RaftLogCoreTestContext {
     pub fn recover_from_crash(&self) -> Self {
         let storage = Arc::new(MockStorageEngine::with_id(self.instance_id.clone()));
         let (log_flush_tx, log_flush_rx) = tokio::sync::mpsc::unbounded_channel();
-        let raft_log = RaftLogCore::new(1, storage.clone(), Some(log_flush_tx), 5000);
+        let raft_log = RaftLogCore::new(1, storage.clone(), Some(log_flush_tx), 5000)
+            .expect("RaftLogCore::new");
 
         Self {
             raft_log,

@@ -38,7 +38,8 @@ async fn test_durable_index_not_advanced_before_fsync_completes() {
     // try_advance_durable_index — see drain_and_apply_fsync_completions.
     let (log_flush_tx, mut log_flush_rx) = mpsc::unbounded_channel();
     let raft_log =
-        RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), Some(log_flush_tx), 5000);
+        RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), Some(log_flush_tx), 5000)
+            .expect("RaftLogCore::new");
 
     let pre_write_durable_index = raft_log.durable_index();
 
@@ -94,7 +95,8 @@ async fn test_majority_matched_index_uses_durable_not_memory() {
         MockStorageEngine::gated_flush("majority_matched_index_uses_durable_not_memory".into());
     let (log_flush_tx, mut log_flush_rx) = mpsc::unbounded_channel();
     let raft_log =
-        RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), Some(log_flush_tx), 5000);
+        RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), Some(log_flush_tx), 5000)
+            .expect("RaftLogCore::new");
 
     let pre_write_durable_index = raft_log.durable_index();
     let pre_last_entry_id = raft_log.last_entry_id();
@@ -178,7 +180,8 @@ async fn test_majority_matched_index_uses_durable_not_memory() {
 async fn test_entry_term_correct_during_concurrent_fsync_delay() {
     let (storage, flush_gate) =
         MockStorageEngine::gated_flush("entry_term_correct_during_concurrent_fsync_delay".into());
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 5000);
+    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 5000)
+        .expect("RaftLogCore::new");
 
     // 10 concurrent writers, each appending one entry. Term boundary at 5/6
     // exercises TermSegments::on_append's "new term" branch, not just the
@@ -246,7 +249,8 @@ async fn test_durable_index_monotonic_when_fsyncs_complete_out_of_order() {
     let storage = Arc::new(MockStorageEngine::with_id(
         "durable_index_monotonic_when_fsyncs_complete_out_of_order".into(),
     ));
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000);
+    let raft_log =
+        RaftLogCore::<MockTypeConfig>::new(1, storage, None, 5000).expect("RaftLogCore::new");
 
     // try_advance_durable_index() content-validates against entry_term(index) —
     // needs real entries in memory, not just a raw max_index poke.
@@ -299,7 +303,8 @@ async fn test_durable_index_monotonic_when_fsyncs_complete_out_of_order() {
 async fn test_flush_caller_blocked_until_fsync_completes() {
     let (storage, flush_gate) =
         MockStorageEngine::gated_flush("flush_caller_blocked_until_fsync_completes".into());
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 5000);
+    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 5000)
+        .expect("RaftLogCore::new");
 
     raft_log
         .append_entries(vec![Entry {
@@ -351,7 +356,8 @@ async fn test_flush_callers_arriving_during_inflight_fsync_are_coalesced() {
     let (storage, flush_gate, flush_call_count) = MockStorageEngine::gated_flush_counted(
         "flush_callers_arriving_during_inflight_fsync_are_coalesced".into(),
     );
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 5000);
+    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 5000)
+        .expect("RaftLogCore::new");
 
     // Append one entry: the inline persist path submits its own fsync round
     // (round 1) and wins the CAS — flush() itself early-returns Ok(()) with
@@ -416,7 +422,8 @@ async fn test_shutdown_with_pending_flush_caller_still_receives_ok_reply() {
     let (storage, flush_gate) = MockStorageEngine::gated_flush(
         "shutdown_with_pending_flush_caller_still_receives_ok_reply".into(),
     );
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 100);
+    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 100)
+        .expect("RaftLogCore::new");
 
     // Append triggers the automatic round (round 1), which wins the CAS and
     // blocks on the gate.
@@ -472,7 +479,8 @@ async fn test_shutdown_with_pending_flush_caller_still_receives_err_reply() {
     let (storage, flush_gate) = MockStorageEngine::gated_flush_failing(
         "shutdown_with_pending_flush_caller_still_receives_err_reply".into(),
     );
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 100);
+    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, Arc::new(storage), None, 100)
+        .expect("RaftLogCore::new");
 
     raft_log
         .append_entries(vec![Entry {

@@ -175,7 +175,8 @@ pub fn setup_raft_components(
         storage_engine.reset_sync().unwrap();
     }
 
-    let buffered_raft_log = RaftLogCore::new(id, storage_engine.clone(), None, 5000);
+    let buffered_raft_log =
+        RaftLogCore::new(id, storage_engine.clone(), None, 5000).expect("RaftLogCore::new");
     let mock_state_machine = mock_state_machine();
     let last_applied_pair = mock_state_machine.last_applied();
 

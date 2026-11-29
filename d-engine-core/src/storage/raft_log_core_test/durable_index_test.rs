@@ -115,7 +115,8 @@ async fn test_purge_does_not_regress_durable_index_already_ahead() {
         "test_purge_does_not_regress_durable_index".into(),
     ));
     let (log_flush_tx, mut log_flush_rx) = mpsc::unbounded_channel::<InternalEvent>();
-    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, Some(log_flush_tx), 5000);
+    let raft_log = RaftLogCore::<MockTypeConfig>::new(1, storage, Some(log_flush_tx), 5000)
+        .expect("RaftLogCore::new");
 
     // Arrange: entries 1..=100, all flushed — durable_index reaches 100 and
     // fires LogFlushed(100).
