@@ -26,11 +26,6 @@ impl StorageEngine for CustomStorageEngine {
         Ok(())
     }
 
-    async fn entry(&self, index: u64) -> Result<Option<Entry>, Error> {
-        // Retrieve single entry
-        Ok(None)
-    }
-
     fn save_hard_state(&self, state: &HardState) -> Result<(), Error> {
         // Persist the hard state (term and vote) and make it durable before returning
         Ok(())
@@ -70,17 +65,17 @@ impl StorageEngine for CustomStorageEngine {
 
 ### StorageEngine Methods
 
-| Method               | Purpose                                                                                                         | Performance Target     |
-| -------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------- |
-| `persist_entries()`  | Batch persist log entries                                                                                       | >100k entries/sec      |
-| `entry()`            | Get single entry by index                                                                                       | <1ms latency           |
-| `get_entries()`      | Get entries in range                                                                                            | <1ms for 10k entries   |
-| `purge()`            | Remove logs up to index                                                                                         | <100ms for 10k entries |
-| `truncate()`         | Remove entries from index                                                                                       | <100ms                 |
-| `save_hard_state()`  | Persist term/vote state (durable after the next `flush()`)                                                      | High - atomic required |
-| `load_hard_state()`  | Load persisted term/vote state                                                                                  | High                   |
-| `flush()`            | Make log entries durable; required, `Ok(())` if writes are already durable                                      | Varies by backend      |
-| `last_index()`       | Get highest persisted index                                                                                     | <100μs                 |
+| Method                  | Purpose                                                                    | Performance Target     |
+| ----------------------- | -------------------------------------------------------------------------- | ---------------------- |
+| `persist_entries()`     | Batch persist log entries                                                  | >100k entries/sec      |
+| `get_entries()`         | Get entries in range                                                       | <1ms for 10k entries   |
+| `purge()`               | Remove logs up to index                                                    | <100ms for 10k entries |
+| `truncate()`            | Remove entries from index                                                  | <100ms                 |
+| `save_hard_state()`     | Persist term/vote state; durable when it returns                           | High - atomic required |
+| `load_hard_state()`     | Load persisted term/vote state                                             | High                   |
+| `flush()`               | Make log entries durable; required, `Ok(())` if writes are already durable | Varies by backend      |
+| `last_index()`          | Get highest persisted index                                                | <100μs                 |
+| `load_purge_boundary()` | Load the boundary stored by the last `purge()`, or `None`                  | <1ms                   |
 
 ## 4. Testing Your Implementation
 
@@ -145,7 +140,7 @@ async fn test_custom_storage_engine() -> Result<(), Error> {
 ```rust,ignore
 use d_engine::{EmbeddedEngine, FileStateMachine};
 
-let storage_engine = Arc::new(CustomStorageEngine::new().await?);
+let storage_engine = Arc::new(CustomStorageEngine::new("./data/storage").await?);
 let state_machine = FileStateMachine::new("./data/state_machine").await?;
 
 let engine = EmbeddedEngine::start_custom(
