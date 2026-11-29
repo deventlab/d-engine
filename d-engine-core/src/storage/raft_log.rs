@@ -290,8 +290,11 @@ pub trait RaftLog: Send + Sync + 'static {
     /// # Contract
     /// - The caller holds a durable snapshot that covers `cutoff`; nothing up to `cutoff` is
     ///   needed again.
-    /// - The purge is durable when this returns `Ok`.
-    /// - A crash during the call leaves the log either exactly as before or fully purged: the
+    /// - The purge is not synced when this returns `Ok`; the next fsync of the log makes it
+    ///   durable, and any later append triggers one. A crash before that may bring the purged
+    ///   entries back, together with the earlier boundary. Nothing is lost: the snapshot covers
+    ///   them, and the next purge removes them again.
+    /// - A crash at any point leaves the log either exactly as before or fully purged: the
     ///   removed entries and the boundary always agree, and entries after `cutoff` are never lost.
     ///
     /// # Errors
