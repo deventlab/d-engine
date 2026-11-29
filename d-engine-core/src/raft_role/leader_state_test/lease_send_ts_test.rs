@@ -574,3 +574,58 @@ async fn test_step_down_tick_does_not_leave_the_tick_branch_ready() {
          processes BecomeFollower and never answers a client"
     );
 }
+
+/// Test: a write accepted before the silence is answered `NotLeader` when the leader steps down.
+///
+/// The write was appended under this leader but can no longer commit through it. Left queued,
+/// the client would wait for its own timeout instead of retrying on the next leader at once.
+///
+/// Expected:
+/// - The write is accepted (no immediate answer) while the quorum still answers.
+/// - The step-down tick answers it with `NotLeader`.
+#[tokio::test]
+async fn test_step_down_answers_queued_writes_with_not_leader() {
+    use crate::client::ClientWriteRequest;
+    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
+    use crate::maybe_clone_oneshot::RaftOneshot;
+
+    let (mut state, ctx) = write_admission_leader().await;
+    quorum_acks_now(&mut state);
+
+    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    state.push_client_cmd(
+        crate::ClientCmd::propose(
+            ClientWriteRequest {
+                client_id: 1,
+                command: Some(bytes::Bytes::from_static(b"write")),
+            },
+            resp_tx,
+        ),
+        &ctx,
+    );
+    let (internal_event_tx, _internal_event_rx) = tokio::sync::mpsc::unbounded_channel();
+    state.flush_cmd_buffers(&ctx, &internal_event_tx).await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), resp_rx.recv()).await.is_err(),
+        "precondition: the write must be accepted and queued, not answered at once"
+    );
+    assert_eq!(
+        state.pending_client_writes.len(),
+        1,
+        "precondition: the accepted write waits in pending_client_writes for its commit"
+    );
+
+    sleep_ms(write_admission_test_window_ms() * 2);
+    let events = tick_once(&mut state, &ctx).await;
+
+    assert!(
+        became_follower(&events),
+        "precondition: the leader must step down, got: {events:?}"
+    );
+    let answer = tokio::time::timeout(Duration::from_millis(100), resp_rx.recv())
+        .await
+        .expect("the queued write must be answered by the step-down, not left waiting")
+        .expect("channel open")
+        .expect("a client response, not a transport error");
+    assert_eq!(answer.error, crate::client::ErrorCode::NotLeader);
+}
