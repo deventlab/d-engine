@@ -201,9 +201,16 @@ impl StorageEngine for RocksDBStorageEngine {
         self.db.write(&batch).map_err(|e| StorageError::DbError(e.to_string()))?;
 
         // Purging through the last entry leaves none stored; a restart would find 0 as well.
-        let _ = self.last_index.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
-            (last <= cutoff_index.index).then_some(0)
-        });
+        let mut last = self.last_index.load(Ordering::SeqCst);
+        while last <= cutoff_index.index {
+            match self
+                .last_index
+                .compare_exchange_weak(last, 0, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => break,
+                Err(current) => last = current,
+            }
+        }
 
         Ok(())
     }
