@@ -705,6 +705,35 @@ async fn test_reopen_after_crash_between_boundary_and_log_rewrite_drops_purged_e
     assert_eq!(engine.last_index(), 10);
 }
 
+/// `purge` replaces the log file, never rewrites it in place.
+///
+/// Scenario: entries 1..=10 are acknowledged and `purge(5)` keeps 6..=10. Rewriting the file in
+/// place truncates it to zero bytes before the kept entries are written back; a power loss in
+/// that window loses 6..=10, entries the cluster acknowledged. Writing the kept entries to a new
+/// file and renaming it over the old one leaves either the whole old log or the whole new one.
+/// The inode changes only when the file was replaced, so it tells the two apart without crashing
+/// anything.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_purge_replaces_the_log_file_instead_of_rewriting_it() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = FileStorageEngine::new(dir.path().to_path_buf()).unwrap();
+    engine.persist_entries(create_entries(1..=10)).await.unwrap();
+    engine.flush().unwrap();
+    let path = dir.path().join("logs").join("log.data");
+    let before = std::fs::metadata(&path).unwrap().ino();
+
+    engine.purge(LogId { index: 5, term: 5 }).await.unwrap();
+
+    let after = std::fs::metadata(&path).unwrap().ino();
+    assert_ne!(
+        before, after,
+        "the log file was rewritten in place: a crash midway loses entries that must be kept"
+    );
+}
+
 /// A hard state file that does not decode stops the engine from opening. Starting anyway would
 /// leave the node believing it never voted, so it could vote twice in one term.
 #[test]

@@ -26,6 +26,7 @@ use tracing::info;
 // Constants for file structure
 const HARD_STATE_FILE_NAME: &str = "hard_state.bin";
 const PURGE_BOUNDARY_FILE_NAME: &str = "purge_boundary.bin";
+const LOG_FILE_NAME: &str = "log.data";
 
 /// All mutable state of the file storage engine, protected by a single Mutex.
 ///
@@ -86,7 +87,7 @@ impl FileStorageEngine {
         fs::create_dir_all(&log_dir)?;
         fs::create_dir_all(&meta_dir)?;
 
-        let log_file_path = log_dir.join("log.data");
+        let log_file_path = log_dir.join(LOG_FILE_NAME);
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -361,24 +362,23 @@ impl StorageEngine for FileStorageEngine {
         )?;
         *self.purge_boundary.lock().unwrap() = Some(cutoff_index);
 
-        let entries_to_keep: Vec<Entry> = inner
-            .entries
-            .range((cutoff_index.index + 1)..)
-            .map(|(_, e)| e.clone())
-            .collect();
-
-        // Rewrite file with only kept entries, flush once.
-        inner.file.set_len(0)?;
-        inner.file.seek(SeekFrom::Start(0))?;
-        inner.index_end_pos.clear();
-
-        for entry in &entries_to_keep {
-            let enc = entry.encode_to_vec();
-            let end_pos = inner.write_encoded(&enc)?;
-            inner.index_end_pos.insert(entry.index, end_pos);
+        // Replace the log file with one that holds only the kept entries: write a new file, sync
+        // it, rename it over the old one. A crash leaves either the whole old log (the purged
+        // entries come back and `new` drops them, the boundary is already recorded) or the whole
+        // new one. Truncating the old file first would lose the kept entries in that window.
+        let mut contents = Vec::new();
+        let mut index_end_pos = BTreeMap::new();
+        for (&index, entry) in inner.entries.range((cutoff_index.index + 1)..) {
+            let encoded = entry.encode_to_vec();
+            contents.extend_from_slice(&(encoded.len() as u64).to_be_bytes());
+            contents.extend_from_slice(&encoded);
+            index_end_pos.insert(index, contents.len() as u64);
         }
-        inner.file.flush()?;
-        inner.file.sync_all()?;
+        let log_path = self.data_dir.join("logs").join(LOG_FILE_NAME);
+        super::file_state_machine::write_file_atomically(&log_path, &contents)?;
+        // The open handle still points at the replaced file.
+        inner.file = OpenOptions::new().read(true).write(true).open(&log_path)?;
+        inner.index_end_pos = index_end_pos;
 
         inner.entries.retain(|&index, _| index > cutoff_index.index);
         // Purging through the last entry leaves none stored; a restart would find 0 as well.
