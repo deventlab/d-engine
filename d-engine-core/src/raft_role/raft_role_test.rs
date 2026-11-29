@@ -761,3 +761,36 @@ async fn test_handle_zombie_detected_is_noop_on_learner() {
         "Learner must not emit any InternalEvent for ZombieDetected"
     );
 }
+
+/// A hard state written by `encode_to_vec` comes back unchanged from `decode`, with and without
+/// a vote: a node restarts with exactly the term and vote it saved.
+#[test]
+fn test_hard_state_encoding_round_trips() {
+    use d_engine_proto::server::election::VotedFor;
+
+    for state in [
+        crate::HardState {
+            current_term: 0,
+            voted_for: None,
+        },
+        crate::HardState {
+            current_term: 7,
+            voted_for: Some(VotedFor {
+                voted_for_id: 3,
+                voted_for_term: 7,
+                committed: true,
+            }),
+        },
+    ] {
+        let decoded = crate::HardState::decode(&state.encode_to_vec()).unwrap();
+        assert_eq!(decoded.current_term, state.current_term);
+        assert_eq!(decoded.voted_for, state.voted_for);
+    }
+}
+
+/// Bytes that are not an encoded hard state are an error, never a default state: a node must not
+/// start believing it never voted.
+#[test]
+fn test_hard_state_decode_rejects_garbage() {
+    assert!(crate::HardState::decode(&[0xff, 0xff, 0xff]).is_err());
+}

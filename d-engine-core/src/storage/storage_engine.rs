@@ -22,11 +22,11 @@ use crate::HardState;
 #[cfg_attr(any(test, feature = "__test_support"), automock)]
 #[async_trait]
 pub trait StorageEngine: Send + Sync + 'static {
-    /// Batch persist entries into disk (optimized for sequential writes)
+    /// Append entries to the log.
     ///
-    /// # Performance
-    /// Implementations should use batch operations and avoid
-    /// per-entry synchronization. Expected throughput: >100k ops/sec.
+    /// `entries` are contiguous and start at `last_index() + 1`; after a `truncate(i)` they
+    /// start at `i`; after every entry was purged, right after the purge boundary. They need not be durable when this returns: `flush()` makes them durable,
+    /// and may run on another thread at the same time as this call.
     async fn persist_entries(
         &self,
         entries: Vec<Entry>,
@@ -41,7 +41,12 @@ pub trait StorageEngine: Send + Sync + 'static {
         range: RangeInclusive<u64>,
     ) -> Result<Vec<Entry>, Error>;
 
-    /// Remove logs up to specified index
+    /// Remove every entry with index `<= cutoff.index`, and store `cutoff` as the purge boundary
+    /// that `load_purge_boundary()` returns.
+    ///
+    /// The engine purges only entries already covered by a snapshot. A crash midway may leave
+    /// the removed entries in place, but must never lose the boundary while the entries are gone:
+    /// write both in one atomic batch, or the boundary first. Durable after the next `flush()`.
     async fn purge(
         &self,
         cutoff_index: LogId,
@@ -79,10 +84,10 @@ pub trait StorageEngine: Send + Sync + 'static {
     /// whose writes are already durable when they return still implements it, as `Ok(())`.
     fn flush(&self) -> Result<(), Error>;
 
-    /// Get last log index (optimized for frequent access)
+    /// Index of the last entry stored, or 0 when none is: an empty log, or every entry purged.
     ///
-    /// # Implementation note
-    /// Should maintain cached value updated on write operations
+    /// The engine reads it once, when the node starts. It must give the same answer while the
+    /// store is running as after a restart.
     fn last_index(&self) -> u64;
 
     /// Load the purge boundary persisted by the last `purge()` call.

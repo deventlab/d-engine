@@ -256,7 +256,7 @@ impl StorageEngine for RaftEngineStorage {
         &self,
         state: &HardState,
     ) -> Result<(), Error> {
-        let bytes = bincode::serialize(state).map_err(StorageError::BincodeError)?;
+        let bytes = state.encode_to_vec();
         let mut batch = LogBatch::default();
         batch
             .put(META_REGION_ID, HARD_STATE_KEY.to_vec(), bytes)
@@ -270,9 +270,7 @@ impl StorageEngine for RaftEngineStorage {
 
     fn load_hard_state(&self) -> Result<Option<HardState>, Error> {
         match self.engine.get(META_REGION_ID, HARD_STATE_KEY) {
-            Some(bytes) => Ok(Some(
-                bincode::deserialize(&bytes).map_err(StorageError::BincodeError)?,
-            )),
+            Some(bytes) => Ok(Some(HardState::decode(&bytes)?)),
             None => Ok(None),
         }
     }

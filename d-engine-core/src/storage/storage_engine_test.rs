@@ -94,6 +94,8 @@ impl StorageEngineTestSuite {
         Self::test_purge_durability(&builder).await?;
         Self::test_flush_makes_log_and_hard_state_survive_a_crash(&builder).await?;
         Self::test_save_hard_state_survives_a_crash_without_flush(&builder).await?;
+        Self::test_purge_survives_a_crash(&builder).await?;
+        Self::test_last_index_counts_only_stored_entries(&builder).await?;
 
         builder.cleanup().await?;
         Ok(())
@@ -446,6 +448,94 @@ impl StorageEngineTestSuite {
             "the vote must survive a crash"
         );
         drop(engine);
+        Ok(())
+    }
+
+    /// After `purge` and `flush()`, a crash keeps both halves of the purge: the entries stay
+    /// gone and the boundary is still there.
+    ///
+    /// The boundary holds the term of the last purged entry. If it stayed in a write buffer of
+    /// the process while the entries were removed on disk, a restarted node could not answer an
+    /// AppendEntries whose previous entry is that one. The node is killed here: no `close()`, no
+    /// drop. Skipped, with a message, when the builder does not implement
+    /// [`StorageEngineBuilder::build_from_crash_image`].
+    pub async fn test_purge_survives_a_crash<B: StorageEngineBuilder>(
+        builder: &B
+    ) -> Result<(), Error> {
+        let engine = builder.build().await?;
+        engine.persist_entries(create_test_entries(1..=10)).await?;
+        engine.flush()?;
+        let boundary = LogId { index: 5, term: 5 };
+        engine.purge(boundary).await?;
+        engine.flush()?;
+
+        // The node is killed here: no close(), no drop.
+        let Some(restarted) = builder.build_from_crash_image().await? else {
+            eprintln!("crash image not supported by this builder; crash test skipped");
+            return Ok(());
+        };
+        assert_eq!(
+            restarted.load_purge_boundary()?,
+            Some(boundary),
+            "the purge boundary must survive a crash"
+        );
+        assert!(
+            restarted.entry_at(5)?.is_none(),
+            "entry 5 was purged and must stay gone"
+        );
+        assert!(
+            restarted.entry_at(6)?.is_some(),
+            "entry 6 is after the boundary and must stay"
+        );
+        drop(engine);
+        Ok(())
+    }
+
+    /// `last_index()` is the index of the last entry still stored, 0 when none is, and it gives
+    /// the same answer before and after a restart.
+    ///
+    /// Purging part of the log leaves the last entry in place. Purging all of it leaves nothing,
+    /// so the answer is 0, while the node is running as well as after a restart; the purge
+    /// boundary keeps the position of the purged entries.
+    pub async fn test_last_index_counts_only_stored_entries<B: StorageEngineBuilder>(
+        builder: &B
+    ) -> Result<(), Error> {
+        let engine = builder.build().await?;
+        engine.persist_entries(create_test_entries(1..=10)).await?;
+        engine.purge(LogId { index: 5, term: 5 }).await?;
+        assert_eq!(
+            engine.last_index(),
+            10,
+            "a partial purge keeps the last entry"
+        );
+
+        engine
+            .purge(LogId {
+                index: 10,
+                term: 10,
+            })
+            .await?;
+        assert_eq!(
+            engine.last_index(),
+            0,
+            "after every entry is purged, none is stored"
+        );
+        engine.flush()?;
+        drop(engine);
+
+        let engine = builder.reopen().await?;
+        assert_eq!(
+            engine.last_index(),
+            0,
+            "a restart must give the same answer"
+        );
+        assert_eq!(
+            engine.load_purge_boundary()?,
+            Some(LogId {
+                index: 10,
+                term: 10
+            })
+        );
         Ok(())
     }
 

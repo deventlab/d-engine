@@ -51,7 +51,8 @@ impl RocksDBStorageEngine {
     pub fn new<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
         let db_opts = super::base_db_options();
 
-        let cache = Cache::new_lru_cache(128 * 1024 * 1024);
+        // Small: the log is read from RocksDB only at startup; the engine serves reads from memory.
+        let cache = Cache::new_lru_cache(8 * 1024 * 1024);
         let log_cf = ColumnFamilyDescriptor::new(LOG_CF, super::log_cf_options(&cache));
         let meta_cf = ColumnFamilyDescriptor::new(META_CF, super::meta_cf_options(&cache));
 
@@ -87,25 +88,11 @@ impl RocksDBStorageEngine {
 
 impl Drop for RocksDBStorageEngine {
     fn drop(&mut self) {
-        // WAL fsync makes LOG_CF and META_CF (hard_state, purge boundary) durable — memtable
-        // content survives via WAL replay on next open even without the flushes below. They are an
-        // optimization only: they shrink the WAL that must be replayed on the next restart.
-        // db.flush() (no CF argument) targets RocksDB's unused "default" CF and would be a no-op
-        // here — each CF must be named explicitly.
+        // Write out and sync the WAL buffer (`manual_wal_flush`). The memtables are not flushed:
+        // the next open rebuilds them from the WAL, and flushing them here could hold shutdown
+        // for seconds.
         if let Err(e) = self.db.flush_wal(true) {
             tracing::error!("Failed to flush WAL on drop: {}", e);
-        }
-        for cf_name in [LOG_CF, META_CF] {
-            match self.db.cf_handle(cf_name) {
-                Some(cf) => {
-                    if let Err(e) = self.db.flush_cf(&cf) {
-                        tracing::error!("Failed to flush {} memtable on drop: {}", cf_name, e);
-                    } else {
-                        tracing::debug!("RocksDBStorageEngine flushed {} on drop", cf_name);
-                    }
-                }
-                None => tracing::error!("Failed to flush on drop: {} not found", cf_name),
-            }
         }
     }
 }
@@ -160,7 +147,6 @@ impl StorageEngine for RocksDBStorageEngine {
             .ok_or_else(|| StorageError::DbError("Log column family not found".to_string()))?;
 
         let start_key = Self::index_to_key(*range.start());
-        let _end_key = Self::index_to_key(*range.end());
         let mut entries = Vec::new();
 
         let iter = self.db.iterator_cf(&cf, IteratorMode::From(&start_key, Direction::Forward));
@@ -197,42 +183,27 @@ impl StorageEngine for RocksDBStorageEngine {
             .db
             .cf_handle(LOG_CF)
             .ok_or_else(|| StorageError::DbError("Log column family not found".to_string()))?;
+        let cf_meta = self
+            .db
+            .cf_handle(META_CF)
+            .ok_or_else(|| StorageError::DbError("Meta column family not found".to_string()))?;
 
-        let start_key = Self::index_to_key(0);
-        let _end_key = Self::index_to_key(cutoff_index.index);
+        // One batch: the entries and the boundary go together or not at all. Removing the entries
+        // without the boundary would lose the term of the last purged entry.
+        // `delete_range_cf` is one range tombstone; compaction reclaims the space later.
         let mut batch = WriteBatch::default();
-
-        let iter = self.db.iterator_cf(&cf, IteratorMode::From(&start_key, Direction::Forward));
-
-        for item in iter {
-            let (key, _) = item.map_err(|e| StorageError::DbError(e.to_string()))?;
-
-            if key.len() != 8 {
-                continue;
-            }
-
-            let key_index = u64::from_be_bytes([
-                key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
-            ]);
-
-            if key_index > cutoff_index.index {
-                break;
-            }
-
-            batch.delete_cf(&cf, &key);
-        }
-
+        batch.delete_range_cf(
+            &cf,
+            Self::index_to_key(0),
+            Self::index_to_key(cutoff_index.index.saturating_add(1)),
+        );
+        batch.put_cf(&cf_meta, PURGE_BOUNDARY_KEY, cutoff_index.encode_to_vec());
         self.db.write(&batch).map_err(|e| StorageError::DbError(e.to_string()))?;
 
-        // Persist purge boundary to META_CF for crash recovery.
-        // RaftLogCore::new() reads this on restart to restore last_purged_index/term
-        // so that entry_term(last_purged_index) returns the correct term after restart.
-        if let Some(cf_meta) = self.db.cf_handle(META_CF) {
-            let encoded = cutoff_index.encode_to_vec();
-            self.db
-                .put_cf(&cf_meta, PURGE_BOUNDARY_KEY, encoded)
-                .map_err(|e| StorageError::DbError(e.to_string()))?;
-        }
+        // Purging through the last entry leaves none stored; a restart would find 0 as well.
+        let _ = self.last_index.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
+            (last <= cutoff_index.index).then_some(0)
+        });
 
         Ok(())
     }
@@ -289,7 +260,7 @@ impl StorageEngine for RocksDBStorageEngine {
             .cf_handle(META_CF)
             .ok_or_else(|| StorageError::DbError("Meta column family not found".to_string()))?;
 
-        let serialized = bincode::serialize(state).map_err(StorageError::BincodeError)?;
+        let serialized = state.encode_to_vec();
 
         let mut write_opts = WriteOptions::default();
         write_opts.set_sync(true);
@@ -310,10 +281,7 @@ impl StorageEngine for RocksDBStorageEngine {
             .get_cf(&cf, HARD_STATE_KEY)
             .map_err(|e| StorageError::DbError(e.to_string()))?
         {
-            Some(bytes) => {
-                let state = bincode::deserialize(&bytes).map_err(StorageError::BincodeError)?;
-                Ok(Some(state))
-            }
+            Some(bytes) => Ok(Some(HardState::decode(&bytes)?)),
             None => Ok(None),
         }
     }
@@ -334,3 +302,7 @@ impl StorageEngine for RocksDBStorageEngine {
         self.last_index.load(Ordering::SeqCst)
     }
 }
+
+#[cfg(test)]
+#[path = "rocksdb_storage_engine_wal_test.rs"]
+mod wal_test;

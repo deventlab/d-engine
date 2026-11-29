@@ -23,6 +23,12 @@ message VotedFor {
   bool committed = 3;
 }
 
+// The current term and vote, as storage engines write them to disk.
+message HardState {
+  uint64 current_term = 1;
+  VotedFor voted_for = 2;
+}
+
 service RaftElectionService {
   rpc RequestVote(VoteRequest) returns (VoteResponse);
 

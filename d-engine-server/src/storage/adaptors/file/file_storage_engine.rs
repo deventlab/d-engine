@@ -149,15 +149,11 @@ impl FileStorageEngine {
             let mut buffer = Vec::new();
             file.read_to_end(&mut buffer)?;
 
-            match bincode::deserialize::<HardState>(&buffer) {
-                Ok(_hard_state) => {
-                    *self.hard_state.lock().unwrap() = Some(buffer);
-                    info!("Loaded hard state from file");
-                }
-                Err(e) => {
-                    eprintln!("Failed to decode hard state: {e}",);
-                }
-            }
+            // A file that does not decode is an error: the node must not start believing it
+            // never voted.
+            HardState::decode(&buffer)?;
+            *self.hard_state.lock().unwrap() = Some(buffer);
+            info!("Loaded hard state from file");
         }
 
         Ok(())
@@ -362,6 +358,10 @@ impl StorageEngine for FileStorageEngine {
         inner.file.sync_all()?;
 
         inner.entries.retain(|&index, _| index > cutoff_index.index);
+        // Purging through the last entry leaves none stored; a restart would find 0 as well.
+        if inner.entries.is_empty() {
+            self.last_index.store(0, Ordering::SeqCst);
+        }
 
         Ok(())
     }
@@ -388,7 +388,7 @@ impl StorageEngine for FileStorageEngine {
         &self,
         state: &HardState,
     ) -> Result<(), Error> {
-        let serialized = bincode::serialize(state).map_err(StorageError::BincodeError)?;
+        let serialized = state.encode_to_vec();
 
         // Held through the write: saves never share the temporary file, and the cache
         // only ever shows a value that reached disk.
@@ -403,7 +403,7 @@ impl StorageEngine for FileStorageEngine {
     fn load_hard_state(&self) -> Result<Option<HardState>, Error> {
         match self.hard_state.lock().unwrap().as_deref() {
             Some(bytes) => {
-                let state = bincode::deserialize(bytes).map_err(StorageError::BincodeError)?;
+                let state = HardState::decode(bytes)?;
                 info!("Loaded hard state from memory");
                 Ok(Some(state))
             }

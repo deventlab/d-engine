@@ -640,6 +640,30 @@ impl<T: TypeConfig> RaftRole<T> {
     }
 }
 
+impl HardState {
+    /// Encode for storage. Protobuf: a field added later does not make an existing hard state
+    /// unreadable. A storage engine stores these bytes and gives them back to [`Self::decode`].
+    pub fn encode_to_vec(&self) -> Vec<u8> {
+        use prost::Message;
+        d_engine_proto::server::election::HardState {
+            current_term: self.current_term,
+            voted_for: self.voted_for,
+        }
+        .encode_to_vec()
+    }
+
+    /// Decode bytes written by [`Self::encode_to_vec`].
+    pub fn decode(bytes: &[u8]) -> crate::Result<Self> {
+        use prost::Message;
+        let state = d_engine_proto::server::election::HardState::decode(bytes)
+            .map_err(|e| crate::StorageError::SerializationError(e.to_string()))?;
+        Ok(Self {
+            current_term: state.current_term,
+            voted_for: state.voted_for,
+        })
+    }
+}
+
 impl Serialize for HardState {
     fn serialize<S>(
         &self,

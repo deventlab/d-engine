@@ -1,6 +1,6 @@
 # Migration Guide for d-engine
 
-## 🎯 For New Users
+## For New Users
 
 **Starting fresh with the latest version?** No migration needed - skip this guide and go to [Quick Start](./examples/quick-start/).
 
@@ -90,7 +90,7 @@ The Raft log and the hard state (current term and vote) are one trait now. Imple
 | `is_write_durable()` returning `false` | Delete it. `flush()` already does the sync |
 | `is_write_durable()` returning `true` | Delete it, and make `flush()` return `Ok(())`: your writes are already on disk |
 
-`save_hard_state` must be durable when it returns: the node answers a vote right after it and no `flush()` follows. Sync the write inside `save_hard_state`.
+`save_hard_state` must be durable when it returns: the node answers a vote right after it and no `flush()` follows. Sync the write inside `save_hard_state`. `HardState::encode_to_vec()` and `HardState::decode()` give you an encoding that later versions can still read.
 
 **Tests.** `StorageEngineBuilder::build()` returns an engine on new, empty storage. Implement the new `reopen()` to restart the same storage.
 
@@ -124,7 +124,7 @@ Clients in other languages: regenerate your stubs from the v0.3.0 `.proto` files
 
 ---
 
-## 🚨 For v0.1.x Users: WAL Format Change
+## For v0.1.x Users: WAL Format Change
 
 ### What Changed
 
@@ -150,7 +150,7 @@ Entry fields: ..., expire_at_secs: u64 (8 bytes, absolute expiration time in UNI
 
 ### Impact
 
-⚠️ **WAL files from pre-v0.2.0 are NOT compatible with v0.2.0+**
+**WAL files from pre-v0.2.0 are NOT compatible with v0.2.0+**
 
 - Reading old WAL files will cause deserialization errors
 - Node startup will fail if old WAL files are present
@@ -171,7 +171,7 @@ Entry fields: ..., expire_at_secs: u64 (8 bytes, absolute expiration time in UNI
    ```
 4. **Start with v0.2.0**
 
-⚠️ **Warning**: This will lose all uncommitted/unreplicated data in the WAL.
+**Warning**: This will lose all uncommitted/unreplicated data in the WAL.
 
 ---
 
@@ -229,10 +229,10 @@ grep "WAL" /var/log/d-engine.log
 | Aspect               | Old (pre-v0.2.0)            | New (v0.2.0+)              |
 | -------------------- | --------------------------- | -------------------------- |
 | TTL Storage          | Relative (seconds from now) | Absolute (UNIX timestamp)  |
-| After Restart        | TTL resets 🔄               | TTL preserved ✅           |
-| WAL Replay           | All entries loaded          | Expired entries skipped ✅ |
-| Expiration Semantics | Relative TTL                | Absolute timestamp ✅      |
-| Crash Safe           | ❌ No                       | ✅ Yes                     |
+| After Restart        | TTL resets               | TTL preserved           |
+| WAL Replay           | All entries loaded          | Expired entries skipped |
+| Expiration Semantics | Relative TTL                | Absolute timestamp      |
+| Crash Safe           | No                       | Yes                     |
 
 ---
 
@@ -249,20 +249,20 @@ grep "WAL" /var/log/d-engine.log
 | Version       | WAL Format             | Wire Protocol                                                                               | Migration Required                                                                                                                                                                                      |
 | ------------- | ---------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | v0.1.x        | Relative TTL           | Compatible                                                                                  | -                                                                                                                                                                                                       |
-| v0.2.0–v0.2.2 | Absolute expiration    | Compatible                                                                                  | ✅ Yes (clear WAL from v0.1.x)                                                                                                                                                                          |
-| v0.2.3        | Same as v0.2.0+        | **Incompatible**                                                                            | ✅ Yes (protobuf enum changes + API changes)                                                                                                                                                            |
-| v0.2.4        | Same as v0.2.0+        | Compatible (additive)                                                                       | ✅ Yes (delete `snapshot/` — format changed to CF export)                                                                                                                                               |
-| v0.3.0        | File SM format changed | **Incompatible** (proto field and enum renumbering; upgrade all nodes and clients together) | ⚠️ Yes (TTL removed; fresh data directory; custom SM: remove `entry_term()`, `lease_background_cleanup`, rename `close_storage()` to `close()`; use `start_node` instead of `start_custom_with_config`) |
+| v0.2.0–v0.2.2 | Absolute expiration    | Compatible                                                                                  | Yes (clear WAL from v0.1.x)                                                                                                                                                                          |
+| v0.2.3        | Same as v0.2.0+        | **Incompatible**                                                                            | Yes (protobuf enum changes + API changes)                                                                                                                                                            |
+| v0.2.4        | Same as v0.2.0+        | Compatible (additive)                                                                       | Yes (delete `snapshot/` — format changed to CF export)                                                                                                                                               |
+| v0.3.0        | File SM format changed | **Incompatible** (proto field and enum renumbering; upgrade all nodes and clients together) | Yes (TTL removed; fresh data directory; custom SM: remove `entry_term()`, `lease_background_cleanup`, rename `close_storage()` to `close()`; use `start_node` instead of `start_custom_with_config`) |
 
 ---
 
-## 🚨 For v0.2.2 Users: Protobuf Enum Breaking Changes in v0.2.3
+## For v0.2.2 Users: Protobuf Enum Breaking Changes in v0.2.3
 
 ### What Changed
 
 v0.2.3 introduces **breaking wire protocol changes** due to protobuf enum value shifts to comply with buf lint standards.
 
-### ⚠️ Critical Impact
+### Critical Impact
 
 **Wire Protocol Incompatibility:**
 
@@ -332,7 +332,7 @@ status = 1      # NODE_STATUS_PROMOTABLE
 
 ### Step 2: Upgrade All Cluster Nodes Simultaneously
 
-**⚠️ No Rolling Upgrade Possible**
+**Breaking: No Rolling Upgrade Possible**
 
 Since the wire protocol is incompatible, you must upgrade all nodes at once:
 
@@ -383,7 +383,7 @@ d-engine-cli get test-key
 
 ---
 
-## 🚨 For v0.2.2 Users: API Changes in v0.2.3
+## For v0.2.2 Users: API Changes in v0.2.3
 
 ### What Changed
 
@@ -438,7 +438,7 @@ If you want to restore v0.2.2 behavior, add to config:
 persistence_strategy = "MemFirst"
 ```
 
-⚠️ **Warning:** `MemFirst` trades durability for performance. Only use in scenarios where data loss is acceptable.
+**Warning:** `MemFirst` trades durability for performance. Only use in scenarios where data loss is acceptable.
 
 ---
 
@@ -454,7 +454,7 @@ persistence_strategy = "MemFirst"
 
 ---
 
-## 🚨 For v0.2.3 Users: `StateMachine::apply_chunk` Signature Change (#388)
+## For v0.2.3 Users: `StateMachine::apply_chunk` Signature Change (#388)
 
 If you implemented a **custom `StateMachine`**, update `apply_chunk`:
 
@@ -470,7 +470,7 @@ fn apply_chunk(&mut self, entries: &[ApplyEntry]) -> Result<(), ...>
 
 ---
 
-## 🚨 For v0.2.3 Users: API Surface Changes in v0.2.4 (#326)
+## For v0.2.3 Users: API Surface Changes in v0.2.4 (#326)
 
 ### What Changed
 
@@ -555,7 +555,7 @@ These are internal connection pool types. Use `Client` and `ClientBuilder` inste
 
 ---
 
-## 🚨 For v0.2.3 Users: Snapshot Format Change in v0.2.4
+## For v0.2.3 Users: Snapshot Format Change in v0.2.4
 
 ### What Changed
 
@@ -622,7 +622,7 @@ to the Raft log layer, not the state machine — this was always an architectura
 
 ### Impact
 
-⚠️ **Breaking for custom `StateMachine` implementations.**
+**Breaking for custom `StateMachine` implementations.**
 
 If you implemented a custom `StateMachine`, delete the `entry_term` method from your impl block.
 Built-in implementations (`FileStateMachine`, `RocksDBStateMachine`, `SledStateMachine`) are
@@ -650,7 +650,7 @@ purge boundary).
 
 ### Impact
 
-⚠️ **Breaking for custom `Transport` and `StateMachineHandler` implementations.**
+**Breaking for custom `Transport` and `StateMachineHandler` implementations.**
 
 Two trait methods are removed:
 

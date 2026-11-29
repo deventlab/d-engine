@@ -33,6 +33,15 @@ pub struct VotedFor {
     #[prost(bool, tag = "3")]
     pub committed: bool,
 }
+/// The current term and vote, as storage engines write them to disk.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct HardState {
+    #[prost(uint64, tag = "1")]
+    pub current_term: u64,
+    #[prost(message, optional, tag = "2")]
+    pub voted_for: ::core::option::Option<VotedFor>,
+}
 /// Generated client implementations.
 pub mod raft_election_service_client {
     #![allow(

@@ -20,7 +20,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tracing-appender = "0.2"
 async-trait = "0.1"
 bytes = "1.10"
-bincode = { version = "2.0", features = ["serde"] }
 arc-swap = "1.7"
 parking_lot = "0.12"
 anyhow = "1.0"

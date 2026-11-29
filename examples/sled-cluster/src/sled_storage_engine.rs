@@ -1,6 +1,4 @@
 use async_trait::async_trait;
-use bincode::config;
-use bytes::Bytes;
 use d_engine::{
     Error, HardState, ProstError, Result, StorageEngine, StorageError,
     common::{Entry, LogId},
@@ -100,8 +98,7 @@ impl StorageEngine for SledStorageEngine {
         &self,
         state: &HardState,
     ) -> Result<()> {
-        let bytes = bincode::serde::encode_to_vec(state, config::standard())
-            .map_err(|e| StorageError::DbError(e.to_string()))?;
+        let bytes = state.encode_to_vec();
         self.meta_tree
             .insert(HARD_STATE_KEY, IVec::from(bytes))
             .map_err(|e| StorageError::DbError(e.to_string()))?;
@@ -111,45 +108,15 @@ impl StorageEngine for SledStorageEngine {
     }
 
     fn load_hard_state(&self) -> Result<Option<HardState>> {
-        info!(
-            "pending load_role_hard_state_from_db with key: {:?}",
-            HARD_STATE_KEY
-        );
-
         match self
             .meta_tree
             .get(HARD_STATE_KEY)
             .map_err(|e| StorageError::DbError(e.to_string()))?
         {
-            Some(ivec) => {
-                let bytes = Bytes::copy_from_slice(ivec.as_ref());
-                info!("found node state from DB with key: {:?}", HARD_STATE_KEY);
-
-                let config = config::standard();
-                match bincode::serde::decode_from_slice::<HardState, _>(bytes.as_ref(), config) {
-                    Ok((hard_state, _)) => {
-                        info!(
-                            "load_role_hard_state_from_db: current_term={:?}",
-                            hard_state.current_term
-                        );
-                        Ok(Some(hard_state))
-                    }
-                    Err(e) => {
-                        error!(
-                            "state:load_role_hard_state_from_db deserialize error. {}",
-                            e
-                        );
-                        Ok(None)
-                    }
-                }
-            }
-            None => {
-                info!(
-                    "no hard state found from db with key: {:?}.",
-                    HARD_STATE_KEY
-                );
-                Ok(None)
-            }
+            // A value that does not decode is an error: the node must not start believing it
+            // never voted.
+            Some(bytes) => Ok(Some(HardState::decode(&bytes)?)),
+            None => Ok(None),
         }
     }
 
@@ -292,12 +259,12 @@ impl SledStorageEngine {
     pub fn get<K>(
         &self,
         key: K,
-    ) -> Result<Option<Bytes>>
+    ) -> Result<Option<bytes::Bytes>>
     where
         K: AsRef<[u8]> + Send + 'static,
     {
         match self.tree.get(key.as_ref()).map_err(|e| StorageError::DbError(e.to_string()))? {
-            Some(ivec) => Ok(Some(Bytes::copy_from_slice(ivec.as_ref()))),
+            Some(ivec) => Ok(Some(bytes::Bytes::copy_from_slice(ivec.as_ref()))),
             None => Ok(None),
         }
     }

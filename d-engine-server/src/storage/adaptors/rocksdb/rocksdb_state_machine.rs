@@ -116,7 +116,8 @@ impl RocksDBStateMachine {
         // not need it, so it is not part of the shared options.
         db_opts.set_atomic_flush(true);
 
-        let cache = Cache::new_lru_cache(128 * 1024 * 1024);
+        // Serves user reads. 32 MB keeps an embedded node small; raise it for read-heavy loads.
+        let cache = Cache::new_lru_cache(32 * 1024 * 1024);
         let sm_cf = ColumnFamilyDescriptor::new(STATE_MACHINE_CF, super::sm_cf_options(&cache));
         let sm_meta_cf =
             ColumnFamilyDescriptor::new(STATE_MACHINE_META_CF, super::meta_cf_options(&cache));

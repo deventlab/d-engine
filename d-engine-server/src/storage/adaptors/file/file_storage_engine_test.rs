@@ -704,3 +704,29 @@ async fn test_reopen_after_crash_between_boundary_and_log_rewrite_drops_purged_e
     );
     assert_eq!(engine.last_index(), 10);
 }
+
+/// A hard state file that does not decode stops the engine from opening. Starting anyway would
+/// leave the node believing it never voted, so it could vote twice in one term.
+#[test]
+fn test_open_with_unreadable_hard_state_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let engine = FileStorageEngine::new(dir.path().to_path_buf()).unwrap();
+        engine
+            .save_hard_state(&HardState {
+                current_term: 1,
+                voted_for: None,
+            })
+            .unwrap();
+    }
+    std::fs::write(
+        dir.path().join("meta").join("hard_state.bin"),
+        [0xff, 0xff, 0xff],
+    )
+    .unwrap();
+
+    assert!(
+        FileStorageEngine::new(dir.path().to_path_buf()).is_err(),
+        "an unreadable hard state must be an error, not a node that never voted"
+    );
+}
