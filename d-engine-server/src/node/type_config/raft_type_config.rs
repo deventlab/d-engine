@@ -32,7 +32,7 @@ where
 
     type R = RaftLogCore<Self>;
 
-    type TR = GrpcTransport<Self>;
+    type TR = GrpcTransport;
 
     type M = RaftMembership<Self>;
 

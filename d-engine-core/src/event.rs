@@ -1,6 +1,4 @@
 use d_engine_proto::common::LogId;
-use d_engine_proto::server::cluster::ClusterConfChangeRequest;
-use d_engine_proto::server::cluster::ClusterConfUpdateResponse;
 use d_engine_proto::server::cluster::ClusterMembership;
 use d_engine_proto::server::cluster::JoinRequest;
 use d_engine_proto::server::cluster::JoinResponse;
@@ -199,11 +197,6 @@ pub enum InboundEvent {
         MaybeCloneOneshotSender<std::result::Result<ClusterMembership, Status>>,
     ),
 
-    ClusterConfUpdate(
-        ClusterConfChangeRequest,
-        MaybeCloneOneshotSender<std::result::Result<ClusterConfUpdateResponse, Status>>,
-    ),
-
     AppendEntries(
         AppendEntriesRequest,
         Vec<MaybeCloneOneshotSender<std::result::Result<AppendEntriesResponse, Status>>>,
@@ -244,8 +237,6 @@ pub enum TestEvent {
 
     ClusterConf(MetadataRequest),
 
-    ClusterConfUpdate(ClusterConfChangeRequest),
-
     AppendEntries(AppendEntriesRequest),
 
     ClientPropose(ClientWriteRequest),
@@ -285,7 +276,6 @@ pub(crate) fn inbound_event_to_test_event(event: &InboundEvent) -> TestEvent {
 
         InboundEvent::ReceiveVoteRequest(req, _) => TestEvent::ReceiveVoteRequest(*req),
         InboundEvent::ClusterConf(req, _) => TestEvent::ClusterConf(*req),
-        InboundEvent::ClusterConfUpdate(req, _) => TestEvent::ClusterConfUpdate(req.clone()),
         InboundEvent::AppendEntries(req, _) => TestEvent::AppendEntries(req.clone()),
         InboundEvent::InstallSnapshotChunk(_, _) => TestEvent::InstallSnapshotChunk,
         InboundEvent::JoinCluster(req, _) => TestEvent::JoinCluster(req.clone()),

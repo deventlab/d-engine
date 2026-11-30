@@ -10,7 +10,6 @@ use tracing::debug;
 
 use super::*;
 use crate::Error;
-use crate::MockTypeConfig;
 use crate::NetworkError;
 use crate::SnapshotConfig;
 use crate::SnapshotError;
@@ -95,13 +94,9 @@ mod run_push_transfer_test {
         .await
         .unwrap();
 
-        let result = BackgroundSnapshotTransfer::<MockTypeConfig>::run_push_transfer(
-            1,
-            Box::pin(stream),
-            channel,
-            config,
-        )
-        .await;
+        let result =
+            BackgroundSnapshotTransfer::run_push_transfer(1, Box::pin(stream), channel, config)
+                .await;
 
         debug!(?result);
 
@@ -131,13 +126,9 @@ mod run_push_transfer_test {
         .await
         .unwrap();
 
-        let result = BackgroundSnapshotTransfer::<MockTypeConfig>::run_push_transfer(
-            1,
-            combined_stream,
-            channel,
-            config,
-        )
-        .await;
+        let result =
+            BackgroundSnapshotTransfer::run_push_transfer(1, combined_stream, channel, config)
+                .await;
 
         assert!(result.is_err());
     }
@@ -165,10 +156,8 @@ mod run_push_transfer_test {
         .await
         .unwrap();
 
-        let result = BackgroundSnapshotTransfer::<MockTypeConfig>::run_push_transfer(
-            1, stream, channel, config,
-        )
-        .await;
+        let result =
+            BackgroundSnapshotTransfer::run_push_transfer(1, stream, channel, config).await;
 
         assert!(result.is_err());
         assert!(matches!(
@@ -201,10 +190,8 @@ mod run_push_transfer_test {
         .await
         .unwrap();
 
-        let result = BackgroundSnapshotTransfer::<MockTypeConfig>::run_push_transfer(
-            1, stream, channel, config,
-        )
-        .await;
+        let result =
+            BackgroundSnapshotTransfer::run_push_transfer(1, stream, channel, config).await;
 
         assert!(result.is_err());
         assert!(matches!(
@@ -236,10 +223,8 @@ mod run_push_transfer_test {
         .await
         .unwrap();
 
-        let result = BackgroundSnapshotTransfer::<MockTypeConfig>::run_push_transfer(
-            1, stream, channel, config,
-        )
-        .await;
+        let result =
+            BackgroundSnapshotTransfer::run_push_transfer(1, stream, channel, config).await;
 
         assert!(result.is_err());
         assert!(matches!(
@@ -265,13 +250,9 @@ mod run_push_transfer_test {
         .await
         .unwrap();
 
-        let result = BackgroundSnapshotTransfer::<MockTypeConfig>::run_push_transfer(
-            1,
-            Box::pin(stream),
-            channel,
-            config,
-        )
-        .await;
+        let result =
+            BackgroundSnapshotTransfer::run_push_transfer(1, Box::pin(stream), channel, config)
+                .await;
 
         assert!(result.is_err());
         debug!(?result);
@@ -308,10 +289,8 @@ mod run_push_transfer_test {
         .await
         .unwrap();
 
-        let result = BackgroundSnapshotTransfer::<MockTypeConfig>::run_push_transfer(
-            1, stream, channel, config,
-        )
-        .await;
+        let result =
+            BackgroundSnapshotTransfer::run_push_transfer(1, stream, channel, config).await;
 
         debug!(?result);
 
@@ -344,13 +323,9 @@ mod run_push_transfer_test {
         .await
         .unwrap();
 
-        let result = BackgroundSnapshotTransfer::<MockTypeConfig>::run_push_transfer(
-            1,
-            Box::pin(stream),
-            channel,
-            config,
-        )
-        .await;
+        let result =
+            BackgroundSnapshotTransfer::run_push_transfer(1, Box::pin(stream), channel, config)
+                .await;
 
         debug!(?result);
         assert!(result.is_err());

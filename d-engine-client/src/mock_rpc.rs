@@ -11,8 +11,6 @@ use d_engine_proto::client::WatchMembershipRequest;
 use d_engine_proto::client::WatchRequest;
 use d_engine_proto::client::WatchResponse;
 use d_engine_proto::client::raft_client_service_server::RaftClientService;
-use d_engine_proto::server::cluster::ClusterConfChangeRequest;
-use d_engine_proto::server::cluster::ClusterConfUpdateResponse;
 use d_engine_proto::server::cluster::ClusterMembership;
 use d_engine_proto::server::cluster::JoinRequest;
 use d_engine_proto::server::cluster::JoinResponse;
@@ -26,8 +24,6 @@ use futures::Stream;
 pub struct MockRpcService {
     pub server_port: Option<u16>,
     // Expected responses for each method
-    pub expected_update_cluster_conf_response:
-        Option<Result<ClusterConfUpdateResponse, tonic::Status>>,
     pub expected_client_propose_response: Option<Result<CoreClientResponse, tonic::Status>>,
     /// Every `ClientWriteRequest` this mock received, in arrival order.
     pub captured_write_requests: Arc<std::sync::Mutex<Vec<ClientWriteRequest>>>,
@@ -117,18 +113,6 @@ fn core_to_proto_response(r: CoreClientResponse) -> ClientResponse {
 
 #[tonic::async_trait]
 impl ClusterManagementService for MockRpcService {
-    async fn update_cluster_conf(
-        &self,
-        _request: tonic::Request<ClusterConfChangeRequest>,
-    ) -> std::result::Result<tonic::Response<ClusterConfUpdateResponse>, tonic::Status> {
-        match &self.expected_update_cluster_conf_response {
-            Some(Ok(response)) => Ok(tonic::Response::new(*response)),
-            Some(Err(status)) => Err(status.clone()),
-            None => Err(tonic::Status::unknown(
-                "No mock update_cluster_conf response set",
-            )),
-        }
-    }
     async fn get_cluster_metadata(
         &self,
         _request: tonic::Request<MetadataRequest>,

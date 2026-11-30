@@ -1,8 +1,6 @@
 use async_trait::async_trait;
 use d_engine_proto::common::MembershipChange;
 use d_engine_proto::common::NodeStatus;
-use d_engine_proto::server::cluster::ClusterConfChangeRequest;
-use d_engine_proto::server::cluster::ClusterConfUpdateResponse;
 use d_engine_proto::server::cluster::ClusterMembership;
 use d_engine_proto::server::cluster::NodeMeta;
 #[cfg(any(test, feature = "__test_support"))]
@@ -91,25 +89,7 @@ where
         current_leader_id: Option<u32>,
     ) -> ClusterMembership;
 
-    /// invoked when receive requests from Leader
-    async fn update_cluster_conf_from_leader(
-        &self,
-        my_id: u32,
-        my_current_term: u64,
-        current_conf_version: u64,
-        current_leader_id: Option<u32>,
-        cluster_conf_change_req: &ClusterConfChangeRequest,
-    ) -> Result<ClusterConfUpdateResponse>;
-
     fn get_cluster_conf_version(&self) -> u64;
-
-    async fn update_conf_version(
-        &self,
-        version: u64,
-    );
-
-    #[allow(unused)]
-    async fn incr_conf_version(&self);
 
     /// Add a new node as a learner
     async fn add_learner(

@@ -1,20 +1,11 @@
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::time::Instant;
 
 use d_engine_core::Error;
-use d_engine_core::MockMembership;
-use d_engine_core::MockTypeConfig;
 use d_engine_core::NetworkError;
 use d_engine_core::RaftNodeConfig;
 use d_engine_core::SystemError;
 use d_engine_core::Transport;
-use d_engine_proto::common::NodeRole::Candidate;
-use d_engine_proto::common::NodeRole::Follower;
-use d_engine_proto::common::NodeStatus;
-use d_engine_proto::server::cluster::ClusterConfChangeRequest;
-use d_engine_proto::server::cluster::ClusterMembership;
-use d_engine_proto::server::cluster::NodeMeta;
 use d_engine_proto::server::election::VoteRequest;
 use d_engine_proto::server::election::VoteResponse;
 use d_engine_proto::server::storage::SnapshotChunk;
@@ -24,7 +15,6 @@ use futures::stream::BoxStream;
 use tokio::sync::oneshot;
 use tonic::Status;
 use tonic::transport::Channel;
-use tonic::transport::Endpoint;
 use tracing_test::traced_test;
 
 use super::*;
@@ -44,44 +34,20 @@ fn node_config(_db_path: &str) -> RaftNodeConfig {
         .expect("RaftNodeConfig should be validated successfully")
 }
 
-/// Address `mock_membership` reports for `peer_id`; `transport_with_channels` caches each
-/// test channel under it, so the transport reuses the channel instead of dialing.
+/// Address the tests pass for `peer_id`; `transport_with_channels` caches each test channel
+/// under it, so the transport reuses the channel instead of dialing.
 fn test_address(peer_id: u32) -> String {
     format!("http://test-peer-{peer_id}")
 }
 
-/// Membership that reports `peers` as voters and an address for every peer in `channels`.
-/// A peer without a channel has no address.
-fn mock_membership(
-    peers: Vec<(u32, i32)>, //(node_id, role_i32)
-    channels: &HashMap<(u32, ConnectionType), Channel>,
-) -> Arc<MockMembership<MockTypeConfig>> {
-    let mut membership = MockMembership::<MockTypeConfig>::new();
-    membership.expect_voters().returning(move || {
-        peers
-            .iter()
-            .map(|(id, role)| NodeMeta {
-                id: *id,
-                address: "127.0.0.1:50051".to_string(),
-                role: *role,
-                status: NodeStatus::Active.into(),
-            })
-            .collect()
-    });
-
-    let known: HashSet<u32> = channels.keys().map(|(id, _)| *id).collect();
-    membership
-        .expect_get_address()
-        .returning(move |peer_id| known.contains(&peer_id).then(|| test_address(peer_id)));
-
-    Arc::new(membership)
-}
+/// Address of a peer that refuses connections, for the no-cached-channel cases.
+const UNREACHABLE_ADDRESS: &str = "http://127.0.0.1:1";
 
 /// A transport whose connection cache already holds `channels`.
 fn transport_with_channels(
     my_id: u32,
     channels: HashMap<(u32, ConnectionType), Channel>,
-) -> GrpcTransport<MockTypeConfig> {
+) -> GrpcTransport {
     let (transport, _zombie_rx) = GrpcTransport::new(my_id, RaftNodeConfig::default());
     for ((peer_id, conn_type), channel) in channels {
         transport.connection_cache.cache.insert(
@@ -94,176 +60,6 @@ fn transport_with_channels(
         );
     }
     transport
-}
-
-// # Case 1: no peers passed
-//
-// ## Criterias:
-// 1. return Err(NetworkError::EmptyPeerList)
-//
-#[tokio::test]
-#[traced_test]
-async fn test_send_cluster_update_case1() {
-    let my_id = 1;
-    let mut node_config = node_config("/tmp/test_send_cluster_update_case1");
-    node_config.retry.membership.max_retries = 1;
-    let request = ClusterConfChangeRequest {
-        id: 1,
-        term: 1,
-        version: 1,
-        change: None,
-    };
-
-    let membership = mock_membership(vec![], &HashMap::new());
-    let client = transport_with_channels(my_id, HashMap::new());
-    let result = client.send_cluster_update(request, &node_config.retry, membership).await;
-    let err = result.unwrap_err();
-    assert!(matches!(
-        err,
-        Error::System(SystemError::Network(NetworkError::EmptyPeerList { .. }))
-    ));
-}
-
-// # Case 2: passed peers only include the node itself
-//
-// ## Criterias:
-// 1. return Err(NetworkError::EmptyPeerList)
-//
-#[tokio::test]
-#[traced_test]
-async fn test_send_cluster_update_case2() {
-    let my_id = 1;
-    let mut node_config = node_config("/tmp/test_send_cluster_update_case2");
-    node_config.retry.membership.max_retries = 1;
-    let request = ClusterConfChangeRequest {
-        id: 1,
-        term: 1,
-        version: 1,
-        change: None,
-    };
-
-    // Simulate RPC service
-    let (_tx, rx) = oneshot::channel::<()>();
-    let response = ClusterMembership {
-        version: 1,
-        nodes: vec![],
-        current_leader_id: None,
-    };
-    let (channel, _port) = MockNode::simulate_mock_service_with_cluster_conf_reps(
-        rx,
-        Some(Box::new(move |_port| Ok(response.clone()))),
-    )
-    .await
-    .expect("should succeed");
-
-    let mut channels = HashMap::new();
-    channels.insert((my_id, ConnectionType::Control), channel.clone());
-
-    let membership = mock_membership(vec![(my_id, Follower as i32)], &channels);
-    let client = transport_with_channels(my_id, channels);
-    match client.send_cluster_update(request, &node_config.retry, membership).await {
-        Ok(res) => {
-            assert!(res.responses.is_empty());
-            assert!(res.peer_ids.is_empty())
-        }
-        Err(_) => panic!(),
-    }
-}
-
-// # Case 3: passed peers only include the node itself
-//
-// ## Setup
-// 1. prepare [peer1, peer1, peer2] as `peers` parameter
-// 2. both peer1 and peer2 return success
-//
-// ## Criterias:
-// 1. return Ok with two responses
-//
-#[tokio::test]
-#[traced_test]
-async fn test_send_cluster_update_case3() {
-    let my_id = 1;
-    let peer1_id = 2;
-    let peer2_id = 3;
-    let mut node_config = node_config("/tmp/test_send_cluster_update_case3");
-    node_config.retry.membership.max_retries = 1;
-    let request = ClusterConfChangeRequest {
-        id: 1,
-        term: 1,
-        version: 1,
-        change: None,
-    };
-
-    // Simulate RPC service
-    let channel = Endpoint::from_static("http://[::]:50051").connect_lazy();
-    let mut channels = HashMap::new();
-    channels.insert((peer1_id, ConnectionType::Control), channel.clone());
-    channels.insert((peer2_id, ConnectionType::Control), channel.clone());
-    let membership = mock_membership(
-        vec![(peer1_id, Follower as i32), (peer2_id, Candidate as i32)],
-        &channels,
-    );
-
-    let client = transport_with_channels(my_id, channels);
-    match client.send_cluster_update(request, &node_config.retry, membership).await {
-        Ok(res) => {
-            assert!(res.responses.len() == 2);
-            assert!(res.peer_ids.len() == 2)
-        }
-        Err(_) => panic!(),
-    }
-}
-
-// # Case 4: failed to sync two peers
-//
-// ## Setup
-// 1. Prepare two peers, both peer failed
-//
-// ## Criterias:
-// 1. return Ok with two responses
-//
-#[tokio::test]
-#[traced_test]
-async fn test_send_cluster_update_case4() {
-    let my_id = 1;
-    let peer1_id = 2;
-    let peer2_id = 3;
-    let mut node_config = node_config("/tmp/test_send_cluster_update_case4");
-    node_config.retry.membership.max_retries = 1;
-    let request = ClusterConfChangeRequest {
-        id: 1,
-        term: 1,
-        version: 1,
-        change: None,
-    };
-
-    // Simulate RPC service
-    let (_tx, rx) = oneshot::channel::<()>();
-    let (channel, _port) = MockNode::simulate_mock_service_with_cluster_conf_reps(
-        rx,
-        Some(Box::new(move |_port| {
-            Err(Status::unavailable("message".to_string()))
-        })),
-    )
-    .await
-    .expect("should succeed");
-
-    let mut channels = HashMap::new();
-    channels.insert((peer1_id, ConnectionType::Control), channel.clone());
-    channels.insert((peer2_id, ConnectionType::Control), channel.clone());
-    let membership = mock_membership(
-        vec![(peer1_id, Follower as i32), (peer2_id, Candidate as i32)],
-        &channels,
-    );
-
-    let client = transport_with_channels(my_id, channels);
-    match client.send_cluster_update(request, &node_config.retry, membership).await {
-        Ok(res) => {
-            assert!(res.responses.len() == 2);
-            assert!(res.peer_ids.len() == 2)
-        }
-        Err(_) => panic!(),
-    }
 }
 
 // send_vote_requests (batch, all-peers-at-once) removed as dead code (#428):
@@ -344,7 +140,6 @@ async fn test_send_vote_request_returns_granted_response() {
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
     let request = VoteRequest {
         term: 1,
@@ -353,7 +148,9 @@ async fn test_send_vote_request_returns_granted_response() {
         last_log_term: 0,
     };
     let client = transport_with_channels(my_id, channels);
-    let result = client.send_vote_request(peer_id, request, &node_config.retry, membership).await;
+    let result = client
+        .send_vote_request(peer_id, &test_address(peer_id), request, &node_config.retry)
+        .await;
 
     let res = result.expect("should succeed");
     assert!(res.vote_granted);
@@ -384,7 +181,6 @@ async fn test_send_vote_request_returns_denied_response_as_ok() {
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
     let request = VoteRequest {
         term: 1,
@@ -393,7 +189,9 @@ async fn test_send_vote_request_returns_denied_response_as_ok() {
         last_log_term: 0,
     };
     let client = transport_with_channels(my_id, channels);
-    let result = client.send_vote_request(peer_id, request, &node_config.retry, membership).await;
+    let result = client
+        .send_vote_request(peer_id, &test_address(peer_id), request, &node_config.retry)
+        .await;
 
     let res = result.expect("denial must be Ok, not Err");
     assert!(!res.vote_granted);
@@ -425,7 +223,6 @@ async fn test_send_vote_request_passes_through_higher_term_response() {
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
     let request = VoteRequest {
         term: 1,
@@ -434,7 +231,9 @@ async fn test_send_vote_request_passes_through_higher_term_response() {
         last_log_term: 0,
     };
     let client = transport_with_channels(my_id, channels);
-    let result = client.send_vote_request(peer_id, request, &node_config.retry, membership).await;
+    let result = client
+        .send_vote_request(peer_id, &test_address(peer_id), request, &node_config.retry)
+        .await;
 
     let res = result.expect("should succeed");
     assert_eq!(res.term, 99);
@@ -467,7 +266,6 @@ async fn test_send_vote_request_passes_through_more_recent_log_response() {
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
     let request = VoteRequest {
         term: 1,
@@ -476,14 +274,16 @@ async fn test_send_vote_request_passes_through_more_recent_log_response() {
         last_log_term: 1,
     };
     let client = transport_with_channels(my_id, channels);
-    let result = client.send_vote_request(peer_id, request, &node_config.retry, membership).await;
+    let result = client
+        .send_vote_request(peer_id, &test_address(peer_id), request, &node_config.retry)
+        .await;
 
     let res = result.expect("should succeed");
     assert_eq!(res.last_log_index, 42);
     assert_eq!(res.last_log_term, 5);
 }
 
-// # Case: peer channel not found in membership
+// # Case: no cached channel and the peer cannot be reached
 //
 // ## Criteria:
 // 1. Err(NetworkError::PeerConnectionNotFound(peer_id)) without attempting any RPC
@@ -496,9 +296,6 @@ async fn test_send_vote_request_missing_channel_returns_peer_connection_not_foun
         "/tmp/test_send_vote_request_missing_channel_returns_peer_connection_not_found",
     );
 
-    // No channel registered for peer_id
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], &HashMap::new());
-
     let request = VoteRequest {
         term: 1,
         candidate_id: my_id,
@@ -506,7 +303,9 @@ async fn test_send_vote_request_missing_channel_returns_peer_connection_not_foun
         last_log_term: 0,
     };
     let client = transport_with_channels(my_id, HashMap::new());
-    let result = client.send_vote_request(peer_id, request, &node_config.retry, membership).await;
+    let result = client
+        .send_vote_request(peer_id, UNREACHABLE_ADDRESS, request, &node_config.retry)
+        .await;
 
     let err = result.unwrap_err();
     assert!(matches!(
@@ -539,7 +338,6 @@ async fn test_send_vote_request_retry_exhausted_returns_err() {
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
     let request = VoteRequest {
         term: 1,
@@ -548,7 +346,9 @@ async fn test_send_vote_request_retry_exhausted_returns_err() {
         last_log_term: 0,
     };
     let client = transport_with_channels(my_id, channels);
-    let result = client.send_vote_request(peer_id, request, &node_config.retry, membership).await;
+    let result = client
+        .send_vote_request(peer_id, &test_address(peer_id), request, &node_config.retry)
+        .await;
 
     assert!(result.is_err());
 }
@@ -575,7 +375,6 @@ async fn send_pre_vote_to_mock_peer(
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
     let request = VoteRequest {
         term: 2,
@@ -585,7 +384,7 @@ async fn send_pre_vote_to_mock_peer(
     };
     let client = transport_with_channels(my_id, channels);
     client
-        .send_pre_vote_request(peer_id, request, &node_config.retry, membership)
+        .send_pre_vote_request(peer_id, &test_address(peer_id), request, &node_config.retry)
         .await
 }
 
@@ -674,12 +473,12 @@ async fn test_send_pre_vote_request_uses_the_pre_vote_rpc_not_request_vote() {
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
     let client = transport_with_channels(my_id, channels);
     let result = client
         .send_pre_vote_request(
             peer_id,
+            &test_address(peer_id),
             VoteRequest {
                 term: 2,
                 candidate_id: my_id,
@@ -687,7 +486,6 @@ async fn test_send_pre_vote_request_uses_the_pre_vote_rpc_not_request_vote() {
                 last_log_term: 1,
             },
             &node_config.retry,
-            membership,
         )
         .await;
 
@@ -697,19 +495,77 @@ async fn test_send_pre_vote_request_uses_the_pre_vote_rpc_not_request_vote() {
     );
 }
 
-// # Case: peer channel not found -> PeerConnectionNotFound without attempting any RPC.
+// # Case: a real vote goes out through the RequestVote RPC, never through PreVote.
+//
+// A vote sent as PreVote would make the peer answer without recording `voted_for`, so it could
+// grant a second candidate in the same term and break election safety.
+//
+// ## Criteria:
+// 1. The peer's PreVote handler answers with an error; the RequestVote handler answers "granted".
+//    Getting "granted" proves the RequestVote RPC was used.
+#[tokio::test]
+#[traced_test]
+async fn test_send_vote_request_uses_the_request_vote_rpc_not_pre_vote() {
+    let my_id = 1;
+    let peer_id = 2;
+    let node_config = node_config("/tmp/test_send_vote_uses_request_vote_rpc");
+
+    let (_tx, rx) = oneshot::channel::<()>();
+    let mock_service = MockRpcService {
+        expected_vote_response: Some(Ok(VoteResponse {
+            term: 1,
+            vote_granted: true,
+            last_log_index: 1,
+            last_log_term: 1,
+        })),
+        expected_pre_vote_response: Some(Err(Status::internal(
+            "PreVote must not be called for a RequestVote",
+        ))),
+        ..Default::default()
+    };
+    let (port, _addr) = MockNode::mock_listener(mock_service, rx, true)
+        .await
+        .expect("mock listener should start");
+    let channel = MockNode::mock_channel_with_port(port).await;
+
+    let mut channels = HashMap::new();
+    channels.insert((peer_id, ConnectionType::Control), channel);
+
+    let client = transport_with_channels(my_id, channels);
+    let result = client
+        .send_vote_request(
+            peer_id,
+            &test_address(peer_id),
+            VoteRequest {
+                term: 2,
+                candidate_id: my_id,
+                last_log_index: 1,
+                last_log_term: 1,
+            },
+            &node_config.retry,
+        )
+        .await;
+
+    assert!(
+        result.expect("RequestVote RPC must be used").vote_granted,
+        "got the PreVote error path instead"
+    );
+}
+
+// # Case: no cached channel and the peer cannot be reached -> PeerConnectionNotFound without
+// attempting any RPC.
 #[tokio::test]
 #[traced_test]
 async fn test_send_pre_vote_request_missing_channel_returns_peer_connection_not_found() {
     let my_id = 1;
     let peer_id = 2;
     let node_config = node_config("/tmp/test_send_pre_vote_missing_channel");
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], &HashMap::new());
 
     let client = transport_with_channels(my_id, HashMap::new());
     let result = client
         .send_pre_vote_request(
             peer_id,
+            UNREACHABLE_ADDRESS,
             VoteRequest {
                 term: 2,
                 candidate_id: my_id,
@@ -717,7 +573,6 @@ async fn test_send_pre_vote_request_missing_channel_returns_peer_connection_not_
                 last_log_term: 0,
             },
             &node_config.retry,
-            membership,
         )
         .await;
 
@@ -749,12 +604,12 @@ async fn test_send_pre_vote_request_retry_exhausted_returns_err() {
 
     let mut channels = HashMap::new();
     channels.insert((peer_id, ConnectionType::Control), channel);
-    let membership = mock_membership(vec![(peer_id, Follower as i32)], &channels);
 
     let client = transport_with_channels(my_id, channels);
     let result = client
         .send_pre_vote_request(
             peer_id,
+            &test_address(peer_id),
             VoteRequest {
                 term: 2,
                 candidate_id: my_id,
@@ -762,7 +617,6 @@ async fn test_send_pre_vote_request_retry_exhausted_returns_err() {
                 last_log_term: 0,
             },
             &node_config.retry,
-            membership,
         )
         .await;
 

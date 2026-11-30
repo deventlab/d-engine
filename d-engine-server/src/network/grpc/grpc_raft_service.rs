@@ -2,10 +2,6 @@
 //! and client requests. Implements core Raft protocol logic for leader election,
 //! log replication, and cluster configuration management.
 
-use std::future::Future;
-use std::pin::Pin;
-use std::time::Duration;
-
 use d_engine_core::InboundEvent;
 use d_engine_core::MaybeCloneOneshot;
 use d_engine_core::RaftOneshot;
@@ -22,8 +18,6 @@ use d_engine_proto::client::ScanRequest;
 use d_engine_proto::client::WatchMembershipRequest;
 use d_engine_proto::client::WatchRequest;
 use d_engine_proto::client::raft_client_service_server::RaftClientService;
-use d_engine_proto::server::cluster::ClusterConfChangeRequest;
-use d_engine_proto::server::cluster::ClusterConfUpdateResponse;
 use d_engine_proto::server::cluster::ClusterMembership;
 use d_engine_proto::server::cluster::JoinRequest;
 use d_engine_proto::server::cluster::JoinResponse;
@@ -42,6 +36,9 @@ use d_engine_proto::server::storage::SnapshotResponse;
 use d_engine_proto::server::storage::snapshot_service_server::SnapshotService;
 use futures::Stream;
 use futures::StreamExt;
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
 use tokio::select;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -58,6 +55,8 @@ use tracing::warn;
 use crate::Node;
 use crate::proto_convert;
 
+use super::ElectionRpc;
+
 #[tonic::async_trait]
 impl<T> RaftElectionService for Node<T>
 where
@@ -68,25 +67,7 @@ where
         &self,
         request: tonic::Request<VoteRequest>,
     ) -> std::result::Result<Response<VoteResponse>, Status> {
-        if !self.is_rpc_ready() {
-            debug!(
-                "[rpc|pre_vote] My raft setup(Node:{}) is not ready!",
-                self.node_id
-            );
-            return Err(Status::unavailable("Service is not ready"));
-        }
-
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
-        self.event_tx
-            .send(InboundEvent::ReceivePreVoteRequest(
-                request.into_inner(),
-                resp_tx,
-            ))
-            .await
-            .map_err(|_| Status::internal("Event channel closed"))?;
-        let timeout_duration =
-            Duration::from_millis(self.node_config.raft.election.election_timeout_min);
-        handle_rpc_timeout(resp_rx, timeout_duration, "pre_vote").await
+        self.forward_election_rpc(ElectionRpc::PreVote, request.into_inner()).await
     }
 
     /// Handles RequestVote RPC calls from candidate nodes during leader elections
@@ -98,30 +79,43 @@ where
         &self,
         request: tonic::Request<VoteRequest>,
     ) -> std::result::Result<Response<VoteResponse>, Status> {
+        self.forward_election_rpc(ElectionRpc::Vote, request.into_inner()).await
+    }
+}
+
+impl<T> Node<T>
+where
+    T: TypeConfig,
+{
+    /// Hands an election RPC to the Raft loop and waits for its answer.
+    async fn forward_election_rpc(
+        &self,
+        rpc: ElectionRpc,
+        request: VoteRequest,
+    ) -> std::result::Result<Response<VoteResponse>, Status> {
         if !self.is_rpc_ready() {
-            // Routine bootstrap-race noise, not a fault: a peer's RPC arriving
-            // before this node's own raft component finishes init resolves
-            // itself within the next election round (#428).
-            debug!(
-                "[rpc|request_vote] My raft setup(Node:{}) is not ready!",
-                self.node_id
-            );
+            // Routine bootstrap race, not a fault: a peer's RPC can arrive before this
+            // node's Raft loop finishes init; it resolves on the next round (#428).
+            debug!("[rpc|{}] Node {} is not ready", rpc.name(), self.node_id);
             return Err(Status::unavailable("Service is not ready"));
         }
 
         let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let event = match rpc {
+            ElectionRpc::PreVote => InboundEvent::ReceivePreVoteRequest(request, resp_tx),
+            ElectionRpc::Vote => InboundEvent::ReceiveVoteRequest(request, resp_tx),
+        };
         self.event_tx
-            .send(InboundEvent::ReceiveVoteRequest(
-                request.into_inner(),
-                resp_tx,
-            ))
+            .send(event)
             .await
             .map_err(|_| Status::internal("Event channel closed"))?;
+
         let timeout_duration =
             Duration::from_millis(self.node_config.raft.election.election_timeout_min);
-        handle_rpc_timeout(resp_rx, timeout_duration, "request_vote").await
+        handle_rpc_timeout(resp_rx, timeout_duration, rpc.name()).await
     }
 }
+
 #[tonic::async_trait]
 impl<T> RaftReplicationService for Node<T>
 where
@@ -332,37 +326,6 @@ impl<T> ClusterManagementService for Node<T>
 where
     T: TypeConfig,
 {
-    /// Handles cluster membership changes (joint consensus)
-    /// # Raft Protocol Logic
-    /// - Implements cluster configuration changes (Section 6)
-    /// - Validates new configuration against current cluster state
-    /// - Ensures safety during membership transitions
-    async fn update_cluster_conf(
-        &self,
-        request: tonic::Request<ClusterConfChangeRequest>,
-    ) -> std::result::Result<Response<ClusterConfUpdateResponse>, Status> {
-        if !self.is_rpc_ready() {
-            // Bootstrap-race noise, not a fault (#428).
-            debug!(
-                "[rpc|update_cluster_conf_from_leader] Node-{} is not ready!",
-                self.node_id
-            );
-            return Err(Status::unavailable("Service is not ready"));
-        }
-
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
-        self.event_tx
-            .send(InboundEvent::ClusterConfUpdate(
-                request.into_inner(),
-                resp_tx,
-            ))
-            .await
-            .map_err(|_| Status::internal("Event channel closed"))?;
-
-        let timeout_duration = Duration::from_millis(self.node_config.retry.membership.timeout_ms);
-        handle_rpc_timeout(resp_rx, timeout_duration, "update_cluster_conf_from_leader").await
-    }
-
     /// Returns current cluster membership and state metadata
     /// # Usage
     /// - Administrative API for cluster inspection

@@ -26,11 +26,8 @@ use d_engine_proto::common::NodeRole::Follower;
 use d_engine_proto::common::NodeRole::Learner;
 use d_engine_proto::common::NodeStatus;
 use d_engine_proto::common::membership_change::Change;
-use d_engine_proto::server::cluster::ClusterConfChangeRequest;
-use d_engine_proto::server::cluster::ClusterConfUpdateResponse;
 use d_engine_proto::server::cluster::ClusterMembership;
 use d_engine_proto::server::cluster::NodeMeta;
-use tracing::debug;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
@@ -180,140 +177,8 @@ where
         })
     }
 
-    async fn update_cluster_conf_from_leader(
-        &self,
-        my_id: u32,
-        my_current_term: u64,
-        current_conf_version: u64,
-        current_leader_id: Option<u32>,
-        req: &ClusterConfChangeRequest,
-    ) -> Result<ClusterConfUpdateResponse> {
-        debug!("[{}] update_cluster_conf_from_leader: {:?}", my_id, &req);
-
-        // Validation logic
-        let leader_id = if let Some(leader_id) = current_leader_id {
-            leader_id
-        } else {
-            return Err(MembershipError::NoLeaderFound.into());
-        };
-
-        if leader_id != req.id {
-            return Ok(ClusterConfUpdateResponse::not_leader(
-                my_id,
-                my_current_term,
-                current_conf_version,
-            ));
-        }
-
-        if my_current_term > req.term {
-            return Ok(ClusterConfUpdateResponse::higher_term(
-                my_id,
-                my_current_term,
-                current_conf_version,
-            ));
-        }
-
-        if self.get_cluster_conf_version() > req.version {
-            return Ok(ClusterConfUpdateResponse::version_conflict(
-                my_id,
-                my_current_term,
-                current_conf_version,
-            ));
-        }
-
-        // Handle configuration changes
-        if let Some(membership_change) = &req.change {
-            match &membership_change.change {
-                Some(Change::AddNode(add)) => {
-                    println!("Adding node {} with status {:?}", add.node_id, add.status);
-                    let status = NodeStatus::try_from(add.status).unwrap_or(NodeStatus::Promotable);
-                    self.add_learner(add.node_id, add.address.clone(), status).await?;
-                }
-                Some(Change::RemoveNode(remove)) => {
-                    self.remove_node(remove.node_id).await?;
-                }
-                Some(Change::Promote(promote)) => {
-                    self.update_single_node(promote.node_id, |node| {
-                        if node.role == Learner as i32 {
-                            node.role = Follower as i32;
-                            Ok(())
-                        } else {
-                            Err(MembershipError::InvalidPromotion {
-                                node_id: promote.node_id,
-                                role: node.role,
-                            }
-                            .into())
-                        }
-                    })
-                    .await?;
-                }
-                Some(Change::BatchPromote(bp)) => {
-                    self.update_multiple_nodes(&bp.node_ids, |node| {
-                        if NodeStatus::is_i32_promotable(node.status) {
-                            node.status = bp.new_status;
-                            node.role = Follower as i32;
-                        }
-                        Ok(())
-                    })
-                    .await?;
-                    self.update_conf_version(req.version).await;
-                    return Ok(ClusterConfUpdateResponse::success(
-                        my_id,
-                        my_current_term,
-                        req.version,
-                    ));
-                }
-
-                Some(Change::BatchRemove(br)) => {
-                    if br.node_ids.contains(&leader_id) {
-                        return Err(MembershipError::RemoveNodeIsLeader(leader_id).into());
-                    }
-                    // Atomic batch removal
-                    self.membership
-                        .blocking_write(|guard| -> Result<()> {
-                            for node_id in &br.node_ids {
-                                guard.nodes.remove(node_id);
-                            }
-                            Ok(())
-                        })
-                        .await?;
-                    self.update_conf_version(req.version).await;
-                    return Ok(ClusterConfUpdateResponse::success(
-                        my_id,
-                        my_current_term,
-                        req.version,
-                    ));
-                }
-
-                None => return Err(MembershipError::InvalidChangeRequest.into()),
-            }
-        } else {
-            return Err(MembershipError::InvalidChangeRequest.into());
-        }
-
-        self.update_conf_version(req.version).await;
-        Ok(ClusterConfUpdateResponse::success(
-            my_id,
-            my_current_term,
-            self.get_cluster_conf_version(),
-        ))
-    }
-
     fn get_cluster_conf_version(&self) -> u64 {
         self.membership.blocking_read(|guard| guard.cluster_conf_version)
-    }
-
-    async fn update_conf_version(
-        &self,
-        version: u64,
-    ) {
-        self.membership
-            .blocking_write(|guard| guard.cluster_conf_version = version)
-            .await;
-    }
-
-    async fn incr_conf_version(&self) {
-        self.membership.blocking_write(|guard| guard.cluster_conf_version += 1).await;
     }
 
     /// Node can only be added as a learner.
@@ -483,15 +348,23 @@ where
             Some(Change::BatchPromote(bp)) => {
                 self.membership
                     .blocking_write(|guard| -> Result<()> {
+                        // Check every node first so a bad id leaves the membership untouched.
+                        if let Some(missing) =
+                            bp.node_ids.iter().find(|id| !guard.nodes.contains_key(id))
+                        {
+                            return Err(MembershipError::NoMetadataFoundForNode {
+                                node_id: *missing,
+                            }
+                            .into());
+                        }
+                        let new_status = NodeStatus::try_from(bp.new_status)
+                            .unwrap_or(NodeStatus::Active)
+                            as i32;
                         for node_id in &bp.node_ids {
-                            let node = guard.nodes.get_mut(node_id).ok_or(
-                                MembershipError::NoMetadataFoundForNode { node_id: *node_id },
-                            )?;
-
-                            node.role = Follower as i32;
-                            node.status = NodeStatus::try_from(bp.new_status)
-                                .unwrap_or(NodeStatus::Active)
-                                as i32;
+                            if let Some(node) = guard.nodes.get_mut(node_id) {
+                                node.role = Follower as i32;
+                                node.status = new_status;
+                            }
                         }
                         Ok(())
                     })
@@ -620,31 +493,5 @@ where
                 })
             })
             .await
-    }
-
-    /// Updates multiple nodes in a batch
-    pub(super) async fn update_multiple_nodes(
-        &self,
-        node_ids: &[u32],
-        f: impl Fn(&mut NodeMeta) -> Result<()>,
-    ) -> Result<()> {
-        self.membership
-            .blocking_write(|guard| {
-                for node_id in node_ids {
-                    if let Some(node) = guard.nodes.get_mut(node_id) {
-                        f(node)?;
-                    }
-                }
-                Ok(())
-            })
-            .await
-    }
-
-    #[cfg(test)]
-    pub(crate) fn get_role_by_node_id(
-        &self,
-        node_id: u32,
-    ) -> Option<i32> {
-        self.membership.blocking_read(|guard| guard.nodes.get(&node_id).map(|n| n.role))
     }
 }

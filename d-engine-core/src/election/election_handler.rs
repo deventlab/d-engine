@@ -375,15 +375,16 @@ where
             peer_ids.insert(peer_id);
 
             let transport = transport.clone();
-            let membership = membership.clone();
             let retry = settings.retry.clone();
             tasks.spawn(async move {
                 match rpc {
                     VoteRpc::Vote => {
-                        transport.send_vote_request(peer_id, request, &retry, membership).await
+                        transport.send_vote_request(peer_id, &peer.address, request, &retry).await
                     }
                     VoteRpc::PreVote => {
-                        transport.send_pre_vote_request(peer_id, request, &retry, membership).await
+                        transport
+                            .send_pre_vote_request(peer_id, &peer.address, request, &retry)
+                            .await
                     }
                 }
             });

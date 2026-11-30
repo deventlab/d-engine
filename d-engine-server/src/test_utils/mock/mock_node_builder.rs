@@ -103,7 +103,7 @@ pub struct MockBuilder {
     /// Optional state machine implementation
     pub state_machine: Option<Arc<MockStateMachine>>,
     /// Optional network transport
-    pub transport: Option<MockTransport<MockTypeConfig>>,
+    pub transport: Option<MockTransport>,
     /// Optional membership handler
     pub membership: Option<Arc<MockMembership<MockTypeConfig>>>,
     /// Optional purge executor
@@ -487,7 +487,7 @@ impl MockBuilder {
     /// Set a custom network transport
     pub fn with_transport(
         mut self,
-        transport: MockTransport<MockTypeConfig>,
+        transport: MockTransport,
     ) -> Self {
         self.transport = Some(transport);
         self
@@ -605,7 +605,7 @@ pub(crate) fn mock_raft_log() -> MockRaftLog {
 /// Create a mock network transport
 /// A transport whose startup probes succeed: the node startup path asks it whether the
 /// cluster is ready and to pre-connect peers.
-pub(crate) fn mock_transport() -> MockTransport<MockTypeConfig> {
+pub(crate) fn mock_transport() -> MockTransport {
     let mut transport = MockTransport::new();
     transport.expect_check_cluster_is_ready().returning(|_| Ok(()));
     transport.expect_pre_warm_connections().returning(|_| Ok(()));
@@ -728,6 +728,10 @@ pub(crate) fn mock_membership() -> MockMembership<MockTypeConfig> {
             status: d_engine_proto::common::NodeStatus::Active.into(),
         })
     });
+    // Same address `retrieve_node_meta` reports, for callers that only need the address.
+    membership
+        .expect_get_address()
+        .returning(|id| Some(format!("http://127.0.0.1:{}", 55000 + id)));
     membership
 }
 
@@ -735,7 +739,7 @@ pub(crate) fn mock_membership() -> MockMembership<MockTypeConfig> {
 pub(crate) fn mock_raft_context_internal(
     id: u32,
     storage: RaftStorageHandles<MockTypeConfig>,
-    transport: Arc<MockTransport<MockTypeConfig>>,
+    transport: Arc<MockTransport>,
     membership: Arc<MockMembership<MockTypeConfig>>,
     handlers: RaftCoreHandlers<MockTypeConfig>,
     node_config: RaftNodeConfig,

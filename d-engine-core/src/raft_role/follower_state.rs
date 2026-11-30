@@ -11,7 +11,6 @@ use d_engine_proto::common::LogId;
 use d_engine_proto::common::NodeRole::Candidate;
 use d_engine_proto::common::NodeRole::Follower;
 use d_engine_proto::common::NodeRole::Learner;
-use d_engine_proto::server::cluster::ClusterConfUpdateResponse;
 use d_engine_proto::server::cluster::LeaderDiscoveryResponse;
 use d_engine_proto::server::election::VoteResponse;
 use d_engine_proto::server::storage::SnapshotMetadata;
@@ -320,47 +319,6 @@ impl<T: TypeConfig> RaftRoleState for FollowerState<T> {
                 })?;
             }
 
-            InboundEvent::ClusterConfUpdate(cluste_conf_change_request, sender) => {
-                let current_conf_version = ctx.membership().get_cluster_conf_version();
-
-                let current_leader_id = self.shared_state().current_leader();
-
-                debug!(?current_leader_id, %current_conf_version, ?cluste_conf_change_request,
-                    "Follower receive ClusterConfUpdate"
-                );
-
-                let my_id = self.node_id();
-                let response = match ctx
-                    .membership()
-                    .update_cluster_conf_from_leader(
-                        my_id,
-                        my_term,
-                        current_conf_version,
-                        current_leader_id,
-                        &cluste_conf_change_request,
-                    )
-                    .await
-                {
-                    Ok(res) => res,
-                    Err(e) => {
-                        error!(?e, "update_cluster_conf_from_leader");
-                        ClusterConfUpdateResponse::internal_error(
-                            my_id,
-                            my_term,
-                            current_conf_version,
-                        )
-                    }
-                };
-
-                debug!(
-                    "[peer-{}] update_cluster_conf_from_leader response: {:?}",
-                    my_id, &response
-                );
-                sender.send(Ok(response)).map_err(|e| {
-                    error!("Failed to send: {:?}", e);
-                    NetworkError::SingalSendFailed(format!("{:?}", e))
-                })?;
-            }
             InboundEvent::AppendEntries(append_entries_request, sender) => {
                 self.handle_append_entries_request_workflow(
                     append_entries_request,

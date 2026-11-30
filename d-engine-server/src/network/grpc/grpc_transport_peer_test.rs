@@ -3,7 +3,6 @@
 
 use std::time::Duration;
 
-use d_engine_core::MockTypeConfig;
 use d_engine_core::RaftNodeConfig;
 use d_engine_core::Transport;
 use d_engine_proto::common::NodeRole::Follower;
@@ -19,7 +18,7 @@ use crate::test_utils::MockNode;
 use crate::test_utils::MockRpcService;
 use crate::utils::net::address_str;
 
-fn transport(config: RaftNodeConfig) -> (GrpcTransport<MockTypeConfig>, mpsc::Receiver<u32>) {
+fn transport(config: RaftNodeConfig) -> (GrpcTransport, mpsc::Receiver<u32>) {
     GrpcTransport::new(1, config)
 }
 
@@ -50,7 +49,7 @@ async fn live_peer() -> (String, oneshot::Sender<()>) {
 }
 
 fn has_cached(
-    transport: &GrpcTransport<MockTypeConfig>,
+    transport: &GrpcTransport,
     peer_id: u32,
 ) -> bool {
     transport.connection_cache.cache.iter().any(|e| e.key().0 == peer_id)
@@ -69,16 +68,16 @@ mod peer_health {
         config.raft.membership.zombie.threshold = 2;
         config.raft.membership.zombie.startup_grace = Duration::ZERO;
         let (transport, mut zombie_rx) = transport(config);
-        let dead = Some(address_str(&format!("127.0.0.1:{}", closed_port())));
+        let dead = address_str(&format!("127.0.0.1:{}", closed_port()));
 
-        let channel = transport.get_peer_channel(100, ConnectionType::Control, dead.clone()).await;
+        let channel = transport.get_peer_channel(100, ConnectionType::Control, &dead).await;
         assert!(channel.is_none());
         assert_eq!(
             transport.health_monitor.failure_counts.get(&100).map(|c| *c),
             Some(1)
         );
 
-        transport.get_peer_channel(100, ConnectionType::Control, dead).await;
+        transport.get_peer_channel(100, ConnectionType::Control, &dead).await;
         assert_eq!(
             zombie_rx.try_recv().ok(),
             Some(100),
@@ -87,27 +86,12 @@ mod peer_health {
 
         let (live, _stop) = live_peer().await;
         transport
-            .get_peer_channel(100, ConnectionType::Control, Some(address_str(&live)))
+            .get_peer_channel(100, ConnectionType::Control, &address_str(&live))
             .await;
         assert!(
             transport.health_monitor.failure_counts.get(&100).is_some(),
             "opening a connection must not reset the failure count"
         );
-    }
-
-    /// A peer membership has no address for counts as a failure, so a removed or unknown peer
-    /// is still reported.
-    #[tokio::test]
-    async fn test_missing_address_counts_as_a_failure() {
-        let mut config = RaftNodeConfig::default();
-        config.raft.membership.zombie.threshold = 1;
-        config.raft.membership.zombie.startup_grace = Duration::ZERO;
-        let (transport, mut zombie_rx) = transport(config);
-
-        let channel = transport.get_peer_channel(7, ConnectionType::Control, None).await;
-
-        assert!(channel.is_none());
-        assert_eq!(zombie_rx.try_recv().ok(), Some(7));
     }
 
     /// When a replication stream breaks, its cached connections are dropped, so the next
@@ -121,9 +105,8 @@ mod peer_health {
         let (transport, mut zombie_rx) = transport(config);
         let (live, _stop) = live_peer().await;
 
-        let channel = transport
-            .get_peer_channel(200, ConnectionType::Data, Some(address_str(&live)))
-            .await;
+        let channel =
+            transport.get_peer_channel(200, ConnectionType::Data, &address_str(&live)).await;
         assert!(channel.is_some(), "connecting to a live peer must succeed");
         assert!(has_cached(&transport, 200));
 
@@ -153,7 +136,7 @@ mod pre_warm {
         for peer_id in [2, 3] {
             for conn_type in ConnectionType::all() {
                 assert!(
-                    transport.connection_cache.cache.contains_key(&(peer_id, conn_type.clone())),
+                    transport.connection_cache.cache.contains_key(&(peer_id, conn_type)),
                     "missing {conn_type:?} connection to node {peer_id}"
                 );
             }
@@ -359,7 +342,7 @@ mod cluster_ready {
         silent_peers: usize,
         config: RaftNodeConfig,
     ) -> (
-        GrpcTransport<MockTypeConfig>,
+        GrpcTransport,
         Vec<NodeMeta>,
         Vec<oneshot::Sender<()>>,
         Vec<tokio::net::TcpListener>,
@@ -625,5 +608,42 @@ mod cluster_ready {
             elapsed < Duration::from_millis(500),
             "must return close to startup_quorum_timeout (30ms), not the ~2s unbounded retry budget; took {elapsed:?}"
         );
+    }
+}
+
+mod forget_peer {
+    use super::*;
+
+    /// Forgetting a peer that left the cluster drops every cached connection to it and
+    /// keeps the connections to the other peers.
+    #[tokio::test]
+    #[traced_test]
+    async fn test_forget_peer_drops_only_that_peers_connections() {
+        let (transport, _zombie_rx) = transport(RaftNodeConfig::default());
+        let (a, _stop_a) = live_peer().await;
+        let (b, _stop_b) = live_peer().await;
+        transport.pre_warm_connections(vec![voter(2, a), voter(3, b)]).await.unwrap();
+        assert!(has_cached(&transport, 2));
+
+        transport.forget_peer(2);
+
+        assert!(
+            !has_cached(&transport, 2),
+            "connections to node 2 must be dropped"
+        );
+        assert!(
+            has_cached(&transport, 3),
+            "connections to node 3 must be kept"
+        );
+    }
+
+    /// Forgetting a peer the transport never talked to is a no-op.
+    #[tokio::test]
+    async fn test_forget_peer_for_an_unknown_peer_is_a_no_op() {
+        let (transport, _zombie_rx) = transport(RaftNodeConfig::default());
+
+        transport.forget_peer(42);
+
+        assert!(transport.connection_cache.cache.is_empty());
     }
 }

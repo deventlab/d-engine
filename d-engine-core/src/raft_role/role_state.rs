@@ -48,6 +48,7 @@ use crate::SnapshotError;
 use crate::StateMachine;
 use crate::StateMachineHandler;
 use crate::StateTransitionError;
+use crate::Transport;
 use crate::TypeConfig;
 use crate::client::ClientReadRequest;
 use crate::client::ClientResponse;
@@ -1226,6 +1227,19 @@ pub(super) fn is_self_removal_config(
     )
 }
 
+/// Node ids that a committed membership change takes out of the cluster.
+fn removed_node_ids(change: &MembershipChange) -> Vec<u32> {
+    match &change.change {
+        Some(d_engine_proto::common::membership_change::Change::RemoveNode(remove)) => {
+            vec![remove.node_id]
+        }
+        Some(d_engine_proto::common::membership_change::Change::BatchRemove(batch)) => {
+            batch.node_ids.clone()
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn payload_of(entry: &Entry) -> Option<&Payload> {
     entry.payload.as_ref()?.payload.as_ref()
 }
@@ -1303,12 +1317,17 @@ async fn apply_membership<T: TypeConfig>(
 
     // Check before applying: afterwards the node may no longer be a member.
     let is_self_removal = is_self_removal_config(my_id, &change);
+    let removed_peers = removed_node_ids(&change);
 
     if let Err(e) = ctx.membership_ref().apply_config_change(change).await {
         error!("[{my_id}] Failed to apply config change at index {index}: {e:?}");
         return Err(Error::Fatal(format!(
             "committed membership change at index {index} could not be applied: {e:?}"
         )));
+    }
+    // Removed peers will never be contacted again; release their connections.
+    for peer_id in removed_peers {
+        ctx.transport().forget_peer(peer_id);
     }
     ctx.membership_ref().notify_config_applied(index);
     // Must come AFTER the membership is applied: the leader refreshes its cluster metadata.

@@ -5,11 +5,8 @@ use d_engine_proto::client::WriteCommand;
 use d_engine_proto::common::LogId;
 use d_engine_proto::common::NodeRole;
 use d_engine_proto::common::NodeStatus;
-use d_engine_proto::server::cluster::ClusterConfChangeRequest;
-use d_engine_proto::server::cluster::ClusterConfUpdateResponse;
 use d_engine_proto::server::cluster::MetadataRequest;
 use d_engine_proto::server::cluster::NodeMeta;
-use d_engine_proto::server::cluster::cluster_conf_update_response;
 use d_engine_proto::server::election::VoteRequest;
 use d_engine_proto::server::storage::SnapshotAck;
 use d_engine_proto::server::storage::SnapshotChunk;
@@ -209,75 +206,6 @@ async fn test_learner_rejects_cluster_conf_request() {
         status.code(),
         Code::PermissionDenied,
         "Should return PermissionDenied"
-    );
-}
-
-/// Test: LearnerState handles ClusterConfUpdate successfully
-///
-/// Scenario:
-/// - Learner receives ClusterConfUpdate from leader
-/// - Membership update succeeds
-///
-/// Expected:
-/// - Returns response with success=true
-/// - error_code = Unspecified
-/// - handle_inbound_event returns Ok()
-///
-/// This validates that learners can receive and apply cluster
-/// configuration updates from leader.
-///
-/// Original: test_handle_inbound_event_case3
-#[tokio::test]
-async fn test_learner_handles_cluster_conf_update_success() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
-
-    // Mock membership to accept update
-    let mut membership = MockMembership::new();
-    membership
-        .expect_update_cluster_conf_from_leader()
-        .times(1)
-        .returning(|_, _, _, _, _| {
-            Ok(ClusterConfUpdateResponse {
-                id: 1,
-                term: 1,
-                version: 1,
-                success: true,
-                error_code: cluster_conf_update_response::ErrorCode::Unspecified.into(),
-            })
-        });
-    membership.expect_get_cluster_conf_version().returning(|| 1);
-    context.membership = Arc::new(membership);
-
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
-
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
-    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-    let inbound_event = InboundEvent::ClusterConfUpdate(
-        ClusterConfChangeRequest {
-            id: 2, // Leader ID
-            term: 1,
-            version: 1,
-            change: None,
-        },
-        resp_tx,
-    );
-
-    // Action: Handle ClusterConfUpdate
-    assert!(
-        state
-            .handle_inbound_event(inbound_event, &context, internal_event_tx)
-            .await
-            .is_ok(),
-        "handle_inbound_event should succeed"
-    );
-
-    // Verify: Success response
-    let response = resp_rx.recv().await.unwrap().unwrap();
-    assert!(response.success, "Update should succeed");
-    assert_eq!(
-        response.error_code,
-        cluster_conf_update_response::ErrorCode::Unspecified as i32
     );
 }
 
@@ -753,7 +681,7 @@ async fn test_select_valid_leader_prioritizes_highest_term() {
     let result = state.select_valid_leader(responses).await;
 
     assert!(result.is_some());
-    assert_eq!(result.unwrap(), 5, "Should select highest term");
+    assert_eq!(result.unwrap().leader_id, 5, "Should select highest term");
 }
 
 /// Test: LearnerState select_valid_leader filters invalid responses
@@ -794,6 +722,47 @@ async fn test_select_valid_leader_filters_invalid_responses() {
 // Join Cluster Tests
 // ============================================================================
 
+/// Membership as a joining learner sees it: it knows the address of every node id
+/// (`127.0.0.1:5000 + id`) and has no voters to ask during discovery.
+fn join_test_membership() -> MockMembership<MockTypeConfig> {
+    let mut m = MockMembership::new();
+    m.expect_get_address()
+        .returning(|id| Some(format!("http://127.0.0.1:{}", 5000 + id)));
+    m.expect_voters().returning(Vec::new);
+    m
+}
+
+/// Test: join_cluster with a known leader whose address membership does not have
+///
+/// Expected:
+/// - Returns PeerConnectionNotFound for the leader
+/// - No join RPC is sent
+#[tokio::test]
+async fn test_join_cluster_fails_when_leader_address_is_unknown() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
+
+    let mut membership = MockMembership::new();
+    membership.expect_get_address().returning(|_| None);
+    context.membership = Arc::new(membership);
+
+    let mut transport = crate::MockTransport::new();
+    transport.expect_join_cluster().times(0);
+    context.transport = Arc::new(transport);
+
+    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone());
+    state.shared_state.set_current_leader(5);
+
+    let result = state.join_cluster(&context).await;
+
+    assert!(matches!(
+        result.unwrap_err(),
+        crate::Error::System(crate::SystemError::Network(
+            crate::NetworkError::PeerConnectionNotFound(5)
+        ))
+    ));
+}
+
 /// Test: LearnerState join_cluster succeeds with known leader
 ///
 /// Scenario:
@@ -809,20 +778,26 @@ async fn test_join_cluster_succeeds_with_known_leader() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let membership = MockMembership::new();
+    let membership = join_test_membership();
     context.membership = Arc::new(membership);
 
     let mut transport = crate::MockTransport::new();
-    transport.expect_join_cluster().returning(|_, _, _, _| {
-        Ok(d_engine_proto::server::cluster::JoinResponse {
-            success: true,
-            error: "".to_string(),
-            config: None,
-            config_version: 1,
-            snapshot_metadata: None,
-            leader_id: 3,
+    transport
+        .expect_join_cluster()
+        // The join goes to the known leader, at the address membership has for it.
+        .withf(|leader_id, leader_address, _, _| {
+            *leader_id == 5 && leader_address == "http://127.0.0.1:5005"
         })
-    });
+        .returning(|_, _, _, _| {
+            Ok(d_engine_proto::server::cluster::JoinResponse {
+                success: true,
+                error: "".to_string(),
+                config: None,
+                config_version: 1,
+                snapshot_metadata: None,
+                leader_id: 3,
+            })
+        });
     context.transport = Arc::new(transport);
 
     let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone());
@@ -849,7 +824,7 @@ async fn test_join_cluster_succeeds_after_discovery() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let membership = MockMembership::new();
+    let membership = join_test_membership();
     context.membership = Arc::new(membership);
 
     let mut transport = crate::MockTransport::new();
@@ -880,6 +855,125 @@ async fn test_join_cluster_succeeds_after_discovery() {
     assert!(result.is_ok(), "Join should succeed after discovery");
 }
 
+// ---------------------------------------------------------------------------
+// A new node joins through discovery. Its configured cluster list can be older than the
+// cluster: the current leader may be a node added later, or one whose address changed. The
+// voter that answers discovery reports the leader's id and address from the current cluster
+// configuration, so the join must go to that address.
+// ---------------------------------------------------------------------------
+
+fn discovery_answer(
+    leader_id: u32,
+    leader_address: &str,
+    term: u64,
+) -> d_engine_proto::server::cluster::LeaderDiscoveryResponse {
+    d_engine_proto::server::cluster::LeaderDiscoveryResponse {
+        leader_id,
+        leader_address: leader_address.to_string(),
+        term,
+    }
+}
+
+fn join_accepted() -> d_engine_proto::server::cluster::JoinResponse {
+    d_engine_proto::server::cluster::JoinResponse {
+        success: true,
+        error: "".to_string(),
+        config: None,
+        config_version: 1,
+        snapshot_metadata: None,
+        leader_id: 5,
+    }
+}
+
+/// Runs a join through discovery: `membership_address` is what this node's own membership knows
+/// about each node, `answers` is what the voters reply. Returns the join result and the
+/// (leader id, address) the join RPC was sent to, if it was sent.
+async fn join_through_discovery(
+    membership_address: fn(u32) -> Option<String>,
+    answers: Vec<d_engine_proto::server::cluster::LeaderDiscoveryResponse>,
+) -> (crate::Result<()>, Option<(u32, String)>) {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
+
+    let mut membership = MockMembership::new();
+    membership.expect_get_address().returning(membership_address);
+    membership.expect_voters().returning(Vec::new);
+    context.membership = Arc::new(membership);
+
+    let sent = Arc::new(std::sync::Mutex::new(None));
+    let sent_by_mock = sent.clone();
+    let mut transport = crate::MockTransport::new();
+    transport.expect_discover_leader().returning(move |_, _, _| Ok(answers.clone()));
+    transport
+        .expect_join_cluster()
+        .returning(move |leader_id, leader_address, _, _| {
+            *sent_by_mock.lock().unwrap() = Some((leader_id, leader_address.to_string()));
+            Ok(join_accepted())
+        });
+    context.transport = Arc::new(transport);
+
+    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone());
+    let result = state.join_cluster(&context).await;
+    let sent = sent.lock().unwrap().clone();
+    (result, sent)
+}
+
+/// The leader (node 5) joined the cluster after this node's configuration was written, so this
+/// node's membership has no address for it. Discovery reported the address: the join must use it.
+#[tokio::test]
+async fn test_join_after_discovery_uses_the_discovered_address_of_an_unknown_leader() {
+    let (result, sent) =
+        join_through_discovery(|_| None, vec![discovery_answer(5, "127.0.0.1:5005", 3)]).await;
+
+    assert!(result.is_ok(), "join must succeed, got {result:?}");
+    assert_eq!(sent, Some((5, "127.0.0.1:5005".to_string())));
+}
+
+/// Node 5 moved to a new address. This node's membership still has the old one; the voter that
+/// answered discovery has the current one. The join must go to the current address.
+#[tokio::test]
+async fn test_join_after_discovery_prefers_the_discovered_address_over_a_stale_one() {
+    let (result, sent) = join_through_discovery(
+        |_| Some("http://127.0.0.1:6006".to_string()),
+        vec![discovery_answer(5, "127.0.0.1:5005", 3)],
+    )
+    .await;
+
+    assert!(result.is_ok(), "join must succeed, got {result:?}");
+    assert_eq!(sent, Some((5, "127.0.0.1:5005".to_string())));
+}
+
+/// Voters disagree: one still reports the leader of term 2 (node 4), another the leader of term 3
+/// (node 5). The join must go to node 5 at the address reported with node 5, not node 4's.
+#[tokio::test]
+async fn test_join_after_discovery_uses_the_address_reported_with_the_chosen_leader() {
+    let (result, sent) = join_through_discovery(
+        |_| None,
+        vec![
+            discovery_answer(4, "127.0.0.1:4004", 2),
+            discovery_answer(5, "127.0.0.1:5005", 3),
+        ],
+    )
+    .await;
+
+    assert!(result.is_ok(), "join must succeed, got {result:?}");
+    assert_eq!(sent, Some((5, "127.0.0.1:5005".to_string())));
+}
+
+/// A voter that knows the leader's id but not its address answers with an empty address. The
+/// join falls back to the address this node's membership has for the leader.
+#[tokio::test]
+async fn test_join_after_discovery_falls_back_to_membership_when_no_address_is_reported() {
+    let (result, sent) = join_through_discovery(
+        |id| Some(format!("http://127.0.0.1:{}", 5000 + id)),
+        vec![discovery_answer(5, "", 3)],
+    )
+    .await;
+
+    assert!(result.is_ok(), "join must succeed, got {result:?}");
+    assert_eq!(sent, Some((5, "http://127.0.0.1:5005".to_string())));
+}
+
 /// Test: LearnerState join_cluster fails on discovery timeout
 ///
 /// Scenario:
@@ -895,7 +989,7 @@ async fn test_join_cluster_fails_discovery_timeout() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let membership = MockMembership::new();
+    let membership = join_test_membership();
     context.membership = Arc::new(membership);
 
     let mut transport = crate::MockTransport::new();
@@ -929,7 +1023,7 @@ async fn test_join_cluster_fails_on_rpc_failure() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let membership = MockMembership::new();
+    let membership = join_test_membership();
     context.membership = Arc::new(membership);
 
     let mut transport = crate::MockTransport::new();
@@ -967,7 +1061,7 @@ async fn test_join_cluster_fails_invalid_response() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let membership = MockMembership::new();
+    let membership = join_test_membership();
     context.membership = Arc::new(membership);
 
     let mut transport = crate::MockTransport::new();
@@ -1013,7 +1107,7 @@ async fn test_join_cluster_handles_redirect() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let membership = MockMembership::new();
+    let membership = join_test_membership();
     context.membership = Arc::new(membership);
 
     let mut transport = crate::MockTransport::new();
@@ -1045,7 +1139,7 @@ async fn test_join_cluster_succeeds_large_cluster() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let membership = MockMembership::new();
+    let membership = join_test_membership();
     context.membership = Arc::new(membership);
 
     let mut transport = crate::MockTransport::new();

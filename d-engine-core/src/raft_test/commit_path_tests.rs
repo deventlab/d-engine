@@ -35,6 +35,7 @@ use crate::InternalEvent;
 use crate::MockMembership;
 use crate::MockRaftLog;
 use crate::MockStateMachineHandler;
+use crate::MockTransport;
 use crate::MockTypeConfig;
 use crate::Raft;
 use crate::Result;
@@ -132,12 +133,16 @@ fn log_entries(config_at: Option<u64>) -> Vec<Entry> {
 }
 
 /// Mocks for the commit path: a state-machine handler whose `pending_range` mirrors `Progress`, a
-/// raft log that serves `get_entries_range`, and a membership whose first config apply optionally
-/// fails (to exercise the fatal path).
+/// raft log that serves `get_entries_range`, a membership whose first config apply optionally
+/// fails (to exercise the fatal path), and a transport that records which peers it was told to
+/// forget.
 struct Parts {
     smh: MockStateMachineHandler<MockTypeConfig>,
     log: MockRaftLog,
     membership: MockMembership<MockTypeConfig>,
+    transport: MockTransport,
+    /// Peer ids passed to `Transport::forget_peer`, in call order.
+    forgotten_peers: Arc<std::sync::Mutex<Vec<u32>>>,
     progress: Arc<Progress>,
     config_applied: Arc<AtomicUsize>,
     /// How many times `RaftLog::close` was called.
@@ -187,10 +192,19 @@ fn build_parts(
         }
     });
 
+    let forgotten_peers = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let forgotten = forgotten_peers.clone();
+    let mut transport = MockTransport::new();
+    transport.expect_forget_peer().returning(move |peer_id| {
+        forgotten.lock().unwrap().push(peer_id);
+    });
+
     Parts {
         smh,
         log,
         membership,
+        transport,
+        forgotten_peers,
         progress,
         config_applied,
         log_closed,
@@ -205,6 +219,7 @@ struct Rig {
     /// One element per `ApplyEntries` batch the (fake) state machine worker received.
     delivered: Arc<std::sync::Mutex<Vec<Vec<u64>>>>,
     config_applied: Arc<AtomicUsize>,
+    forgotten_peers: Arc<std::sync::Mutex<Vec<u32>>>,
 }
 
 impl Rig {
@@ -255,6 +270,7 @@ impl Rig {
             .with_state_machine_handler(parts.smh)
             .with_raft_log(parts.log)
             .with_membership(parts.membership)
+            .with_transport(parts.transport)
             .with_state_machine_commands(crate::StateMachineCommandSender::new(sm_tx))
             .turn_on_election(false)
             .build_raft();
@@ -264,6 +280,7 @@ impl Rig {
             progress: parts.progress,
             delivered,
             config_applied: parts.config_applied,
+            forgotten_peers: parts.forgotten_peers,
         }
     }
 
@@ -335,6 +352,10 @@ impl Rig {
 
     /// Drop the internal-event receiver so sends to `internal_event_tx` fail — exercises the
     /// warn-only paths for `MembershipApplied` / `StepDownSelfRemoved`.
+    fn forgotten_peers(&self) -> Vec<u32> {
+        self.forgotten_peers.lock().unwrap().clone()
+    }
+
     fn drop_event_receiver(&mut self) {
         let (_dummy_tx, dummy_rx) = mpsc::unbounded_channel::<InternalEvent>();
         let old_rx = std::mem::replace(&mut self.raft.internal_event_rx, dummy_rx);
@@ -387,6 +408,7 @@ impl ShutdownRig {
             .with_state_machine_handler(parts.smh)
             .with_raft_log(parts.log)
             .with_membership(parts.membership)
+            .with_transport(parts.transport)
             .with_state_machine_commands(crate::StateMachineCommandSender::new(sm_tx))
             .turn_on_election(false)
             .build_raft();
@@ -1075,6 +1097,78 @@ async fn test_config_remove_node() {
         rig.drain_events().iter().any(|e| matches!(e, InternalEvent::MembershipApplied)),
         "a successful removal must announce MembershipApplied"
     );
+}
+
+/// A committed removal tells the transport to forget the removed peer, so its cached
+/// connections are released instead of lingering for the life of the process.
+#[tokio::test]
+async fn test_committed_node_removal_makes_the_transport_forget_the_peer() {
+    let entries = build_entries(
+        vec![CommandType::Configuration(Change::RemoveNode(
+            d_engine_proto::common::RemoveNode { node_id: 2 },
+        ))],
+        1,
+    );
+
+    let mut rig = Rig::start(entries, 0, false);
+    rig.notify(1).await.unwrap();
+
+    assert_eq!(rig.forgotten_peers(), vec![2]);
+}
+
+/// A committed batch removal makes the transport forget every removed peer.
+#[tokio::test]
+async fn test_committed_batch_removal_makes_the_transport_forget_every_removed_peer() {
+    let entries = build_entries(
+        vec![CommandType::Configuration(Change::BatchRemove(
+            d_engine_proto::common::BatchRemove {
+                node_ids: vec![2, 3],
+            },
+        ))],
+        1,
+    );
+
+    let mut rig = Rig::start(entries, 0, false);
+    rig.notify(1).await.unwrap();
+
+    assert_eq!(rig.forgotten_peers(), vec![2, 3]);
+}
+
+/// A change that removes nobody (here: adding a node) leaves the transport alone.
+#[tokio::test]
+async fn test_config_change_without_removal_makes_the_transport_forget_nothing() {
+    let entries = build_entries(
+        vec![CommandType::Configuration(Change::AddNode(
+            d_engine_proto::common::AddNode {
+                node_id: 2,
+                address: "127.0.0.1:8080".into(),
+                status: d_engine_proto::common::NodeStatus::Promotable as i32,
+            },
+        ))],
+        1,
+    );
+
+    let mut rig = Rig::start(entries, 0, false);
+    rig.notify(1).await.unwrap();
+
+    assert!(rig.forgotten_peers().is_empty());
+}
+
+/// A removal that fails to apply must not drop the peer's connections: the membership still
+/// lists the peer, and the node is about to stop with a fatal error anyway.
+#[tokio::test]
+async fn test_failed_node_removal_makes_the_transport_forget_nothing() {
+    let entries = build_entries(
+        vec![CommandType::Configuration(Change::RemoveNode(
+            d_engine_proto::common::RemoveNode { node_id: 2 },
+        ))],
+        1,
+    );
+
+    let mut rig = Rig::start(entries, 0, true);
+    assert!(rig.notify(1).await.is_err());
+
+    assert!(rig.forgotten_peers().is_empty());
 }
 
 /// Batch processing under load: 1000 plain commands delivered without error.

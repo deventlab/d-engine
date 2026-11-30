@@ -83,6 +83,8 @@ fn two_peer_membership() -> MockMembership<MockTypeConfig> {
     m.expect_is_single_node_cluster().returning(|| false);
     m.expect_voters().returning(move || peers.clone());
     m.expect_replication_peers().returning(move || peers2.clone());
+    // The replication worker looks up the peer's address on every (re)connect.
+    m.expect_get_address().returning(|id| Some(format!("http://peer-{id}")));
     m
 }
 
@@ -122,7 +124,8 @@ fn one_entry_batch() -> std::collections::VecDeque<RaftRequestWithSignal> {
 }
 
 /// Builds a `LeaderState` + mock `RaftContext` wired for these tests: two-peer
-/// membership, a state machine that always has a snapshot ready, and a raft log
+/// membership, a state machine that always has a snapshot ready (it loads as an empty
+/// chunk stream; the transport is mocked, so the content never matters), and a raft log
 /// whose tip is at index 15 (arbitrary — only matters where a test compares it
 /// against the snapshot's own boundary of index 10, see `stub_snapshot_metadata`).
 fn new_leader_and_ctx(
@@ -137,9 +140,12 @@ fn new_leader_and_ctx(
     ctx.membership = Arc::new(two_peer_membership());
     ctx.storage.state_machine = Arc::new(state_machine_with_snapshot());
     // The engine reports a valid snapshot, so Phase 6 fires the Snapshot task to the worker.
-    ctx.handlers.state_machine_handler = Arc::new(mock_state_machine_handler_with_snapshot(Some(
-        stub_snapshot_metadata(),
-    )));
+    let mut state_machine_handler =
+        mock_state_machine_handler_with_snapshot(Some(stub_snapshot_metadata()));
+    state_machine_handler
+        .expect_load_snapshot_data()
+        .returning(|_, _| Ok(futures::stream::empty().boxed()));
+    ctx.handlers.state_machine_handler = Arc::new(state_machine_handler);
 
     let mut raft_log = MockRaftLog::new();
     raft_log.expect_last_entry_id().returning(|| 15);
@@ -153,12 +159,9 @@ fn new_leader_and_ctx(
     )
 }
 
-fn open_stream_capturing_appends() -> (
-    MockTransport<MockTypeConfig>,
-    mpsc::Receiver<AppendEntriesRequest>,
-) {
+fn open_stream_capturing_appends() -> (MockTransport, mpsc::Receiver<AppendEntriesRequest>) {
     let (append_tx, append_rx) = mpsc::channel::<AppendEntriesRequest>(128);
-    let mut transport = MockTransport::<MockTypeConfig>::new();
+    let mut transport = MockTransport::new();
     transport.expect_open_replication_stream().returning(move |_, _, _, _| {
         let stream = futures::stream::pending().boxed();
         Ok(crate::ReplicationStream {
@@ -200,8 +203,8 @@ async fn test_worker_handles_snapshot_task_and_emits_completed_event() {
             })
         });
 
-    let mut transport = MockTransport::<MockTypeConfig>::new();
-    transport.expect_send_snapshot().times(1).returning(|_, _, _, _, _, _| Ok(()));
+    let mut transport = MockTransport::new();
+    transport.expect_send_snapshot().times(1).returning(|_, _, _, _| Ok(()));
     transport.expect_open_replication_stream().returning(|_, _, _, _| {
         let (tx, _rx) = mpsc::channel(128);
         let stream = futures::stream::empty().boxed();
@@ -236,6 +239,71 @@ async fn test_worker_handles_snapshot_task_and_emits_completed_event() {
     );
 }
 
+/// The leader loads the snapshot before handing it to the transport. When loading
+/// fails, nothing is sent and the push is reported as failed, so the peer can be retried.
+///
+/// # Scenario
+/// - `prepare_batch_requests` returns snapshot_targets = [2]
+/// - `load_snapshot_data` fails
+/// - Expected: `transport.send_snapshot` is never called, and
+///   `InternalEvent::SnapshotPushCompleted { peer_id: 2, success: false, .. }` arrives
+#[tokio::test]
+async fn test_worker_reports_failed_push_when_snapshot_cannot_be_loaded() {
+    let (mut state, mut ctx) =
+        new_leader_and_ctx("/tmp/test_worker_reports_failed_push_when_snapshot_cannot_be_loaded");
+    state.init_cluster_metadata(&ctx.membership).await.unwrap();
+
+    let mut state_machine_handler =
+        mock_state_machine_handler_with_snapshot(Some(stub_snapshot_metadata()));
+    state_machine_handler
+        .expect_load_snapshot_data()
+        .returning(|_, _| Err(crate::Error::Fatal("snapshot file unreadable".to_string())));
+    ctx.handlers.state_machine_handler = Arc::new(state_machine_handler);
+
+    ctx.handlers
+        .replication_handler
+        .expect_prepare_batch_requests()
+        .times(1)
+        .returning(|_, _, _, _, _, _| {
+            Ok(crate::replication::PrepareResult {
+                append_requests: vec![],
+                snapshot_targets: vec![2],
+            })
+        });
+
+    let mut transport = MockTransport::new();
+    transport.expect_send_snapshot().times(0);
+    transport.expect_open_replication_stream().returning(|_, _, _, _| {
+        let (tx, _rx) = mpsc::channel(128);
+        let stream = futures::stream::empty().boxed();
+        Ok(crate::ReplicationStream {
+            sender: tx,
+            receiver: stream,
+        })
+    });
+    ctx.transport = Arc::new(transport);
+
+    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    state.process_batch(one_entry_batch(), &internal_event_tx, &ctx).await.unwrap();
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let event = internal_event_rx
+        .try_recv()
+        .expect("SnapshotPushCompleted should arrive even when loading fails");
+    assert!(
+        matches!(
+            event,
+            InternalEvent::SnapshotPushCompleted {
+                peer_id: 2,
+                success: false,
+                ..
+            }
+        ),
+        "expected a failed SnapshotPushCompleted for peer 2, got {event:?}"
+    );
+}
+
 /// Leader's Phase-6 dispatch skips re-sending a `Snapshot` task to a peer that is
 /// already `Snapshot` state — the leader's own bookkeeping is authoritative, no
 /// separate worker-side flag is consulted.
@@ -263,7 +331,7 @@ async fn test_phase6_skips_redispatch_when_snapshot_already_in_flight() {
             })
         });
 
-    let mut transport = MockTransport::<MockTypeConfig>::new();
+    let mut transport = MockTransport::new();
     // Must NEVER be called — the leader-side check must skip dispatch entirely.
     transport.expect_send_snapshot().times(0);
     transport.expect_open_replication_stream().returning(|_, _, _, _| {
@@ -314,8 +382,8 @@ async fn test_phase6_snapshot_dispatch_sets_snapshot_state() {
             })
         });
 
-    let mut transport = MockTransport::<MockTypeConfig>::new();
-    transport.expect_send_snapshot().times(1).returning(|_, _, _, _, _, _| Ok(()));
+    let mut transport = MockTransport::new();
+    transport.expect_send_snapshot().times(1).returning(|_, _, _, _| Ok(()));
     transport.expect_open_replication_stream().returning(|_, _, _, _| {
         let (tx, _rx) = mpsc::channel(128);
         let stream = futures::stream::empty().boxed();
@@ -451,7 +519,7 @@ async fn test_snapshot_completion_success_returns_to_probe_and_allows_append() {
     // later rounds for the same peer — so it must be set up with one transport
     // (and one observed stream) used for the whole test, not swapped out per round.
     let (mut transport, mut append_rx) = open_stream_capturing_appends();
-    transport.expect_send_snapshot().times(1).returning(|_, _, _, _, _, _| Ok(()));
+    transport.expect_send_snapshot().times(1).returning(|_, _, _, _| Ok(()));
     ctx.transport = Arc::new(transport);
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
@@ -533,11 +601,11 @@ async fn test_snapshot_completion_failure_returns_to_probe_with_backoff() {
                 snapshot_targets: vec![2],
             })
         });
-    let mut dispatch_transport = MockTransport::<MockTypeConfig>::new();
+    let mut dispatch_transport = MockTransport::new();
     dispatch_transport
         .expect_send_snapshot()
         .times(1)
-        .returning(|_, _, _, _, _, _| Ok(()));
+        .returning(|_, _, _, _| Ok(()));
     dispatch_transport.expect_open_replication_stream().returning(|_, _, _, _| {
         let (tx, _rx) = mpsc::channel(128);
         let stream = futures::stream::empty().boxed();
@@ -630,8 +698,8 @@ async fn test_backoff_window_blocks_redispatch_even_when_classification_still_re
                 snapshot_targets: vec![2],
             })
         });
-    let mut transport = MockTransport::<MockTypeConfig>::new();
-    transport.expect_send_snapshot().times(1).returning(|_, _, _, _, _, _| Ok(()));
+    let mut transport = MockTransport::new();
+    transport.expect_send_snapshot().times(1).returning(|_, _, _, _| Ok(()));
     transport.expect_open_replication_stream().returning(|_, _, _, _| {
         let (tx, _rx) = mpsc::channel(128);
         let stream = futures::stream::empty().boxed();
@@ -657,7 +725,7 @@ async fn test_backoff_window_blocks_redispatch_even_when_classification_still_re
 
     // Second round: classification still says peer 2 needs a snapshot, but the
     // backoff window from the failure above has not expired yet.
-    let mut transport2 = MockTransport::<MockTypeConfig>::new();
+    let mut transport2 = MockTransport::new();
     transport2.expect_send_snapshot().times(0); // must NOT be called again — still in backoff
     transport2.expect_open_replication_stream().returning(|_, _, _, _| {
         let (tx, _rx) = mpsc::channel(128);
@@ -745,8 +813,8 @@ async fn test_snapshot_push_still_dispatched_to_disconnected_peer() {
     let allow_connect = Arc::new(AtomicBool::new(false));
     let open_attempts = Arc::new(AtomicUsize::new(0));
     let (allow, attempts) = (allow_connect.clone(), open_attempts.clone());
-    let mut transport = MockTransport::<MockTypeConfig>::new();
-    transport.expect_send_snapshot().times(1).returning(|_, _, _, _, _, _| Ok(()));
+    let mut transport = MockTransport::new();
+    transport.expect_send_snapshot().times(1).returning(|_, _, _, _| Ok(()));
     transport.expect_open_replication_stream().returning(move |_, _, _, _| {
         attempts.fetch_add(1, Ordering::SeqCst);
         if !allow.load(Ordering::SeqCst) {

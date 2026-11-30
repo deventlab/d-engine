@@ -590,6 +590,11 @@ mod bootstrap_strategy_tests {
         // Setup mock membership - warmup should be called
         let mut membership = MockMembership::new();
         membership.expect_replication_peers().returning(Vec::new);
+        // The learner asks the voters during discovery, then joins the leader at its address.
+        membership.expect_voters().returning(Vec::new);
+        membership
+            .expect_get_address()
+            .returning(|id| Some(format!("http://127.0.0.1:{}", 8080 + id)));
 
         // Setup mock transport for join_cluster
         let mut transport = MockTransport::new();
@@ -843,6 +848,11 @@ mod bootstrap_strategy_tests {
 
         let mut membership = MockMembership::new();
         membership.expect_replication_peers().returning(Vec::new);
+        // The learner asks the voters during discovery, then joins the leader at its address.
+        membership.expect_voters().returning(Vec::new);
+        membership
+            .expect_get_address()
+            .returning(|id| Some(format!("http://127.0.0.1:{}", 8080 + id)));
 
         let mut transport = MockTransport::new();
         transport

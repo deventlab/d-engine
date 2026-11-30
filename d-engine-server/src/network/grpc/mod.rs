@@ -52,6 +52,23 @@ use tracing::warn;
 
 use crate::Node;
 
+/// The two election RPCs. They carry the same request and response; only the
+/// receiver's Raft loop treats them differently (a pre-vote changes no state).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ElectionRpc {
+    PreVote,
+    Vote,
+}
+
+impl ElectionRpc {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            ElectionRpc::PreVote => "pre_vote",
+            ElectionRpc::Vote => "request_vote",
+        }
+    }
+}
+
 /// RPC server works for RAFT protocol
 /// It mainly listens on two request: Vote RPC Request and Append Entries RPC
 /// Request The server itself knows its peers.

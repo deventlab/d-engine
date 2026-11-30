@@ -7,6 +7,7 @@ use d_engine_core::MockStorageEngine;
 use d_engine_core::MockTypeConfig;
 use d_engine_core::ensure_safe_join;
 use d_engine_proto::common::AddNode;
+use d_engine_proto::common::BatchPromote;
 use d_engine_proto::common::BatchRemove;
 use d_engine_proto::common::MembershipChange;
 use d_engine_proto::common::NodeRole::Candidate;
@@ -14,12 +15,8 @@ use d_engine_proto::common::NodeRole::Follower;
 use d_engine_proto::common::NodeRole::Leader;
 use d_engine_proto::common::NodeRole::Learner;
 use d_engine_proto::common::NodeStatus;
-use d_engine_proto::common::PromoteLearner;
-use d_engine_proto::common::RemoveNode;
 use d_engine_proto::common::membership_change::Change;
-use d_engine_proto::server::cluster::ClusterConfChangeRequest;
 use d_engine_proto::server::cluster::NodeMeta;
-use d_engine_proto::server::cluster::cluster_conf_update_response::ErrorCode;
 use tracing_test::traced_test;
 
 use super::RaftMembership;
@@ -111,57 +108,68 @@ async fn test_update_single_node_case2() {
     assert!(membership.get_node_status(node_id).is_none());
 }
 
+/// A committed batch promotion turns every listed learner into a follower
+/// with the requested status, and leaves the other nodes alone.
 #[tokio::test]
 #[traced_test]
-async fn test_update_multiple_nodes_case1() {
+async fn test_apply_batch_promote_makes_every_listed_learner_a_follower() {
     let membership = create_test_membership();
-    let nodes = vec![4, 5];
 
-    let new_status = NodeStatus::Promotable;
-    let result = membership
-        .update_multiple_nodes(&nodes, |node| {
-            node.status = new_status as i32;
-            Ok(())
-        })
-        .await;
-    assert!(result.is_ok(), "Failed to update multiple nodes");
+    let change = MembershipChange {
+        change: Some(Change::BatchPromote(BatchPromote {
+            node_ids: vec![4, 5],
+            new_status: NodeStatus::Active as i32,
+        })),
+    };
+    membership
+        .apply_config_change(change)
+        .await
+        .expect("batch promote should apply");
 
-    // Verify all nodes were updated
-    for node_id in nodes {
-        let node_status = membership.get_node_status(node_id).unwrap();
+    for node_id in [4, 5] {
+        let node = membership.retrieve_node_meta(node_id).unwrap();
         assert_eq!(
-            node_status,
-            NodeStatus::Promotable,
-            "All nodes should be Promotable"
+            node.role, Follower as i32,
+            "node {node_id} should be a follower"
+        );
+        assert_eq!(
+            node.status,
+            NodeStatus::Active as i32,
+            "node {node_id} should be active"
         );
     }
+    let untouched = membership.retrieve_node_meta(2).unwrap();
+    assert_eq!(untouched.role, Follower as i32);
+    assert_eq!(untouched.status, NodeStatus::Active as i32);
 }
 
+/// A batch promotion that names a node missing from the membership is rejected as a
+/// whole: the nodes listed before the bad id are left untouched too.
 #[tokio::test]
 #[traced_test]
-async fn test_update_multiple_nodes_case2() {
+async fn test_apply_batch_promote_rejects_an_unknown_node() {
     let membership = create_test_membership();
-    let nodes = vec![4, 13];
 
-    let new_status = NodeStatus::Promotable;
-    let result = membership
-        .update_multiple_nodes(&nodes, |node| {
-            node.status = new_status as i32;
-            Ok(())
-        })
-        .await;
-    assert!(result.is_ok(), "Failed to update mixed nodes");
+    let change = MembershipChange {
+        change: Some(Change::BatchPromote(BatchPromote {
+            node_ids: vec![4, 13],
+            new_status: NodeStatus::Active as i32,
+        })),
+    };
+    let result = membership.apply_config_change(change).await;
 
-    // Verify existing node was updated
-    let node4_status = membership.get_node_status(4).unwrap();
-    assert_eq!(
-        node4_status,
-        NodeStatus::Promotable,
-        "Existing node should be updated"
+    assert!(
+        matches!(
+            result,
+            Err(Error::Consensus(ConsensusError::Membership(
+                MembershipError::NoMetadataFoundForNode { node_id: 13 }
+            )))
+        ),
+        "unexpected result: {result:?}"
     );
-
-    // Verify new nodes were created
-    assert!(!membership.contains_node(13), "New node should exist");
+    let node4 = membership.retrieve_node_meta(4).unwrap();
+    assert_eq!(node4.role, Learner as i32, "node 4 must not be promoted");
+    assert_eq!(node4.status, NodeStatus::Promotable as i32);
 }
 
 #[tokio::test]
@@ -312,342 +320,6 @@ async fn test_retrieve_cluster_membership_config() {
 
 #[tokio::test]
 #[traced_test]
-async fn test_update_cluster_conf_from_leader_case1() {
-    // Test AddNode operation
-    let membership = RaftMembership::<MockTypeConfig>::new(1, vec![]);
-    let req = ClusterConfChangeRequest {
-        id: 2,
-        term: 1,
-        version: 0,
-        change: Some(MembershipChange {
-            change: Some(Change::AddNode(AddNode {
-                node_id: 3,
-                address: "127.0.0.1:8080".to_string(),
-                status: NodeStatus::Promotable as i32,
-            })),
-        }),
-    };
-
-    assert!(
-        membership
-            .update_cluster_conf_from_leader(
-                1,       // my_id
-                1,       // my_current_term
-                0,       // current_conf_version
-                Some(2), // current_leader_id
-                &req,
-            )
-            .await
-            .is_ok()
-    );
-    assert!(membership.contains_node(3));
-    assert_eq!(membership.get_cluster_conf_version(), 0); // Version from request
-}
-
-#[tokio::test]
-#[traced_test]
-async fn test_update_cluster_conf_from_leader_case2() {
-    // Test RemoveNode operation
-    let membership = RaftMembership::<MockTypeConfig>::new(
-        1,
-        vec![NodeMeta {
-            id: 3,
-            address: "127.0.0.1:8080".to_string(),
-            role: Follower as i32,
-            status: NodeStatus::Active.into(),
-        }],
-    );
-    let req = ClusterConfChangeRequest {
-        id: 2,
-        term: 1,
-        version: 1,
-        change: Some(MembershipChange {
-            change: Some(Change::RemoveNode(RemoveNode { node_id: 3 })),
-        }),
-    };
-
-    assert!(
-        membership
-            .update_cluster_conf_from_leader(
-                1,       // my_id
-                1,       // my_current_term
-                0,       // current_conf_version
-                Some(2), // current_leader_id
-                &req,
-            )
-            .await
-            .is_ok()
-    );
-    assert!(!membership.contains_node(3));
-    assert_eq!(membership.get_cluster_conf_version(), 1);
-}
-
-#[tokio::test]
-#[traced_test]
-async fn test_update_cluster_conf_from_leader_case3() {
-    // Test PromoteLearner operation
-    let membership = RaftMembership::<MockTypeConfig>::new(
-        1,
-        vec![NodeMeta {
-            id: 3,
-            address: "127.0.0.1:8080".to_string(),
-            role: Learner as i32,
-            status: NodeStatus::Active.into(),
-        }],
-    );
-    let req = ClusterConfChangeRequest {
-        id: 2,
-        term: 1,
-        version: 1,
-        change: Some(MembershipChange {
-            change: Some(Change::Promote(PromoteLearner {
-                node_id: 3,
-                status: NodeStatus::Promotable.into(),
-            })),
-        }),
-    };
-
-    let response = membership
-        .update_cluster_conf_from_leader(
-            1,       // my_id
-            1,       // my_current_term
-            0,       // current_conf_version
-            Some(2), // current_leader_id
-            &req,
-        )
-        .await
-        .expect("should succeed");
-
-    assert!(response.success);
-    assert_eq!(membership.get_role_by_node_id(3).unwrap(), Follower as i32);
-    assert_eq!(membership.get_cluster_conf_version(), 1);
-}
-
-#[tokio::test]
-#[traced_test]
-async fn test_update_cluster_conf_from_leader_case4_conf_invalid_promotion() {
-    // Try to promote non-learner node
-    let membership = RaftMembership::<MockTypeConfig>::new(
-        1,
-        vec![NodeMeta {
-            id: 3,
-            address: "127.0.0.1:8080".to_string(),
-            role: Follower as i32,
-            status: NodeStatus::Active.into(),
-        }],
-    );
-    let req = ClusterConfChangeRequest {
-        id: 2,
-        term: 1,
-        version: 1,
-        change: Some(MembershipChange {
-            change: Some(Change::Promote(PromoteLearner {
-                node_id: 3,
-                status: NodeStatus::Promotable.into(),
-            })),
-        }),
-    };
-
-    let result = membership
-        .update_cluster_conf_from_leader(
-            1,       // my_id
-            1,       // my_current_term
-            0,       // current_conf_version
-            Some(2), // current_leader_id
-            &req,
-        )
-        .await;
-
-    assert!(result.is_err());
-    assert!(matches!(
-        result.unwrap_err(),
-        Error::Consensus(ConsensusError::Membership(
-            MembershipError::InvalidPromotion { .. }
-        ))
-    ));
-}
-
-#[tokio::test]
-#[traced_test]
-async fn test_update_cluster_conf_from_leader_case5_conf_missing_change() {
-    // Test missing change type
-    let membership = RaftMembership::<MockTypeConfig>::new(1, vec![]);
-    let req = ClusterConfChangeRequest {
-        id: 2,
-        term: 1,
-        version: 0,
-        change: None,
-    };
-
-    let result = membership
-        .update_cluster_conf_from_leader(
-            1,       // my_id
-            1,       // my_current_term
-            0,       // current_conf_version
-            Some(2), // current_leader_id
-            &req,
-        )
-        .await;
-
-    println!("Result: {:?}", &result);
-    assert!(result.is_err());
-    assert!(matches!(
-        result.unwrap_err(),
-        Error::Consensus(ConsensusError::Membership(
-            MembershipError::InvalidChangeRequest
-        ))
-    ));
-}
-
-#[tokio::test]
-#[traced_test]
-async fn test_update_cluster_conf_from_leader_case6_conf_version_mismatch() {
-    // Test version mismatch
-    let membership = RaftMembership::<MockTypeConfig>::new(1, vec![]);
-    membership.update_conf_version(5).await; // Set current version to 5
-
-    let req = ClusterConfChangeRequest {
-        id: 2,
-        term: 1,
-        version: 4, // Older version
-        change: Some(MembershipChange {
-            change: Some(Change::AddNode(AddNode {
-                node_id: 3,
-                address: "127.0.0.1:8080".to_string(),
-                status: NodeStatus::Promotable as i32,
-            })),
-        }),
-    };
-
-    let response = membership
-        .update_cluster_conf_from_leader(
-            1,       // my_id
-            1,       // my_current_term
-            5,       // current_conf_version
-            Some(2), // current_leader_id
-            &req,
-        )
-        .await
-        .expect("should return response");
-
-    assert!(!response.success);
-    assert_eq!(response.error_code, ErrorCode::VersionConflict as i32);
-}
-
-#[tokio::test]
-#[traced_test]
-async fn test_batch_remove_nodes() {
-    // Setup cluster with multiple nodes
-    let initial_nodes = vec![
-        NodeMeta {
-            id: 2,
-            address: "127.0.0.1:10001".to_string(),
-            role: Follower as i32,
-            status: NodeStatus::Active as i32,
-        },
-        NodeMeta {
-            id: 3,
-            address: "127.0.0.1:10002".to_string(),
-            role: Follower as i32,
-            status: NodeStatus::Active as i32,
-        },
-        NodeMeta {
-            id: 4,
-            address: "127.0.0.1:10003".to_string(),
-            role: Learner as i32,
-            status: NodeStatus::Promotable as i32,
-        },
-        NodeMeta {
-            id: 5,
-            address: "127.0.0.1:10004".to_string(),
-            role: Learner as i32,
-            status: NodeStatus::Promotable as i32,
-        },
-    ];
-
-    let membership = RaftMembership::<MockTypeConfig>::new(1, initial_nodes);
-    membership.update_conf_version(1).await;
-
-    // Create batch removal request
-    let req = ClusterConfChangeRequest {
-        id: 1, // current leader
-        term: 1,
-        version: 1,
-        change: Some(MembershipChange {
-            change: Some(Change::BatchRemove(BatchRemove {
-                node_ids: vec![3, 4], // Remove follower and learner
-            })),
-        }),
-    };
-
-    // Execute batch removal
-    let response = membership
-        .update_cluster_conf_from_leader(
-            1,       // current node
-            1,       // current term
-            1,       // current conf version
-            Some(1), // current leader
-            &req,
-        )
-        .await
-        .expect("Batch removal should succeed");
-
-    // Verify results
-    assert!(response.success);
-    assert!(!membership.contains_node(3));
-    assert!(!membership.contains_node(4));
-    assert!(membership.contains_node(2));
-    assert!(membership.contains_node(5));
-    assert_eq!(membership.get_cluster_conf_version(), 1);
-}
-
-#[tokio::test]
-#[traced_test]
-async fn test_batch_remove_leader_protection() {
-    // Setup cluster with leader
-    let initial_nodes = vec![
-        NodeMeta {
-            id: 1,
-            address: "127.0.0.1:10000".to_string(),
-            role: Leader as i32,
-            status: NodeStatus::Active as i32,
-        },
-        NodeMeta {
-            id: 2,
-            address: "127.0.0.1:10001".to_string(),
-            role: Follower as i32,
-            status: NodeStatus::Active as i32,
-        },
-    ];
-
-    let membership = RaftMembership::<MockTypeConfig>::new(1, initial_nodes);
-
-    // Attempt to remove leader in batch
-    let req = ClusterConfChangeRequest {
-        id: 1,
-        term: 1,
-        version: 1,
-        change: Some(MembershipChange {
-            change: Some(Change::BatchRemove(BatchRemove {
-                node_ids: vec![1, 2], // Includes leader
-            })),
-        }),
-    };
-
-    let result = membership.update_cluster_conf_from_leader(1, 1, 0, Some(1), &req).await;
-
-    // Should fail with leader protection error
-    assert!(result.is_err());
-    assert!(matches!(
-        result.unwrap_err(),
-        Error::Consensus(ConsensusError::Membership(
-            MembershipError::RemoveNodeIsLeader(1)
-        ))
-    ));
-}
-
-#[tokio::test]
-#[traced_test]
 async fn test_apply_batch_remove_config_change() {
     let membership = RaftMembership::<MockTypeConfig>::new(
         1,
@@ -690,84 +362,6 @@ async fn test_apply_batch_remove_config_change() {
     assert!(!membership.contains_node(3));
     assert!(membership.contains_node(4));
     assert_eq!(membership.get_cluster_conf_version(), 1);
-}
-
-// Add to existing test series
-#[tokio::test]
-#[traced_test]
-async fn test_update_cluster_conf_from_leader_case7_batch_remove() {
-    // Setup cluster
-    let initial_nodes = vec![
-        NodeMeta {
-            id: 2,
-            address: "127.0.0.1:10001".to_string(),
-            role: Follower as i32,
-            status: NodeStatus::Active as i32,
-        },
-        NodeMeta {
-            id: 3,
-            address: "127.0.0.1:10002".to_string(),
-            role: Learner as i32,
-            status: NodeStatus::Promotable as i32,
-        },
-        NodeMeta {
-            id: 4,
-            address: "127.0.0.1:10003".to_string(),
-            role: Follower as i32,
-            status: NodeStatus::Active as i32,
-        },
-    ];
-    let membership = RaftMembership::<MockTypeConfig>::new(1, initial_nodes);
-    membership.update_conf_version(1).await;
-
-    // Batch removal request
-    let req = ClusterConfChangeRequest {
-        id: 1,
-        term: 1,
-        version: 1,
-        change: Some(MembershipChange {
-            change: Some(Change::BatchRemove(BatchRemove {
-                node_ids: vec![3, 4], // Remove learner and follower
-            })),
-        }),
-    };
-
-    let response = membership
-        .update_cluster_conf_from_leader(1, 1, 1, Some(1), &req)
-        .await
-        .expect("Batch remove should succeed");
-
-    assert!(response.success);
-    assert!(!membership.contains_node(3));
-    assert!(!membership.contains_node(4));
-    assert!(membership.contains_node(2));
-    assert_eq!(membership.get_cluster_conf_version(), 1);
-}
-
-#[tokio::test]
-#[traced_test]
-async fn test_update_cluster_conf_from_leader_case8_batch_remove_nonexistent() {
-    // Tests graceful handling of non-existent nodes in batch
-    let membership = RaftMembership::<MockTypeConfig>::new(1, vec![]);
-
-    let req = ClusterConfChangeRequest {
-        id: 1,
-        term: 1,
-        version: 0,
-        change: Some(MembershipChange {
-            change: Some(Change::BatchRemove(BatchRemove {
-                node_ids: vec![99, 100], // Non-existent nodes
-            })),
-        }),
-    };
-
-    let response = membership
-        .update_cluster_conf_from_leader(1, 1, 0, Some(1), &req)
-        .await
-        .expect("Should succeed with no-op");
-
-    assert!(response.success);
-    assert_eq!(membership.get_cluster_conf_version(), 0);
 }
 
 /// This test covers:

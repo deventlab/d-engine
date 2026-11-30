@@ -2,12 +2,9 @@ use std::sync::Arc;
 
 use d_engine_proto::client::WriteCommand;
 use d_engine_proto::common::LogId;
-use d_engine_proto::server::cluster::ClusterConfChangeRequest;
-use d_engine_proto::server::cluster::ClusterConfUpdateResponse;
 use d_engine_proto::server::cluster::ClusterMembership;
 use d_engine_proto::server::cluster::LeaderDiscoveryRequest;
 use d_engine_proto::server::cluster::MetadataRequest;
-use d_engine_proto::server::cluster::cluster_conf_update_response;
 use d_engine_proto::server::election::VoteRequest;
 use d_engine_proto::server::election::VotedFor;
 use d_engine_proto::server::replication::AppendEntriesRequest;
@@ -661,77 +658,6 @@ async fn test_handle_cluster_conf_metadata_request() {
         membership_response.nodes,
         vec![],
         "Should return cluster nodes"
-    );
-}
-
-/// Test: CandidateState handles ClusterConfUpdate successfully
-///
-/// Scenario:
-/// - Candidate receives ClusterConfChangeRequest from leader (id=2)
-/// - Membership update succeeds
-///
-/// Expected:
-/// - Returns success response
-/// - error_code is Unspecified
-///
-/// This validates that Candidate can apply configuration changes from leader.
-///
-/// Original test location:
-/// `d-engine-server/tests/components/raft_role/candidate_state_test.
-/// rs::test_handle_inbound_event_case3`
-#[tokio::test]
-async fn test_handle_cluster_conf_update_success() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let mut context = mock_raft_context("/tmp/test_conf_update", graceful_rx, None);
-
-    // Mock membership to return success
-    let mut membership = MockMembership::new();
-    membership
-        .expect_update_cluster_conf_from_leader()
-        .times(1)
-        .returning(|_, _, _, _, _| {
-            Ok(ClusterConfUpdateResponse {
-                id: 1,
-                term: 1,
-                version: 1,
-                success: true,
-                error_code: cluster_conf_update_response::ErrorCode::Unspecified.into(),
-            })
-        });
-    membership.expect_get_cluster_conf_version().returning(|| 1);
-    context.membership = Arc::new(membership);
-
-    let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
-
-    // Prepare ClusterConfUpdate event
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
-    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-    let inbound_event = InboundEvent::ClusterConfUpdate(
-        ClusterConfChangeRequest {
-            id: 2, // Leader ID
-            term: 1,
-            version: 1,
-            change: None,
-        },
-        resp_tx,
-    );
-
-    // Execute
-    assert!(
-        state
-            .handle_inbound_event(inbound_event, &context, internal_event_tx)
-            .await
-            .is_ok(),
-        "Should handle ClusterConfUpdate event"
-    );
-
-    // Verify: success response
-    let response = resp_rx.recv().await.unwrap().unwrap();
-    assert!(response.success, "Update should succeed");
-    assert_eq!(
-        response.error_code,
-        cluster_conf_update_response::ErrorCode::Unspecified as i32,
-        "Should have no error"
     );
 }
 

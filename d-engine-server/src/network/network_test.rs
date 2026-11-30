@@ -1,26 +1,21 @@
 use tracing_test::traced_test;
 
 use super::*;
-use d_engine_proto::server::cluster::ClusterConfUpdateResponse;
-use d_engine_proto::server::cluster::cluster_conf_update_response::ErrorCode;
+use d_engine_proto::server::election::VoteResponse;
 
 async fn async_ok(
     number: u64
-) -> std::result::Result<tonic::Response<ClusterConfUpdateResponse>, tonic::Status> {
+) -> std::result::Result<tonic::Response<VoteResponse>, tonic::Status> {
     sleep(Duration::from_millis(number)).await;
-    let c = ClusterConfUpdateResponse {
-        id: 1,
+    Ok(tonic::Response::new(VoteResponse {
         term: 1,
-        version: 1,
-        success: true,
-        error_code: ErrorCode::Unspecified.into(),
-    };
-    let response: tonic::Response<ClusterConfUpdateResponse> = tonic::Response::new(c);
-    Ok(response)
+        vote_granted: true,
+        last_log_index: 0,
+        last_log_term: 0,
+    }))
 }
 
-async fn async_err()
--> std::result::Result<tonic::Response<ClusterConfUpdateResponse>, tonic::Status> {
+async fn async_err() -> std::result::Result<tonic::Response<VoteResponse>, tonic::Status> {
     sleep(Duration::from_millis(100)).await;
     Err(tonic::Status::aborted("message"))
 }

@@ -19,7 +19,6 @@ use d_engine_proto::common::NodeRole::Leader;
 use d_engine_proto::common::NodeStatus;
 use d_engine_proto::common::entry_payload::Payload;
 use d_engine_proto::common::membership_change::Change;
-use d_engine_proto::server::cluster::ClusterConfUpdateResponse;
 use d_engine_proto::server::cluster::JoinRequest;
 use d_engine_proto::server::cluster::JoinResponse;
 use d_engine_proto::server::cluster::LeaderDiscoveryResponse;
@@ -1212,46 +1211,6 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
                 }
             }
 
-            InboundEvent::ClusterConfUpdate(cluste_conf_change_request, sender) => {
-                let current_conf_version = ctx.membership().get_cluster_conf_version();
-                debug!(%current_conf_version, ?cluste_conf_change_request,
-                    "handle_inbound_event::InboundEvent::ClusterConfUpdate",
-                );
-
-                // Reject the fake Leader append entries request
-                if my_term >= cluste_conf_change_request.term {
-                    let response = ClusterConfUpdateResponse::higher_term(
-                        my_id,
-                        my_term,
-                        current_conf_version,
-                    );
-
-                    sender.send(Ok(response)).map_err(|e| {
-                        error!("Failed to send: {e:?}");
-                        NetworkError::SingalSendFailed(format!("{:?}", e))
-                    })?;
-                } else {
-                    // Step down as Follower as new Leader found
-                    info!(
-                        "my({}) term < request one, now I will step down to Follower",
-                        my_id
-                    );
-                    //TODO: if there is a bug?  self.update_current_term(vote_request.term);
-                    self.send_become_follower_event(
-                        Some(cluste_conf_change_request.id),
-                        &internal_event_tx,
-                    )?;
-
-                    info!(
-                        "Leader will not process append_entries_request, it should let Follower do it."
-                    );
-                    send_replay_inbound_event(
-                        &internal_event_tx,
-                        InboundEvent::ClusterConfUpdate(cluste_conf_change_request, sender),
-                    )?;
-                }
-            }
-
             InboundEvent::AppendEntries(append_entries_request, senders) => {
                 debug!(
                     "handle_inbound_event::InboundEvent::AppendEntries: {:?}",
@@ -2129,15 +2088,20 @@ impl<T: TypeConfig> LeaderState<T> {
                     debug!(peer_id, "Replication worker exiting: task channel closed");
                     return;
                 }
-                match transport
-                    .open_replication_stream(
-                        peer_id,
-                        membership.clone(),
-                        response_compress_enabled,
-                        send_queue_capacity,
-                    )
-                    .await
-                {
+                let opened = match membership.get_address(peer_id) {
+                    Some(peer_address) => {
+                        transport
+                            .open_replication_stream(
+                                peer_id,
+                                &peer_address,
+                                response_compress_enabled,
+                                send_queue_capacity,
+                            )
+                            .await
+                    }
+                    None => Err(NetworkError::PeerConnectionNotFound(peer_id).into()),
+                };
+                match opened {
                     Ok(s) => {
                         info!(peer_id, "Bidi replication stream established");
                         metrics::counter!(
@@ -2276,7 +2240,12 @@ impl<T: TypeConfig> LeaderState<T> {
                                 let c = snapshot_config.clone();
                                 let tx = internal_event_tx.clone();
                                 tokio::spawn(async move {
-                                    let result = t.send_snapshot(peer_id, metadata, leader_term, smh, m, c).await;
+                                    let result: crate::Result<()> = async {
+                                        let peer_address = m.get_address(peer_id).ok_or(NetworkError::PeerConnectionNotFound(peer_id))?;
+                                        let chunks = smh.load_snapshot_data(metadata, leader_term).await?;
+                                        t.send_snapshot(peer_id, &peer_address, chunks, c).await
+                                    }.await;
+
                                     let success = result.is_ok();
                                     if !success {
                                         warn!(peer_id, "Snapshot push failed: {:?}", result);
