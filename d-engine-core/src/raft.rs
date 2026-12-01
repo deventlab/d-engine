@@ -690,10 +690,7 @@ where
                 last_included_index,
             } => {
                 debug!(%peer_id, %success, ?last_included_index, "SnapshotPushCompleted");
-                // Staleness guard: the snapshot transfer runs in a detached task that can
-                // outlive a leadership change. Only a completion dispatched under the current
-                // term may touch peer progress — a straggler from an earlier term would
-                // otherwise overwrite next_index and silently skip required log entries.
+                // Ignore reports from an earlier term: applying one could skip log entries.
                 if term != self.current_term() {
                     debug!(
                         %peer_id,

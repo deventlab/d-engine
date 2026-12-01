@@ -33,6 +33,7 @@ use futures::StreamExt;
 use parking_lot::Mutex;
 use rand::distr::SampleString;
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tonic::Status;
 use tracing::debug;
@@ -307,6 +308,28 @@ struct ReplicationWorkerHandle {
     /// Earliest time the next snapshot push attempt is allowed (exponential backoff window).
     /// `None` means no active backoff — the next heartbeat may attempt immediately.
     snapshot_next_retry_at: Option<Instant>,
+}
+
+/// Reports how a snapshot push ended when dropped. A push cancelled because its worker
+/// exited or died still reports, as a failure: only this report moves the peer out of the
+/// Snapshot state, in which the leader sends it nothing.
+struct SnapshotPushReport {
+    internal_event_tx: mpsc::UnboundedSender<InternalEvent>,
+    peer_id: u32,
+    term: u64,
+    last_included_index: Option<u64>,
+    success: bool,
+}
+
+impl Drop for SnapshotPushReport {
+    fn drop(&mut self) {
+        let _ = self.internal_event_tx.send(InternalEvent::SnapshotPushCompleted {
+            peer_id: self.peer_id,
+            success: self.success,
+            term: self.term,
+            last_included_index: self.last_included_index,
+        });
+    }
 }
 
 /// Leader node's state in Raft consensus algorithm.
@@ -1907,6 +1930,10 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
             if self.replication_workers.remove(removed_id).is_some() {
                 debug!("Dropped replication worker for removed peer {}", removed_id);
             }
+            // A peer added back under the same id must start fresh, not inherit a
+            // Snapshot state or a full send window from before its removal.
+            self.peer_replication_state.remove(removed_id);
+            self.in_flight.remove(removed_id);
         }
 
         Ok(())
@@ -2025,13 +2052,13 @@ impl<T: TypeConfig> LeaderState<T> {
     /// Worker loop: pipeline replication for one peer.
     ///
     /// Handles two task types:
-    ///   - `Append`: send AppendEntries RPC (skipped while snapshot is in progress)
-    ///   - `Snapshot`: push latest snapshot to a lagging peer.
+    ///   - `Append`: send AppendEntries over the stream.
+    ///   - `Snapshot`: push the latest snapshot to a lagging peer, beside the stream.
     ///
-    /// Snapshot dedup: `snapshot_push_in_progress` is set when a snapshot is spawned and
-    /// cleared when it completes.  While true, duplicate `Snapshot` tasks and stale
-    /// `Append` tasks (whose prev_log indices are meaningless before the snapshot
-    /// base is installed) are discarded.
+    /// The worker owns its snapshot pushes: they survive a stream reconnect and are
+    /// cancelled when the worker exits. The leader, not the worker, prevents duplicates:
+    /// while a peer is in the Snapshot state it is sent neither another `Snapshot` task
+    /// nor `Append` tasks.
     async fn run_replication_worker(
         peer_id: u32,
         mut task_rx: mpsc::UnboundedReceiver<ReplicationTask>,
@@ -2068,6 +2095,11 @@ impl<T: TypeConfig> LeaderState<T> {
             "core.raft.replication.rpc_round_trip_ms",
             "peer_id" => peer_id.to_string()
         );
+
+        // Snapshot pushes to this peer. Kept outside the reconnect loop so a broken
+        // replication stream does not stop them; dropped when the worker exits, which
+        // cancels them (peer removed or leader stepped down).
+        let mut snapshot_pushes = JoinSet::new();
 
         // Open persistent bidi stream with backoff reconnection
         loop {
@@ -2122,9 +2154,6 @@ impl<T: TypeConfig> LeaderState<T> {
             let stream_sender = stream.sender;
             let mut stream_receiver = stream.receiver;
 
-            // Flag set by the main loop below when the stream becomes unusable — either
-            // because recv_handle terminated (EOF or error) or because a send failed.
-            let stream_broken = Arc::new(AtomicBool::new(false));
             // Spawn recv task to monitor ACKs and detect stream disconnection
             let recv_internal_event_tx = internal_event_tx.clone();
             let recv_rtt_sample_pending = rtt_sample_pending.clone();
@@ -2165,16 +2194,11 @@ impl<T: TypeConfig> LeaderState<T> {
                     biased;
                     _ = &mut recv_handle => {
                         debug!(peer_id, "Replication stream receiver exited, reconnecting");
-                        stream_broken.store(true, Ordering::Release);
                         let _ = internal_event_tx.send(InternalEvent::PeerStreamError { peer_id });
                         break;
                     }
                     task = task_rx.recv() => {
                         let Some(task) = task else { break };
-                        if stream_broken.load(Ordering::Acquire) {
-                            debug!(peer_id, "Stream broken detected, reconnecting...");
-                            break;
-                        }
 
                         match task {
                             ReplicationTask::Append(request, enqueued_at) => {
@@ -2212,7 +2236,6 @@ impl<T: TypeConfig> LeaderState<T> {
                                     .increment(1);
                                     warn!(peer_id, ?err, "Bidi stream send failed (closed or buffer full), demoting peer and reconnecting");
 
-                                    stream_broken.store(true, Ordering::Release);
                                     let _ =
                                         internal_event_tx.send(InternalEvent::PeerStreamError { peer_id });
                                     break;
@@ -2229,24 +2252,32 @@ impl<T: TypeConfig> LeaderState<T> {
                                 let smh = state_machine_handler.clone();
                                 let m = membership.clone();
                                 let c = snapshot_config.clone();
-                                let tx = internal_event_tx.clone();
-                                tokio::spawn(async move {
+                                let report = SnapshotPushReport {
+                                    internal_event_tx: internal_event_tx.clone(),
+                                    peer_id,
+                                    term: leader_term,
+                                    last_included_index,
+                                    success: false,
+                                };
+
+                                // Release the results of pushes that already ended.
+                                while snapshot_pushes.try_join_next().is_some() {}
+                                snapshot_pushes.spawn(async move {
+                                    // Move the whole report in: the block only names
+                                    // `report.success`, so it would capture just that field and
+                                    // drop `report` here, reporting a failure at once.
+                                    let mut report = report;
                                     let result: crate::Result<()> = async {
                                         let peer_address = m.get_address(peer_id).ok_or(NetworkError::PeerConnectionNotFound(peer_id))?;
                                         let chunks = smh.load_snapshot_data(metadata, leader_term).await?;
                                         t.send_snapshot(peer_id, &peer_address, chunks, c).await
                                     }.await;
 
-                                    let success = result.is_ok();
-                                    if !success {
+                                    report.success = result.is_ok();
+                                    if !report.success {
                                         warn!(peer_id, "Snapshot push failed: {:?}", result);
                                     }
-                                    let _ = tx.send(InternalEvent::SnapshotPushCompleted {
-                                        peer_id,
-                                        success,
-                                        term: leader_term,
-                                        last_included_index,
-                                    });
+                                    // `report` is dropped here and sends the completion.
                                 });
                             }
                         }
@@ -3623,8 +3654,8 @@ impl<T: TypeConfig> LeaderState<T> {
         }
 
         // Phase 6: trigger snapshot push for peers behind the purge boundary.
-        // Each peer has a dedicated worker with a `snapshot_push_in_progress` flag that
-        // prevents duplicate transfers when multiple heartbeats arrive before completion.
+        // A peer already in the Snapshot state is skipped, so heartbeats arriving before
+        // the push completes do not start a second transfer.
         // Peers within an active backoff window (after consecutive failures) are skipped
         // to protect the leader from repeatedly pushing to unreachable peers.
         if !requests.snapshot_targets.is_empty() {
@@ -4555,3 +4586,7 @@ mod replicate_unbounded_dispatch_test;
 #[cfg(test)]
 #[path = "leader_state_test/heartbeat_scenarios_test.rs"]
 mod heartbeat_scenarios_test;
+
+#[cfg(test)]
+#[path = "leader_state_test/snapshot_push_lifecycle_test.rs"]
+mod snapshot_push_lifecycle_test;

@@ -98,15 +98,16 @@ pub enum InternalEvent {
     },
 
     /// Snapshot push result from a per-follower ReplicationWorker back to the Raft loop.
-    /// Emitted after `transport.send_snapshot` completes (success or failure).
-    /// Leader uses this to clear the per-worker `snapshot_in_progress` flag if needed.
+    /// Emitted once per push: when it ends, or as a failure when it is cancelled.
+    /// The leader uses it to move the peer out of the Snapshot state.
     SnapshotPushCompleted {
         peer_id: u32,
         success: bool,
-        /// The leader term this transfer was dispatched under. The detached snapshot
-        /// task can outlive a leadership change, so the handler drops completions
-        /// whose term no longer matches the current one — a stale completion would
-        /// otherwise overwrite the peer's current progress and skip log entries.
+        /// The leader term this transfer was dispatched under. A push cancelled by a
+        /// step-down still reports, and the report can arrive after a new term has begun,
+        /// so the handler drops completions whose term no longer matches the current one —
+        /// a stale completion would otherwise overwrite the peer's current progress and
+        /// skip log entries.
         term: u64,
         /// The snapshot's own last-included index (its fixed boundary at creation
         /// time), used to seed the peer's next_index. Deliberately NOT the leader's
