@@ -894,9 +894,6 @@ pub struct ZombieConfig {
     #[serde(default = "default_zombie_threshold")]
     pub threshold: u32,
 
-    #[serde(default = "default_zombie_purge_interval")]
-    pub purge_interval: Duration,
-
     /// Grace period after startup during which repeated connection failures.
     #[serde(default = "default_zombie_startup_grace")]
     pub startup_grace: Duration,
@@ -906,7 +903,6 @@ impl Default for ZombieConfig {
     fn default() -> Self {
         Self {
             threshold: default_zombie_threshold(),
-            purge_interval: default_zombie_purge_interval(),
             startup_grace: default_zombie_startup_grace(),
         }
     }
@@ -915,11 +911,6 @@ impl Default for ZombieConfig {
 fn default_zombie_threshold() -> u32 {
     3
 }
-// 30 seconds
-fn default_zombie_purge_interval() -> Duration {
-    Duration::from_secs(30)
-}
-
 fn default_zombie_startup_grace() -> Duration {
     Duration::from_secs(20)
 }

@@ -428,18 +428,6 @@ impl<T: TypeConfig> RaftRole<T> {
         self.state_mut().init_peers_next_index_and_match_index(last_entry_id, peer_ids)
     }
 
-    pub(crate) async fn handle_zombie_detected(
-        &mut self,
-        node_id: u32,
-        internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-        ctx: &RaftContext<T>,
-    ) -> Result<()>
-    where
-        T: TypeConfig,
-    {
-        self.state_mut().handle_zombie_detected(node_id, internal_event_tx, ctx).await
-    }
-
     pub(crate) fn handle_snapshot_push_completed(
         &mut self,
         peer_id: u32,

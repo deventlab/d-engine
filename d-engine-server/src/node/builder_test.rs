@@ -17,6 +17,7 @@ use tracing_test::traced_test;
 
 use crate::FileStateMachine;
 use crate::FileStorageEngine;
+use crate::network::grpc::grpc_transport::GrpcTransport;
 use crate::node::NodeBuilder;
 use crate::node::RaftTypeConfig;
 use crate::test_utils::insert_raft_log;
@@ -113,10 +114,8 @@ async fn test_build_creates_node() {
     .state_machine(file_sm)
     .storage_engine(Arc::new(MockStorageEngine::with_id(
         "builder_test_build_creates_node".into(),
-    )))
-    .build()
-    .await
-    .expect("build should succeed");
+    )));
+    let builder = with_grpc_transport(builder).build().await.expect("build should succeed");
 
     // Verify that the node instance is generated
     assert!(builder.node.is_some());
@@ -151,15 +150,13 @@ async fn test_build_purges_a_raft_log_that_disagrees_with_the_state_machine() {
     );
 
     let (_shutdown_tx, shutdown_rx) = watch::channel(());
-    NodeBuilder::<FileStorageEngine, FileStateMachine>::new_from_db_path(
+    let builder = NodeBuilder::<FileStorageEngine, FileStateMachine>::new_from_db_path(
         temp_dir.path().join("db_path").to_str().unwrap(),
         shutdown_rx,
     )
     .state_machine(file_sm)
-    .storage_engine(storage_engine.clone())
-    .build()
-    .await
-    .expect("build should succeed");
+    .storage_engine(storage_engine.clone());
+    with_grpc_transport(builder).build().await.expect("build should succeed");
 
     for index in 1..=9 {
         assert!(
@@ -352,5 +349,43 @@ fn test_node_config_setter_syncs_node_id() {
     assert_eq!(
         builder.node_config.cluster.node_id, 7,
         "node_config() setter must sync node_id into both node_config and internal node_id field"
+    );
+}
+
+/// `build()` needs a transport; production gets the gRPC one from `start()`.
+fn with_grpc_transport<SE, SM>(builder: NodeBuilder<SE, SM>) -> NodeBuilder<SE, SM>
+where
+    SE: StorageEngine + std::fmt::Debug,
+    SM: StateMachine + std::fmt::Debug,
+{
+    let transport = GrpcTransport::new(builder.node_id, builder.node_config.clone());
+    builder.transport(transport)
+}
+
+/// `build()` works with any transport, so it cannot pick one: a builder without a transport
+/// must fail instead of silently falling back to gRPC.
+#[tokio::test]
+async fn test_build_without_a_transport_fails() {
+    let (_shutdown_tx, shutdown_rx) = watch::channel(());
+    let temp_dir = tempdir().unwrap();
+    let file_sm = FileStateMachine::new(temp_dir.path().join("sm")).await.expect("create file sm");
+
+    let result = NodeBuilder::<MockStorageEngine, FileStateMachine>::new_from_db_path(
+        temp_dir.path().to_str().unwrap(),
+        shutdown_rx,
+    )
+    .state_machine(file_sm)
+    .storage_engine(Arc::new(MockStorageEngine::with_id(
+        "builder_test_build_without_a_transport_fails".into(),
+    )))
+    .build()
+    .await;
+
+    assert!(
+        matches!(
+            result,
+            Err(Error::System(d_engine_core::SystemError::NodeStartFailed(ref msg))) if msg.contains("transport")
+        ),
+        "expected NodeStartFailed about the missing transport"
     );
 }

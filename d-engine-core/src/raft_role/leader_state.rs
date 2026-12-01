@@ -640,15 +640,6 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
         Ok(())
     }
 
-    async fn handle_zombie_detected(
-        &mut self,
-        node_id: u32,
-        internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-        ctx: &RaftContext<T>,
-    ) -> Result<()> {
-        self.handle_zombie_node(node_id, internal_event_tx, ctx).await
-    }
-
     fn handle_snapshot_push_completed(
         &mut self,
         peer_id: u32,
@@ -3763,36 +3754,6 @@ impl<T: TypeConfig> LeaderState<T> {
                 error!(node_id, ?e, "Failed to handle stale learner");
             }
         }
-
-        Ok(())
-    }
-
-    /// Handle a ZombieDetected signal from the health monitor.
-    ///
-    /// Emits a warning log only. Membership removal is a high-risk operation that
-    /// must not be automated: a node that fails N connection attempts may simply be
-    /// restarting, and an incorrect BatchRemove would permanently eject it from the
-    /// cluster. Upper-layer tooling or operators should act on these warnings.
-    pub async fn handle_zombie_node(
-        &mut self,
-        node_id: u32,
-        _internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-        ctx: &RaftContext<T>,
-    ) -> Result<()> {
-        let status = ctx.membership().get_node_status(node_id);
-
-        if status.is_none() {
-            debug!(node_id, "Zombie signal ignored: node not in cluster");
-            return Ok(());
-        }
-
-        // Factual, not prescriptive: this crate doesn't presume an operator is watching
-        // stdout or what the right response is. See #428.
-        warn!(
-            node_id,
-            ?status,
-            "Peer unreachable after repeated connection failures"
-        );
 
         Ok(())
     }

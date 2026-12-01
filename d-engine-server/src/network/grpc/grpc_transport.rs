@@ -26,7 +26,6 @@ use d_engine_proto::server::storage::SnapshotChunk;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use futures::stream::FuturesUnordered;
-use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::codec::CompressionEncoding;
@@ -50,8 +49,7 @@ use super::ElectionRpc;
 
 /// Sends Raft RPCs to peers over gRPC.
 ///
-/// Owns everything about reaching a peer: the cached connections and the count of
-/// failed RPCs per peer that decides when a peer is reported as a zombie.
+/// Owns everything about reaching a peer: the cached connections and the count of failed RPCs per peer.
 pub struct GrpcTransport {
     pub(crate) my_id: u32,
 
@@ -60,9 +58,8 @@ pub struct GrpcTransport {
     /// Open connections, reused across RPCs; keyed by peer and connection type.
     pub(crate) connection_cache: ConnectionCache,
 
-    /// Shared with the node builder, which drops a zombie signal once the peer has
-    /// recovered.
-    pub(crate) health_monitor: Arc<RaftHealthMonitor>,
+    /// Counts consecutive failed RPCs per peer.
+    pub(crate) health_monitor: RaftHealthMonitor,
 }
 
 #[async_trait]
@@ -359,13 +356,12 @@ impl Transport for GrpcTransport {
         }
         let response = match client.stream_append_entries(tonic::Request::new(req_stream)).await {
             Ok(r) => {
-                // TCP handshake confirmed: reset failure counter to prevent false zombie signals.
                 self.health_monitor.record_success(peer_id).await;
                 r
             }
             Err(e) => {
                 // Actual TCP failure: drop the stale connection so the next attempt opens a
-                // fresh one, and count the failure so zombie detection can fire.
+                // fresh one, and toward the unreachable-peer warning
                 self.on_peer_stream_failed(peer_id).await;
                 return Err(NetworkError::TonicStatusError(Box::new(e)).into());
             }
@@ -381,27 +377,25 @@ impl Transport for GrpcTransport {
 }
 
 impl GrpcTransport {
-    /// Returns the transport and the receiver of zombie signals: the id of a peer whose
-    /// RPCs failed `raft.membership.zombie.threshold` times in a row.
     pub(crate) fn new(
         node_id: u32,
         config: RaftNodeConfig,
-    ) -> (Self, mpsc::Receiver<u32>) {
+    ) -> Self {
         let zombie = &config.raft.membership.zombie;
-        let (health_monitor, zombie_rx) =
-            RaftHealthMonitor::new_with_grace(zombie.threshold, zombie.startup_grace);
-        let transport = Self {
+
+        Self {
             my_id: node_id,
             connection_cache: ConnectionCache::new(config.network.clone()),
-            health_monitor: Arc::new(health_monitor),
+            health_monitor: RaftHealthMonitor::new_with_grace(
+                zombie.threshold,
+                zombie.startup_grace,
+            ),
             config,
-        };
-        (transport, zombie_rx)
+        }
     }
 
     /// Called when a peer's replication stream breaks. Drops the cached connections to
-    /// the peer, so the next attempt opens a fresh one, and counts a failure toward
-    /// zombie detection.
+    /// the peer, so the next attempt opens a fresh one, and counts a failure toward the unreachable-peer warning.
     pub(crate) async fn on_peer_stream_failed(
         &self,
         node_id: u32,
@@ -473,8 +467,8 @@ impl GrpcTransport {
 
     /// Returns a connection to `node_id`, reusing the cached one if `addr` is unchanged.
     ///
-    /// A missing address or a failed connection counts as one failure toward zombie
-    /// detection. A successful connection does not reset the count: tonic connects
+    /// A missing address or a failed connection counts as one failure toward the
+    /// unreachable-peer warning. A successful connection does not reset the count: tonic connects
     /// lazily, so only an RPC result says the peer is healthy.
     pub(crate) async fn get_peer_channel(
         &self,
@@ -495,7 +489,7 @@ impl GrpcTransport {
 
     /// Fetches (or creates) the cached channel for `node_id`, evicting the cache
     /// entry if the attempt fails. No health-monitor side effects — callers that
-    /// need zombie-detection tracking wrap this (see `get_peer_channel`).
+    /// need failure counting wrap this (see `get_peer_channel`).
     async fn get_or_create_channel(
         &self,
         node_id: u32,

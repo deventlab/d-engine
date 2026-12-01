@@ -48,7 +48,7 @@ fn transport_with_channels(
     my_id: u32,
     channels: HashMap<(u32, ConnectionType), Channel>,
 ) -> GrpcTransport {
-    let (transport, _zombie_rx) = GrpcTransport::new(my_id, RaftNodeConfig::default());
+    let transport = GrpcTransport::new(my_id, RaftNodeConfig::default());
     for ((peer_id, conn_type), channel) in channels {
         transport.connection_cache.cache.insert(
             (peer_id, conn_type),

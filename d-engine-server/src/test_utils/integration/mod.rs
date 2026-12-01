@@ -232,7 +232,7 @@ pub fn setup_raft_components(
         id,
         raft_log: buffered_raft_log,
         state_machine,
-        transport: Arc::new(GrpcTransport::new(id, node_config_clone.clone()).0),
+        transport: Arc::new(GrpcTransport::new(id, node_config_clone.clone())),
         membership: Arc::new(RaftMembership::new(
             id,
             arc_node_config.cluster.initial_cluster.clone(),

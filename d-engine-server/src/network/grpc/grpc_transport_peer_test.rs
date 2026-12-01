@@ -8,7 +8,6 @@ use d_engine_core::Transport;
 use d_engine_proto::common::NodeRole::Follower;
 use d_engine_proto::common::NodeStatus;
 use d_engine_proto::server::cluster::NodeMeta;
-use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tracing_test::traced_test;
 
@@ -18,7 +17,7 @@ use crate::test_utils::MockNode;
 use crate::test_utils::MockRpcService;
 use crate::utils::net::address_str;
 
-fn transport(config: RaftNodeConfig) -> (GrpcTransport, mpsc::Receiver<u32>) {
+fn transport(config: RaftNodeConfig) -> GrpcTransport {
     GrpcTransport::new(1, config)
 }
 
@@ -58,16 +57,16 @@ fn has_cached(
 mod peer_health {
     use super::*;
 
-    /// Failing to connect counts toward zombie detection, and the peer is reported once the
-    /// count reaches the threshold. A connection that does open does not clear the count:
-    /// only an RPC result says the peer is healthy.
+    /// Failing to connect counts toward the unreachable-peer warning, which is logged once
+    /// the count reaches the threshold. A connection that does open does not clear the
+    /// count: only an RPC result says the peer is healthy.
     #[tokio::test]
     #[traced_test]
-    async fn test_connect_failures_reach_zombie_threshold_and_connecting_does_not_reset() {
+    async fn test_connect_failures_reach_the_warning_threshold_and_connecting_does_not_reset() {
         let mut config = RaftNodeConfig::default();
         config.raft.membership.zombie.threshold = 2;
         config.raft.membership.zombie.startup_grace = Duration::ZERO;
-        let (transport, mut zombie_rx) = transport(config);
+        let transport = transport(config);
         let dead = address_str(&format!("127.0.0.1:{}", closed_port()));
 
         let channel = transport.get_peer_channel(100, ConnectionType::Control, &dead).await;
@@ -78,9 +77,8 @@ mod peer_health {
         );
 
         transport.get_peer_channel(100, ConnectionType::Control, &dead).await;
-        assert_eq!(
-            zombie_rx.try_recv().ok(),
-            Some(100),
+        assert!(
+            logs_contain("Peer unreachable after repeated connection failures"),
             "the second failure reaches the threshold and reports node 100"
         );
 
@@ -95,14 +93,14 @@ mod peer_health {
     }
 
     /// When a replication stream breaks, its cached connections are dropped, so the next
-    /// attempt opens a fresh one, and the break counts toward zombie detection.
+    /// attempt opens a fresh one, and the break counts as a failure of the peer.
     #[tokio::test]
     #[traced_test]
     async fn test_stream_failure_evicts_cached_connections_and_counts_a_failure() {
         let mut config = RaftNodeConfig::default();
         config.raft.membership.zombie.threshold = 1;
         config.raft.membership.zombie.startup_grace = Duration::ZERO;
-        let (transport, mut zombie_rx) = transport(config);
+        let transport = transport(config);
         let (live, _stop) = live_peer().await;
 
         let channel =
@@ -116,7 +114,10 @@ mod peer_health {
             !has_cached(&transport, 200),
             "every cached connection to node 200 must be dropped"
         );
-        assert_eq!(zombie_rx.try_recv().ok(), Some(200));
+        assert!(
+            logs_contain("Peer unreachable after repeated connection failures"),
+            "with threshold 1, the break alone reports node 200"
+        );
     }
 }
 
@@ -127,7 +128,7 @@ mod pre_warm {
     #[tokio::test]
     #[traced_test]
     async fn test_pre_warm_opens_every_connection_type_to_every_peer() {
-        let (transport, _zombie_rx) = transport(RaftNodeConfig::default());
+        let transport = transport(RaftNodeConfig::default());
         let (a, _stop_a) = live_peer().await;
         let (b, _stop_b) = live_peer().await;
 
@@ -150,7 +151,7 @@ mod pre_warm {
     /// open a new connection.
     #[tokio::test]
     async fn test_pre_warmed_connection_is_reused_by_later_rpcs() {
-        let (transport, _zombie_rx) = transport(RaftNodeConfig::default());
+        let transport = transport(RaftNodeConfig::default());
         let (raw, _stop) = live_peer().await;
 
         transport.pre_warm_connections(vec![voter(2, raw.clone())]).await.unwrap();
@@ -168,7 +169,7 @@ mod pre_warm {
     #[tokio::test]
     #[traced_test]
     async fn test_pre_warm_skips_unreachable_peer() {
-        let (transport, _zombie_rx) = transport(RaftNodeConfig::default());
+        let transport = transport(RaftNodeConfig::default());
         let (a, _stop_a) = live_peer().await;
         let (b, _stop_b) = live_peer().await;
         let dead = format!("127.0.0.1:{}", closed_port());
@@ -192,7 +193,7 @@ mod pre_warm {
     #[tokio::test]
     #[traced_test]
     async fn test_pre_warm_without_peers_succeeds() {
-        let (transport, _zombie_rx) = transport(RaftNodeConfig::default());
+        let transport = transport(RaftNodeConfig::default());
 
         transport.pre_warm_connections(vec![]).await.unwrap();
 
@@ -228,7 +229,7 @@ mod cluster_ready {
                 status: NodeStatus::Active.into(),
             })
             .collect();
-        let (transport, _zombie_rx) = transport(config);
+        let transport = transport(config);
 
         // Create mock services for peers
         for &id in &peer_ids {
@@ -265,7 +266,7 @@ mod cluster_ready {
             role: Follower as i32,
             status: NodeStatus::Active.into(),
         }];
-        let (transport, _zombie_rx) = transport(config);
+        let transport = transport(config);
 
         let result = transport.check_cluster_is_ready(voters.clone()).await;
         assert!(result.is_err(), "Should return error for unreachable peer");
@@ -286,7 +287,7 @@ mod cluster_ready {
             role: Follower as i32,
             status: NodeStatus::Active.into(),
         }];
-        let (transport, _zombie_rx) = transport(config);
+        let transport = transport(config);
 
         let result = transport.check_cluster_is_ready(voters.clone()).await;
         println!("Result: {:?}", &result);
@@ -313,7 +314,7 @@ mod cluster_ready {
                 status: NodeStatus::Active.into(),
             })
             .collect();
-        let (transport, _zombie_rx) = transport(config);
+        let transport = transport(config);
 
         // Create mock services with different responses
         for id in peer_ids.iter() {
@@ -368,7 +369,7 @@ mod cluster_ready {
             silent.push(listener);
         }
         let mut voters: Vec<NodeMeta> = nodes;
-        let (transport, _zombie_rx) = transport(config);
+        let transport = transport(config);
         let mut stops = Vec::new();
         for (i, healthy) in peers_healthy.iter().enumerate() {
             let (tx, rx) = oneshot::channel::<()>();
@@ -556,7 +557,7 @@ mod cluster_ready {
             role: Follower as i32,
             status: NodeStatus::Active.into(),
         }];
-        let (transport, _zombie_rx) = transport(config);
+        let transport = transport(config);
 
         let start = Instant::now();
         let result = tokio::time::timeout(
@@ -594,7 +595,7 @@ mod cluster_ready {
             role: Follower as i32,
             status: NodeStatus::Active.into(),
         }];
-        let (transport, _zombie_rx) = transport(config);
+        let transport = transport(config);
 
         let start = Instant::now();
         let result = transport.check_cluster_is_ready(voters.clone()).await;
@@ -619,7 +620,7 @@ mod forget_peer {
     #[tokio::test]
     #[traced_test]
     async fn test_forget_peer_drops_only_that_peers_connections() {
-        let (transport, _zombie_rx) = transport(RaftNodeConfig::default());
+        let transport = transport(RaftNodeConfig::default());
         let (a, _stop_a) = live_peer().await;
         let (b, _stop_b) = live_peer().await;
         transport.pre_warm_connections(vec![voter(2, a), voter(3, b)]).await.unwrap();
@@ -640,7 +641,7 @@ mod forget_peer {
     /// Forgetting a peer the transport never talked to is a no-op.
     #[tokio::test]
     async fn test_forget_peer_for_an_unknown_peer_is_a_no_op() {
-        let (transport, _zombie_rx) = transport(RaftNodeConfig::default());
+        let transport = transport(RaftNodeConfig::default());
 
         transport.forget_peer(42);
 

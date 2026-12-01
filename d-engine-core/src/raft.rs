@@ -683,16 +683,6 @@ where
                     leader.handle_peer_stream_error(peer_id);
                 }
             }
-            InternalEvent::ZombieDetected(node_id) => {
-                debug!(%node_id, "ZombieDetected: forwarding to leader for BatchRemove");
-                if let Err(e) = self
-                    .role
-                    .handle_zombie_detected(node_id, &self.internal_event_tx, &self.ctx)
-                    .await
-                {
-                    error!(%node_id, ?e, "handle_zombie_detected failed");
-                }
-            }
             InternalEvent::SnapshotPushCompleted {
                 peer_id,
                 success,
