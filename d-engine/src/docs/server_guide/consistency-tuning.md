@@ -8,7 +8,7 @@ All read consistency settings are in your server's `config.toml`:
 
 ```toml
 [raft.read_consistency]
-default_policy = "LeaseRead"
+default_policy = "LinearizableRead"
 lease_duration_ms = 250
 allow_client_override = true
 ```
@@ -19,14 +19,14 @@ allow_client_override = true
 
 **Type**: `"LinearizableRead" | "LeaseRead" | "EventualConsistency"`
 
-**Default**: `"LeaseRead"`
+**Default**: `"LinearizableRead"`
 
 The consistency policy applied when clients don't specify one explicitly.
 
 **Recommendations**:
 
-- **Production systems**: `"LeaseRead"` (balanced performance and consistency)
-- **Financial/critical systems**: `"LinearizableRead"` (strictest guarantees)
+- **Most systems**: `"LinearizableRead"` (the default; strictest guarantees)
+- **Read-heavy, latency-sensitive systems**: `"LeaseRead"` (faster leader reads; requires bounded clock drift between nodes)
 - **Analytics/monitoring**: `"EventualConsistency"` (maximum throughput)
 
 ### `lease_duration_ms`
@@ -43,6 +43,7 @@ How long the leader considers its lease valid after a successful heartbeat quoru
 - **Lower values**: more conservative; more sensitive to heartbeat jitter
 
 **Valid range** (both constraints are enforced by `RaftConfig::validate()`):
+
 - Lower bound: `lease_duration_ms ≥ 2 × heartbeat_interval` (with default 100ms heartbeat: ≥ 200ms)
 - Upper bound: `lease_duration_ms < election_timeout_min` (default: < 500ms)
 
@@ -54,7 +55,7 @@ How long the leader considers its lease valid after a successful heartbeat quoru
 
 Whether clients can specify per-request consistency policies that override `default_policy`.
 
-- `true`: mixed workloads (e.g., most reads use LeaseRead, critical ops use LinearizableRead)
+- `true`: mixed workloads (e.g., most reads use LinearizableRead, latency-sensitive reads use LeaseRead)
 - `false`: uniform consistency enforced — client-specified policies are ignored
 
 ## Tuning by Deployment Scenario
@@ -92,7 +93,7 @@ allow_client_override = true  # allow critical reads to override
 - Reads served from local state machine on any node (leader or follower)
 - Sub-millisecond latency
 
-### Scenario 3: Production Web Service (Recommended)
+### Scenario 3: Read-Heavy Web Service
 
 **Priority**: Balanced
 
@@ -107,6 +108,7 @@ allow_client_override = true  # mixed workload support
 
 - Strong consistency with low latency
 - Clients can use LinearizableRead for critical operations
+- Requires bounded clock drift between nodes (see clock requirements below)
 
 ### Scenario 4: Unstable Network Environment
 
@@ -155,12 +157,12 @@ Most cloud providers offer time synchronization services:
 
 ## Performance Impact Summary
 
-| Configuration                                              | Read Latency (p50) | Throughput | Clock Dependency |
-| ---------------------------------------------------------- | ------------------ | ---------- | ---------------- |
-| `default_policy = "LinearizableRead"`                      | 2.1ms              | Baseline   | None             |
-| `default_policy = "LeaseRead"`, `lease_duration_ms = 250`  | 0.3ms              | ~7x        | Low (NTP)        |
-| `default_policy = "LeaseRead"`, `lease_duration_ms = 400`  | 0.2ms              | ~8x        | Medium           |
-| `default_policy = "EventualConsistency"`                   | 0.1ms              | ~20x       | None             |
+| Configuration                                             | Read Latency (p50) | Throughput | Clock Dependency |
+| --------------------------------------------------------- | ------------------ | ---------- | ---------------- |
+| `default_policy = "LinearizableRead"`                     | 2.1ms              | Baseline   | None             |
+| `default_policy = "LeaseRead"`, `lease_duration_ms = 250` | 0.3ms              | ~7x        | Low (NTP)        |
+| `default_policy = "LeaseRead"`, `lease_duration_ms = 400` | 0.2ms              | ~8x        | Medium           |
+| `default_policy = "EventualConsistency"`                  | 0.1ms              | ~20x       | None             |
 
 _Measured on 3-node cluster, AWS same-region._
 
