@@ -328,6 +328,7 @@ impl Transport for GrpcTransport {
         peer_id: u32,
     ) {
         self.connection_cache.remove_node(peer_id);
+        self.health_monitor.failure_counts.remove(&peer_id);
     }
 
     async fn open_replication_stream(

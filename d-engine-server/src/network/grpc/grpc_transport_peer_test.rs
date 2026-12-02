@@ -638,6 +638,47 @@ mod forget_peer {
         );
     }
 
+    /// Node 4 failed once and was then removed from the cluster. A new machine later joins
+    /// under the reused id 4 and its first connection fails, as is normal while it starts.
+    /// That single failure must not reach a threshold of 2 by adding to the old machine's
+    /// count: forgetting the peer clears its failure count. Node 5's count is kept.
+    #[tokio::test]
+    #[traced_test]
+    async fn test_forget_peer_clears_its_failure_count_so_a_reused_id_starts_fresh() {
+        let mut config = RaftNodeConfig::default();
+        config.raft.membership.zombie.threshold = 2;
+        config.raft.membership.zombie.startup_grace = Duration::ZERO;
+        let transport = transport(config);
+        let dead = address_str(&format!("127.0.0.1:{}", closed_port()));
+
+        transport.get_peer_channel(4, ConnectionType::Control, &dead).await;
+        transport.get_peer_channel(5, ConnectionType::Control, &dead).await;
+
+        transport.forget_peer(4);
+
+        assert!(
+            transport.health_monitor.failure_counts.get(&4).is_none(),
+            "node 4's failure count must be dropped with it"
+        );
+        assert_eq!(
+            transport.health_monitor.failure_counts.get(&5).map(|c| *c),
+            Some(1),
+            "node 5's failure count must be kept"
+        );
+
+        transport.get_peer_channel(4, ConnectionType::Control, &dead).await;
+
+        assert_eq!(
+            transport.health_monitor.failure_counts.get(&4).map(|c| *c),
+            Some(1),
+            "the reused id counts from zero"
+        );
+        assert!(
+            !logs_contain("Peer unreachable after repeated connection failures"),
+            "one failure of the new node 4 must not report it unreachable"
+        );
+    }
+
     /// Forgetting a peer the transport never talked to is a no-op.
     #[tokio::test]
     async fn test_forget_peer_for_an_unknown_peer_is_a_no_op() {
