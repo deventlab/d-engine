@@ -671,17 +671,44 @@ async fn test_select_valid_leader_prioritizes_highest_term() {
             term: 7,
             leader_address: "127.0.0.1:5005".to_string(),
         }, // Highest term
+        // A term has at most one leader, so a lower term is the only way to name another one.
         d_engine_proto::server::cluster::LeaderDiscoveryResponse {
             leader_id: 4,
-            term: 7,
+            term: 6,
             leader_address: "127.0.0.1:5004".to_string(),
-        }, // Same term
+        },
     ];
 
     let result = state.select_valid_leader(responses).await;
 
-    assert!(result.is_some());
-    assert_eq!(result.unwrap().leader_id, 5, "Should select highest term");
+    assert_eq!(
+        result.len(),
+        1,
+        "only the highest-term answer remains, got {result:?}"
+    );
+    assert_eq!(result[0].leader_id, 5, "Should select highest term");
+}
+
+/// Two voters both report node 5 as the term-7 leader, with different addresses; a third still
+/// reports node 4 from term 6. Every term-7 answer is kept, because the joining node cannot tell
+/// which address is current and must be able to try both.
+#[tokio::test]
+async fn test_select_valid_leader_keeps_every_answer_for_the_highest_term() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
+    let state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+
+    let result = state
+        .select_valid_leader(vec![
+            discovery_answer(5, "127.0.0.1:6006", 7),
+            discovery_answer(4, "127.0.0.1:4004", 6),
+            discovery_answer(5, "127.0.0.1:5005", 7),
+        ])
+        .await;
+
+    let kept: Vec<(u32, &str)> =
+        result.iter().map(|r| (r.leader_id, r.leader_address.as_str())).collect();
+    assert_eq!(kept, vec![(5, "127.0.0.1:6006"), (5, "127.0.0.1:5005")]);
 }
 
 /// Test: LearnerState select_valid_leader filters invalid responses
@@ -715,7 +742,10 @@ async fn test_select_valid_leader_filters_invalid_responses() {
 
     let result = state.select_valid_leader(responses).await;
 
-    assert!(result.is_none(), "Should filter invalid responses");
+    assert!(
+        result.is_empty(),
+        "Should filter invalid responses, got {result:?}"
+    );
 }
 
 // ============================================================================
@@ -972,6 +1002,137 @@ async fn test_join_after_discovery_falls_back_to_membership_when_no_address_is_r
 
     assert!(result.is_ok(), "join must succeed, got {result:?}");
     assert_eq!(sent, Some((5, "http://127.0.0.1:5005".to_string())));
+}
+
+/// How the leader side answers a join sent to a given address.
+type JoinReply = fn(&str) -> crate::Result<d_engine_proto::server::cluster::JoinResponse>;
+
+/// Accepts the join only at 127.0.0.1:5005; every other address fails to connect.
+fn only_5005_accepts(
+    address: &str
+) -> crate::Result<d_engine_proto::server::cluster::JoinResponse> {
+    if address == "127.0.0.1:5005" {
+        Ok(join_accepted())
+    } else {
+        Err(crate::NetworkError::ConnectError(address.to_string()).into())
+    }
+}
+
+/// Runs a join through discovery where `reply` decides what each address answers. This node's
+/// membership knows no address. Returns the join result and every address a join was sent to,
+/// in order.
+async fn join_through_discovery_with_reply(
+    answers: Vec<d_engine_proto::server::cluster::LeaderDiscoveryResponse>,
+    reply: JoinReply,
+) -> (crate::Result<()>, Vec<String>) {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
+
+    let mut membership = MockMembership::new();
+    membership.expect_get_address().returning(|_| None);
+    membership.expect_voters().returning(Vec::new);
+    context.membership = Arc::new(membership);
+
+    let tried = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let tried_by_mock = tried.clone();
+    let mut transport = crate::MockTransport::new();
+    transport.expect_discover_leader().returning(move |_, _, _| Ok(answers.clone()));
+    transport.expect_join_cluster().returning(move |_, leader_address, _, _| {
+        tried_by_mock.lock().unwrap().push(leader_address.to_string());
+        reply(leader_address)
+    });
+    context.transport = Arc::new(transport);
+
+    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone());
+    let result = state.join_cluster(&context).await;
+    let tried = tried.lock().unwrap().clone();
+    (result, tried)
+}
+
+/// Two voters both report node 5 as the term-3 leader, with different addresses. The first
+/// answer comes from a voter whose configuration still holds node 5's old address; the second
+/// holds the current one. The answer does not say who sent it, so the joining node cannot tell
+/// which is current. The join must not give up on the old address while the current one is
+/// untried.
+#[tokio::test]
+async fn test_join_after_discovery_tries_the_next_reported_address_when_one_is_stale() {
+    let (result, tried) = join_through_discovery_with_reply(
+        vec![
+            discovery_answer(5, "127.0.0.1:6006", 3),
+            discovery_answer(5, "127.0.0.1:5005", 3),
+        ],
+        only_5005_accepts,
+    )
+    .await;
+
+    assert!(result.is_ok(), "join must succeed, got {result:?}");
+    assert_eq!(tried, vec!["127.0.0.1:6006", "127.0.0.1:5005"]);
+}
+
+/// Every address reported for the chosen leader fails. The join reports the failure instead of
+/// pretending to succeed, and only after trying each reported address.
+#[tokio::test]
+async fn test_join_after_discovery_fails_after_trying_every_reported_address() {
+    let (result, tried) = join_through_discovery_with_reply(
+        vec![
+            discovery_answer(5, "127.0.0.1:6006", 3),
+            discovery_answer(5, "127.0.0.1:7007", 3),
+        ],
+        only_5005_accepts,
+    )
+    .await;
+
+    assert!(result.is_err(), "join must fail when no address accepts it");
+    assert_eq!(tried, vec!["127.0.0.1:6006", "127.0.0.1:7007"]);
+}
+
+/// Two voters share the same stale view and report the same old address for node 5; a third
+/// reports the current one. The old address is tried once, not once per answer, before the
+/// current one.
+#[tokio::test]
+async fn test_join_after_discovery_tries_each_reported_address_once() {
+    let (result, tried) = join_through_discovery_with_reply(
+        vec![
+            discovery_answer(5, "127.0.0.1:6006", 3),
+            discovery_answer(5, "127.0.0.1:6006", 3),
+            discovery_answer(5, "127.0.0.1:5005", 3),
+        ],
+        only_5005_accepts,
+    )
+    .await;
+
+    assert!(result.is_ok(), "join must succeed, got {result:?}");
+    assert_eq!(tried, vec!["127.0.0.1:6006", "127.0.0.1:5005"]);
+}
+
+/// The leader is reached at the first address and refuses the join. The address was right, so
+/// trying another one cannot help: the join fails without sending to the next address.
+#[tokio::test]
+async fn test_join_after_discovery_stops_when_the_leader_rejects_the_join() {
+    let (result, tried) = join_through_discovery_with_reply(
+        vec![
+            discovery_answer(5, "127.0.0.1:5005", 3),
+            discovery_answer(5, "127.0.0.1:6006", 3),
+        ],
+        |_| {
+            Ok(d_engine_proto::server::cluster::JoinResponse {
+                success: false,
+                ..join_accepted()
+            })
+        },
+    )
+    .await;
+
+    assert!(
+        matches!(
+            result,
+            Err(crate::Error::Consensus(crate::ConsensusError::Membership(
+                crate::MembershipError::JoinClusterFailed(100)
+            )))
+        ),
+        "a refused join must fail with JoinClusterFailed, got {result:?}"
+    );
+    assert_eq!(tried, vec!["127.0.0.1:5005"]);
 }
 
 /// Test: LearnerState join_cluster fails on discovery timeout
