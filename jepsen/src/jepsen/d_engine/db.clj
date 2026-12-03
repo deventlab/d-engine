@@ -1,11 +1,14 @@
 (ns jepsen.d_engine.db
   "Database lifecycle for d-engine Docker nodes.
-  teardown! kills demo; setup! restarts it so the cluster reforms before each test.
+  Node containers only run sshd; Jepsen owns every demo process. setup! starts
+  the initial members on an empty data dir, teardown! stops them.
   kill!/start!/pause!/resume! operate via SSH on the running demo process."
-  (:require [clojure.tools.logging :refer [info warn]]
+  (:require [clojure.string :as str]
+            [clojure.tools.logging :refer [info warn]]
             [jepsen [control :as c]
                     [db :as db]
-                    [lazyfs :as lazyfs]]
+                    [lazyfs :as lazyfs]
+                    [util :as util]]
             [jepsen.control.util :as cu]
             [jepsen.d_engine.client :as grpc]
             [slingshot.slingshot :refer [try+]]))
@@ -21,8 +24,7 @@
 
 (defn data-dir
   "Absolute path to a node's raft log/state directory, passed to the demo as
-  DB_PATH. Must match DB_PATH=/app/db/$ID in the d-engine Dockerfile CMD, which
-  starts the node on container startup; the data dir is no longer a config key."
+  DB_PATH by start!; the data dir is not a config key."
   [node]
   (str "/app/db/" (node-id node)))
 
@@ -33,6 +35,27 @@
   [test node]
   (str (if (:five-voters test) "/app/config/five/n" "/app/config/n")
        (node-id node)))
+
+(defn initial-member?
+  "True when a node is a voter from the start of a test: all five nodes in a
+  five-voter run, otherwise node1-3. node4 and node5 of a membership run join
+  later, started by the membership nemesis."
+  [test node]
+  (or (:five-voters test) (<= (node-id node) 3)))
+
+(defn await-rpc!
+  "Blocks until a node's client RPC port accepts TCP connections, so the workload
+  does not start against a demo that is still opening its ports. Probes from the
+  controller: the node image has no nc, and node4/node5 listen on their own IP,
+  not localhost."
+  [test node]
+  (let [[host port] (str/split (grpc/find-endpoint (:endpoints test) node) #":")]
+    (util/await-fn
+      (fn []
+        (with-open [s (java.net.Socket.)]
+          (.connect s (java.net.InetSocketAddress. ^String host (Integer/parseInt port)) 1000)))
+      {:log-message (str "Waiting for " node " RPC port " port " ...")
+       :timeout     60000})))
 
 (defn lazyfs-for
   "Builds a jepsen.lazyfs map for a node's data directory. The lazyfs binary
@@ -65,10 +88,20 @@
          (throw (ex-info "demo still running after SIGKILL" {:timeout-ms timeout-ms}))
          :else (do (Thread/sleep 100) (recur)))))))
 
+(defn signal!
+  "Sends a signal to the demo process on the current node. Matches the process name
+  exactly (pkill -x), like running?. A full command line match (pgrep -f, used by
+  cu/grepkill!) can catch the pipeline's own forked shell, whose command line holds
+  the pattern too, and kill or stop the very command sending the signal. Only
+  pkill's \"no process matched\" exit status is ignored."
+  [signal]
+  (try+ (c/su (c/exec :pkill (str "-" (name signal)) :-x binary))
+        (catch [:type :jepsen.control/nonzero-exit :exit 1] _ nil)))
+
 (defn kill!
   "Kills the demo process on the current node via SIGKILL and waits until it is gone."
   []
-  (c/su (cu/grepkill! binary))
+  (signal! :KILL)
   (await-stopped!))
 
 (defn wipe-data!
@@ -85,9 +118,9 @@
          conf  (or config-override (str "/app/config/n" id))
          log   (str "/app/logs/" id)
          mport (+ 8080 id)]
-     ; Docker starts the first demo without a pidfile, so start-daemon! can not
-     ; see it. A second process would fail on the metrics and RPC ports and
-     ; leave a panic in the shared log, so check for a running demo first.
+     ; The restart nemesis calls start! on every node, not only the killed ones.
+     ; A second process would fail on the metrics and RPC ports and leave a
+     ; panic in the shared log, so check for a running demo first.
      (if (running?)
        (info node "demo already running, not starting a second one")
        (c/su
@@ -105,39 +138,24 @@
 (defrecord DB []
   db/DB
   (setup! [_ test node]
-    (cond
-      (:lazyfs test)
-      ; Docker already started demo writing straight to /app/db/N. Kill it,
-      ; remount that path under lazyfs, then restart so all writes from here
-      ; on go through the FUSE layer (needed for the kill nemesis to be able
-      ; to drop unfsynced writes).
-      (do (info node "mounting lazyfs over" (data-dir node))
-          (kill!)
-          (lazyfs/mount! (lazyfs-for node))
-          (start! node))
-
-      (:five-voters test)
-      ; Docker started nodes 1-3 with the three-voter config and left nodes 4-5
-      ; stopped. Restart all five with the five-voter config on an empty data
-      ; dir, so no node carries the history of a three-voter cluster.
-      (do (info node "starting in five-voter mode")
-          (kill!)
-          (wipe-data! node)
-          (start! node (config-path test node)))
-
-      :else
-      ; Demo is running from Docker startup — cluster lifecycle is managed by
-      ; restart-stack (docker compose down/up), not by Jepsen setup/teardown.
-      (info node "d-engine already running (Docker mode), skipping setup")))
+    ; Jepsen runs teardown! (which stops demo) right before setup!, so start from
+    ; an empty data dir: no node carries another run's history.
+    (wipe-data! node)
+    (when (:lazyfs test)
+      ; Mount before the first start, so every write goes through the FUSE layer
+      ; and the kill nemesis can drop the ones never fsync'd.
+      (info node "mounting lazyfs over" (data-dir node))
+      (lazyfs/mount! (lazyfs-for node)))
+    (if (initial-member? test node)
+      (do (start! node (config-path test node))
+          (await-rpc! test node))
+      (info node "not an initial member; the membership nemesis starts it")))
 
   (teardown! [_ test node]
-    (if (:lazyfs test)
-      (do (kill!)
-          (lazyfs/umount! (lazyfs-for node)))
-      ; Do NOT kill demo here. teardown! runs before setup! at test start,
-      ; so killing here would leave the cluster dead for the entire test.
-      ; restart-stack resets state between test runs.
-      (info node "d-engine teardown skipped (Docker mode)")))
+    ; Leaves the data dir in place for inspection; the next setup! wipes it.
+    (kill!)
+    (when (:lazyfs test)
+      (lazyfs/umount! (lazyfs-for node))))
 
   db/LogFiles
   (log-files [_ test node]
@@ -169,7 +187,7 @@
       (lazyfs/lose-unfsynced-writes! (lazyfs-for node))))
 
   db/Pause
-  (pause!  [_ test node] (c/su (cu/grepkill! :stop  binary)))
-  (resume! [_ test node] (c/su (cu/grepkill! :cont  binary))))
+  (pause!  [_ test node] (signal! :STOP))
+  (resume! [_ test node] (signal! :CONT)))
 
 (defn db [] (DB.))

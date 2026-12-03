@@ -50,15 +50,6 @@ services:
     build:
       context: ..
       dockerfile: jepsen/docker/node/Dockerfile
-    environment:
-      ID: 1
-      PROMETHEUS_PORT: 8081
-      LISTEN_PORT: 9081
-      LOG_LEVEL: debug
-      CONFIG_PATH: config/n1
-      LOG_DIR: ./logs/1
-      METRICS_PORT: 8081
-      PEERS: '[{"id": 2,"name":"n2", "ip":"192.168.0.12", "port":9082, "role": 1}, {"id": 3,"name":"n3", "ip":"192.168.0.13", "port":9083, "role": 1}]'
     networks:
       mynetwork:
         ipv4_address: 192.168.0.11
@@ -68,15 +59,6 @@ services:
 
   node2:
     <<: *node-base
-    environment:
-      ID: 2
-      PROMETHEUS_PORT: 8082
-      LISTEN_PORT: 9082
-      LOG_LEVEL: debug
-      CONFIG_PATH: config/n2
-      LOG_DIR: ./logs/2
-      METRICS_PORT: 8082
-      PEERS: '[{"id": 1,"name":"n1", "ip":"192.168.0.11", "port":9081, "role": 1}, {"id": 3,"name":"n3", "ip":"192.168.0.13", "port":9083, "role": 1}]'
     networks:
       mynetwork:
         ipv4_address: 192.168.0.12
@@ -86,15 +68,6 @@ services:
 
   node3:
     <<: *node-base
-    environment:
-      ID: 3
-      PROMETHEUS_PORT: 8083
-      LISTEN_PORT: 9083
-      LOG_LEVEL: debug
-      CONFIG_PATH: config/n3
-      LOG_DIR: ./logs/3
-      METRICS_PORT: 8083
-      PEERS: '[{"id": 2,"name":"n2", "ip":"192.168.0.12", "port":9082, "role": 1}, {"id": 1,"name":"n1", "ip":"192.168.0.11", "port":9081, "role": 1}]'
     networks:
       mynetwork:
         ipv4_address: 192.168.0.13
@@ -102,21 +75,11 @@ services:
       - "2023:22"
       - "9083:9083"
 
-  # node4 and node5 are learner nodes for the membership workload.
-  # They run sshd only on startup; the membership nemesis starts the demo
-  # binary via SSH when it's time for them to join the cluster.
+  # node4 and node5 join the cluster later in the membership workload, or start
+  # as voters in a five-voter run. Like every node, they only run sshd until
+  # Jepsen starts demo (see db.clj setup!).
   node4:
     <<: *node-base
-    environment:
-      ID: 4
-      PROMETHEUS_PORT: 8084
-      LISTEN_PORT: 9085
-      LOG_LEVEL: debug
-      CONFIG_PATH: config/n4
-      LOG_DIR: ./logs/4
-      METRICS_PORT: 8084
-    entrypoint: []
-    command: ["/usr/sbin/sshd", "-D"]
     networks:
       mynetwork:
         ipv4_address: 192.168.0.15
@@ -126,16 +89,6 @@ services:
 
   node5:
     <<: *node-base
-    environment:
-      ID: 5
-      PROMETHEUS_PORT: 8085
-      LISTEN_PORT: 9086
-      LOG_LEVEL: debug
-      CONFIG_PATH: config/n5
-      LOG_DIR: ./logs/5
-      METRICS_PORT: 8085
-    entrypoint: []
-    command: ["/usr/sbin/sshd", "-D"]
     networks:
       mynetwork:
         ipv4_address: 192.168.0.16

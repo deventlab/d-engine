@@ -96,6 +96,7 @@ RUN echo "$GIT_SHA" > /etc/d-engine-commit
 
 WORKDIR /app
 
-# sshd stays in the foreground: Jepsen kills and restarts demo over ssh, so the
-# container must outlive demo.
-CMD ["sh", "-c", "CONFIG_PATH=$CONFIG_PATH LOG_DIR=$LOG_DIR METRICS_PORT=$METRICS_PORT DB_PATH=/app/db/$ID RUST_LOG=three_nodes_standalone=$LOG_LEVEL,d_engine=$LOG_LEVEL,hyper=warn,sled=warn demo & exec /usr/sbin/sshd -D"]
+# The container only runs sshd, like a machine that has booted with no service
+# started. Jepsen starts, kills and restarts demo over ssh (see db.clj), so every
+# demo process has its pidfile and writes to the shared log.
+CMD ["/usr/sbin/sshd", "-D"]
