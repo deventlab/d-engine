@@ -1,7 +1,6 @@
 use std::time::Duration;
 use std::time::Instant;
 
-use d_engine_core::ConnectionType;
 use d_engine_core::NetworkConfig;
 use d_engine_core::NetworkError;
 use d_engine_core::Result;
@@ -10,6 +9,28 @@ use tonic::transport::Channel;
 use tonic::transport::Endpoint;
 use tracing::debug;
 use tracing::trace;
+
+/// The kinds of connection kept open to each peer, so bulk traffic cannot delay
+/// elections and heartbeats.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ConnectionType {
+    /// Elections, heartbeats and other control RPCs.
+    Control,
+    /// Log replication.
+    Data,
+    /// Snapshot transfer and other large payloads.
+    Bulk,
+}
+
+impl ConnectionType {
+    pub fn all() -> Vec<ConnectionType> {
+        vec![
+            ConnectionType::Control,
+            ConnectionType::Data,
+            ConnectionType::Bulk,
+        ]
+    }
+}
 
 /// Cached gRPC channel with metadata
 #[derive(Clone)]
@@ -40,10 +61,10 @@ impl ConnectionCache {
         &self,
         node_id: u32,
         conn_type: ConnectionType,
-        current_address: String,
+        current_address: &str,
     ) -> Result<Channel> {
         trace!("Current address: {}", current_address);
-        let key = (node_id, conn_type.clone());
+        let key = (node_id, conn_type);
 
         // Fast path: check if valid channel exists
         if let Some(mut entry) = self.cache.get_mut(&key) {
@@ -59,14 +80,14 @@ impl ConnectionCache {
 
         // Slow path: create new channel and update cache
         debug!(node_id, conn_type=?conn_type, "Establishing new gRPC connection");
-        let channel = self.create_channel(current_address.clone(), conn_type).await?;
+        let channel = self.create_channel(current_address, conn_type).await?;
 
-        trace!(?key, "Cache updated: address: {}", current_address.clone());
+        trace!(?key, "Cache updated: address: {}", current_address);
         self.cache.insert(
             key,
             CachedChannel {
                 channel: channel.clone(),
-                address: current_address,
+                address: current_address.to_owned(),
                 last_used: Instant::now(),
             },
         );
@@ -77,16 +98,16 @@ impl ConnectionCache {
     /// Create pre-configured endpoint
     async fn create_channel(
         &self,
-        address: String,
+        address: &str,
         conn_type: ConnectionType,
     ) -> Result<Channel> {
         let params = match conn_type {
-            ConnectionType::Control => self.config.control.clone(),
-            ConnectionType::Data => self.config.data.clone(),
-            ConnectionType::Bulk => self.config.bulk.clone(),
+            ConnectionType::Control => &self.config.control,
+            ConnectionType::Data => &self.config.data,
+            ConnectionType::Bulk => &self.config.bulk,
         };
 
-        Endpoint::try_from(address)?
+        Endpoint::try_from(address.to_owned())?
             .connect_timeout(Duration::from_millis(params.connect_timeout_in_ms))
             .timeout(Duration::from_millis(params.request_timeout_in_ms))
             .tcp_keepalive(Some(Duration::from_secs(params.tcp_keepalive_in_secs)))

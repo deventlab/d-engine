@@ -8,7 +8,7 @@
 //! |---|------|---------------|
 //! | 1 | [`test_watch_membership_returns_initial_snapshot_without_waiting`] | First `borrow()` returns current members immediately |
 //! | 2 | [`test_watch_membership_fires_on_node_join`] | Watch fires when a new learner joins the cluster |
-//! | 3 | [`test_watch_membership_zombie_warns_without_removal`] | Zombie detection emits warn log; watch does NOT fire (no auto-removal) |
+//! | 3 | [`test_watch_membership_zombie_warns_without_removal`] | An unreachable peer only triggers a warn log; watch does NOT fire (no auto-removal) |
 //! | 4 | [`test_watch_membership_fires_on_learner_promote`] | Watch fires when a learner auto-promotes to voter |
 //! | 5 | [`test_watch_membership_all_nodes_receive_notification`] | Leader, follower, and learner all receive the notification |
 //! | 6 | [`test_watch_membership_multiple_subscribers_all_notified`] | Multiple `watch_membership()` receivers all fire independently |
@@ -32,17 +32,15 @@
 //!    appends `AddNode(Config)` entry → commits → `dispatch_committed` → `apply_membership` →
 //!    `notify_config_applied` → watch fires on all nodes.
 //!
-//! 2. **Zombie detection** (warn-only): When a node's connection failure count reaches
-//!    `zombie.threshold`, the leader emits a `warn` log — no `BatchRemove` is proposed.
-//!    Auto-removal is intentionally absent; see zombie_detection_decision.md. Test 3 uses
-//!    `threshold=1` to trigger the warning quickly and verify no watch fires.
+//! 2. **Unreachable peer** (warn-only): When the connection failures to a peer reach
+//!    `zombie.threshold`, the transport logs a `warn` — no `BatchRemove` is proposed.
+//!    Removing a node is left to the operator or the application, so a peer that is only
+//!    restarting is never evicted. Test 3 uses `threshold=1` to trigger the warning quickly and
+//!    verify no watch fires.
 //!
 //! 3. **Auto-promotion** (`BatchPromote`): When a learner with `status=Promotable(2)` catches up to
 //!    the leader's commit index (within `learner_check_throttle_ms = 100 ms`), the leader proposes
 //!    `BatchPromote(Config)` → commits → watch fires.
-//!
-//! `ClusterManagementService::update_cluster_conf` is NOT used here; it bypasses the Raft
-//! log and modifies follower membership state directly without calling `notify_config_applied`.
 
 #![cfg(feature = "rocksdb")]
 
@@ -137,7 +135,7 @@ max_delay_ms = 5000
 }
 
 /// Append a `[raft.membership.zombie]` override so that a single AppendEntries
-/// failure immediately triggers zombie detection (warn-only; no auto-removal).
+/// failure immediately triggers the unreachable-peer warning (warn-only; no auto-removal).
 ///
 /// Used only in test 3 (`test_watch_membership_zombie_warns_without_removal`).
 /// Kept separate from `node_toml` to avoid spurious zombie signals in other
@@ -375,21 +373,21 @@ async fn test_watch_membership_fires_on_node_join() -> Result<(), Box<dyn std::e
 /// 2. Node 3 is still present in the membership snapshot (not auto-removed).
 /// 3. The surviving 2-node cluster remains healthy (leader still accepts requests).
 ///
-/// Note: the `warn!("Zombie detected …")` is emitted inside engine Raft tasks that
-/// run on tokio worker threads.  `traced_test` does not capture events from those
-/// threads, so we verify the behavioral invariants instead of the log output.
+/// Note: the "Peer unreachable after repeated connection failures" warning is emitted inside
+/// engine tasks that run on tokio worker threads. `traced_test` does not capture events from
+/// those threads, so we verify the behavioral invariants instead of the log output.
 ///
 /// ## Setup
 ///
 /// - 3-node cluster (nodes 1, 2, 3).
-/// - `zombie.threshold = 1`: first AppendEntries failure to node 3 fires the zombie signal
+/// - `zombie.threshold = 1`: first AppendEntries failure to node 3 triggers the warning
 ///   immediately.
 /// - Subscribe watch on node 1 before stopping node 3.
 ///
 /// ## Invariant protected
 ///
 /// If this test fails because `rx.changed()` fires, it means auto-removal was
-/// accidentally re-introduced somewhere in the zombie detection path.
+/// accidentally re-introduced somewhere on the unreachable-peer path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[traced_test]
 async fn test_watch_membership_zombie_warns_without_removal()
@@ -402,8 +400,8 @@ async fn test_watch_membership_zombie_warns_without_removal()
     port_guard.release_listeners();
     let ports = port_guard.as_slice();
 
-    // threshold=1: the very first AppendEntries failure fires ZombieDetected(3).
-    // This keeps the wait short while still exercising the full detection pipeline.
+    // threshold=1: the very first AppendEntries failure to node 3 triggers the warning.
+    // This keeps the wait short while still exercising the whole failure-counting path.
     let make_toml = |id: u32, port: u16| {
         with_fast_zombie(&node_toml(
             id,
@@ -901,8 +899,8 @@ async fn test_watch_membership_multiple_subscribers_all_notified()
 /// - Change 1: node 3 starts and joins the 2-node cluster as an Active Learner.
 /// - Change 2: node 4 starts and joins the (now 3-node) cluster as an Active Learner.
 ///
-/// Using two joins avoids relying on zombie-detection auto-removal, which is
-/// intentionally not implemented (see zombie_detection_decision.md).  Each join
+/// Using two joins avoids relying on removing an unreachable node, which the engine
+/// never does on its own: removal is left to the operator or the application. Each join
 /// produces one Raft `AddNode(Config)` entry that increments the commit index.
 ///
 /// ## Assert

@@ -36,7 +36,7 @@ pub struct MockBuilder {
     pub role: Option<RaftRole<MockTypeConfig>>,
     pub raft_log: Option<MockRaftLog>,
     pub state_machine: Option<Arc<MockStateMachine>>,
-    pub transport: Option<MockTransport<MockTypeConfig>>,
+    pub transport: Option<MockTransport>,
     pub membership: Option<Arc<MockMembership<MockTypeConfig>>>,
     pub purge_executor: Option<MockPurgeExecutor>,
     pub election_handler: Option<MockElectionCore<MockTypeConfig>>,
@@ -255,7 +255,7 @@ impl MockBuilder {
 
     pub fn with_transport(
         mut self,
-        transport: MockTransport<MockTypeConfig>,
+        transport: MockTransport,
     ) -> Self {
         self.transport = Some(transport);
         self
@@ -359,7 +359,7 @@ pub fn mock_raft_log() -> MockRaftLog {
     raft_log
 }
 
-pub fn mock_transport() -> MockTransport<MockTypeConfig> {
+pub fn mock_transport() -> MockTransport {
     MockTransport::new()
 }
 
@@ -441,12 +441,10 @@ pub fn mock_purge_exewcutor() -> MockPurgeExecutor {
 pub fn mock_membership() -> MockMembership<MockTypeConfig> {
     let mut membership = MockMembership::new();
     membership.expect_can_rejoin().returning(|_, _| Ok(()));
-    membership.expect_pre_warm_connections().returning(|| Ok(()));
     membership.expect_voters().returning(Vec::new);
     membership.expect_replication_peers().returning(Vec::new);
     membership.expect_members().returning(Vec::new);
 
-    membership.expect_check_cluster_is_ready().returning(|| Ok(()));
     membership
         .expect_retrieve_cluster_membership_config()
         .returning(|_current_leader_id| ClusterMembership {
@@ -477,7 +475,7 @@ pub fn mock_membership() -> MockMembership<MockTypeConfig> {
 fn mock_raft_context_internal(
     id: u32,
     storage: RaftStorageHandles<MockTypeConfig>,
-    transport: Arc<MockTransport<MockTypeConfig>>,
+    transport: Arc<MockTransport>,
     membership: Arc<MockMembership<MockTypeConfig>>,
     handlers: RaftCoreHandlers<MockTypeConfig>,
     node_config: RaftNodeConfig,

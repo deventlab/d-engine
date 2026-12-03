@@ -180,8 +180,6 @@ pub fn setup_raft_components(
     let mock_state_machine = mock_state_machine();
     let last_applied_pair = mock_state_machine.last_applied();
 
-    let grpc_transport = GrpcTransport::new(id);
-
     let peers_meta = if let Some(meta) = peers_meta_option {
         meta
     } else {
@@ -234,15 +232,11 @@ pub fn setup_raft_components(
         id,
         raft_log: buffered_raft_log,
         state_machine,
-        transport: Arc::new(grpc_transport),
-        membership: Arc::new(
-            RaftMembership::new(
-                id,
-                arc_node_config.cluster.initial_cluster.clone(),
-                node_config_clone.clone(),
-            )
-            .0,
-        ),
+        transport: Arc::new(GrpcTransport::new(id, node_config_clone.clone())),
+        membership: Arc::new(RaftMembership::new(
+            id,
+            arc_node_config.cluster.initial_cluster.clone(),
+        )),
         election_handler: ElectionHandler::new(id),
         replication_handler: ReplicationHandler::new(id),
         node_config: node_config_clone,

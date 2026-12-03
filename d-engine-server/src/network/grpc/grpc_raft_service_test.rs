@@ -21,8 +21,6 @@ use d_engine_proto::client::raft_client_service_server::RaftClientService;
 use d_engine_proto::common::Entry;
 use d_engine_proto::common::EntryPayload;
 use d_engine_proto::common::LogId;
-use d_engine_proto::server::cluster::ClusterConfChangeRequest;
-use d_engine_proto::server::cluster::ClusterConfUpdateResponse;
 use d_engine_proto::server::cluster::ClusterMembership;
 use d_engine_proto::server::cluster::MetadataRequest;
 use d_engine_proto::server::cluster::cluster_management_service_server::ClusterManagementService;
@@ -70,18 +68,6 @@ async fn test_handle_service_timeout() {
             prev_log_term: 0,
             entries: vec![],
             leader_commit_index: 1
-        }))
-        .await
-        .is_err()
-    );
-
-    // Update cluster conf request
-    assert!(
-        node.update_cluster_conf(Request::new(ClusterConfChangeRequest {
-            id: 1,
-            term: 1,
-            version: 1,
-            change: None
         }))
         .await
         .is_err()
@@ -147,18 +133,6 @@ async fn test_server_is_not_ready() {
     assert!(result.is_err());
     assert_eq!(result.err().unwrap().code(), Code::Unavailable);
 
-    // Update cluster conf request
-    let result = node
-        .update_cluster_conf(Request::new(ClusterConfChangeRequest {
-            id: 1,
-            term: 1,
-            version: 1,
-            change: None,
-        }))
-        .await;
-    assert!(result.is_err());
-    assert_eq!(result.err().unwrap().code(), Code::Unavailable);
-
     // Client Propose request
     let result = node
         .handle_client_write(Request::new(ClientWriteRequest {
@@ -210,9 +184,6 @@ async fn test_handle_rpc_services_successfully() {
     membership.expect_members().returning(Vec::new);
     membership.expect_replication_peers().returning(Vec::new);
     membership.expect_get_peers_id_with_condition().returning(|_| vec![]);
-    membership
-        .expect_update_cluster_conf_from_leader()
-        .returning(|_, _, _, _, _| Ok(ClusterConfUpdateResponse::success(1, 1, 1)));
     membership.expect_get_cluster_conf_version().returning(|| 1);
     membership
         .expect_retrieve_cluster_membership_config()
@@ -392,17 +363,6 @@ async fn test_handle_rpc_services_successfully() {
                 prev_log_term: 0,
                 entries: vec![],
                 leader_commit_index: 1,
-            }))
-            .await
-            .is_ok()
-        );
-
-        assert!(
-            node.update_cluster_conf(Request::new(ClusterConfChangeRequest {
-                id: 1,
-                term: 1,
-                version: 1,
-                change: None
             }))
             .await
             .is_ok()
@@ -936,7 +896,7 @@ async fn test_stream_append_entries_closes_response_stream_after_inbound_ends() 
 // answer through the same ready / timeout rules as request_vote.
 // ---------------------------------------------------------------------------
 
-fn pre_vote_request() -> VoteRequest {
+fn vote_request() -> VoteRequest {
     VoteRequest {
         term: 7,
         candidate_id: 3,
@@ -970,7 +930,7 @@ async fn test_pre_vote_server_not_ready_returns_unavailable() {
     let node = mock_node("/tmp/test_pre_vote_not_ready", graceful_rx, None);
     node.set_rpc_ready(false);
 
-    let result = node.pre_vote(Request::new(pre_vote_request())).await;
+    let result = node.pre_vote(Request::new(vote_request())).await;
 
     assert_eq!(result.err().unwrap().code(), Code::Unavailable);
 }
@@ -983,11 +943,11 @@ async fn test_pre_vote_is_forwarded_as_pre_vote_event_and_reply_is_returned() {
     let (node, mut event_rx, _graceful_tx) =
         node_with_observable_events("/tmp/test_pre_vote_forwarded");
 
-    let call = tokio::spawn(async move { node.pre_vote(Request::new(pre_vote_request())).await });
+    let call = tokio::spawn(async move { node.pre_vote(Request::new(vote_request())).await });
 
     match event_rx.recv().await.expect("an event must reach the Raft loop") {
         d_engine_core::InboundEvent::ReceivePreVoteRequest(request, reply) => {
-            assert_eq!(request, pre_vote_request());
+            assert_eq!(request, vote_request());
             reply
                 .send(Ok(d_engine_proto::server::election::VoteResponse {
                     term: 6,
@@ -1005,6 +965,39 @@ async fn test_pre_vote_is_forwarded_as_pre_vote_event_and_reply_is_returned() {
     assert_eq!(response.term, 6);
 }
 
+/// # Case: a RequestVote becomes a `ReceiveVoteRequest` event (not `ReceivePreVoteRequest`),
+/// carries the request unchanged, and the reply sent on the event's channel is returned.
+///
+/// Handled as a pre-vote, the vote would not be recorded in `voted_for`, so this node could grant
+/// a second candidate in the same term and break election safety.
+#[tokio::test]
+#[traced_test]
+async fn test_request_vote_is_forwarded_as_vote_event_and_reply_is_returned() {
+    let (node, mut event_rx, _graceful_tx) =
+        node_with_observable_events("/tmp/test_request_vote_forwarded");
+
+    let call = tokio::spawn(async move { node.request_vote(Request::new(vote_request())).await });
+
+    match event_rx.recv().await.expect("an event must reach the Raft loop") {
+        d_engine_core::InboundEvent::ReceiveVoteRequest(request, reply) => {
+            assert_eq!(request, vote_request());
+            reply
+                .send(Ok(d_engine_proto::server::election::VoteResponse {
+                    term: 6,
+                    vote_granted: true,
+                    last_log_index: 11,
+                    last_log_term: 5,
+                }))
+                .unwrap();
+        }
+        other => panic!("RequestVote must be a ReceiveVoteRequest event, got: {other:?}"),
+    }
+
+    let response = call.await.unwrap().expect("the reply must come back").into_inner();
+    assert!(response.vote_granted);
+    assert_eq!(response.term, 6);
+}
+
 /// # Case: nobody answers -> the RPC gives up after `election_timeout_min`, it does not hang the
 /// peer's candidate.
 #[tokio::test(start_paused = true)]
@@ -1014,7 +1007,7 @@ async fn test_pre_vote_unanswered_request_times_out() {
         node_with_observable_events("/tmp/test_pre_vote_timeout");
     let timeout_ms = node.node_config.raft.election.election_timeout_min;
 
-    let call = tokio::spawn(async move { node.pre_vote(Request::new(pre_vote_request())).await });
+    let call = tokio::spawn(async move { node.pre_vote(Request::new(vote_request())).await });
     // Keep the event (and its reply sender) alive so the failure is a timeout, not a closed
     // channel.
     let _unanswered = event_rx.recv().await.expect("event reaches the loop");

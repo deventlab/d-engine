@@ -174,9 +174,6 @@ pub enum NetworkError {
     TaskFailed(#[from] JoinError),
 
     #[error("{0}")]
-    TaskBackoffFailed(String),
-
-    #[error("{0}")]
     SingalSendFailed(String),
 
     #[error("{0}")]

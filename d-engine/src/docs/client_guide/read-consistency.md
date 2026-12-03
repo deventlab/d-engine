@@ -1,17 +1,17 @@
 # Read Consistency Guide
 
-**Quick decision**: Use `get_lease()` for most cases. Use `get_linearizable()` when you need strongest consistency.
+**Quick decision**: Use `get_linearizable()` (the server default) unless you need lower read latency. Use `get_lease()` only when your nodes meet its clock requirements.
 
 ---
 
 ## Quick Decision (30 seconds)
 
 ```rust,ignore
-// Most applications (balanced performance + consistency)
-let value = client.get_lease(b"key").await?;
+// Default: strongest consistency
+let value = client.get_linearizable(b"key").await?;
 
-// Strongest consistency (when you need absolute latest value)
-let data = client.get_linearizable(b"critical_data").await?;
+// Lower latency: requires bounded clock drift between nodes
+let data = client.get_lease(b"key").await?;
 
 // Dashboards/analytics (best performance, stale OK)
 let stats = client.get_eventual(b"metrics").await?;
@@ -21,18 +21,18 @@ let stats = client.get_eventual(b"metrics").await?;
 
 ```text
 Need absolute latest value?
-├─ YES → get_linearizable() (strongest consistency)
+├─ YES → get_linearizable() (strongest consistency, server default)
 │
 └─ NO → Can tolerate ~100ms staleness?
     ├─ YES → get_eventual() (20x faster, e.g., dashboards)
-    └─ NO → get_lease() (7x faster, recommended default)
+    └─ NO → get_lease() (7x faster, requires bounded clock drift)
 ```
 
 ---
 
 ## Three Policies
 
-### 1. LinearizableRead (Strongest)
+### 1. LinearizableRead (Strongest, Default)
 
 **API**: `client.get_linearizable(key)`
 
@@ -48,20 +48,19 @@ let value = client.get_linearizable(b"critical_data").await?;
 
 ---
 
-### 2. LeaseRead (Recommended Default)
+### 2. LeaseRead
 
 **API**: `client.get_lease(key)`
 
-**Guarantee**: Returns value committed within last ~500ms.
+**Guarantee**: Same as LinearizableRead (includes every write acknowledged before the read started), as long as the clock requirements below hold. If they do not, a read may return an older value.
 
 **Performance**: ~0.3ms (7x faster than LinearizableRead)
 
 **Use when**:
 
-- Most production applications
-- Metadata queries where slight staleness is acceptable
+- Read-heavy workloads that need lower latency and can meet the clock requirements below
 
-**Requirements**: NTP(Network Time Protocol) must be configured on all nodes.
+**Requirements**: Clocks on all nodes must run at nearly the same rate, and the leader process must not stall (for example, a VM freeze) between checking its lease and serving the read. Wall-clock time does not need to match across nodes: leases are measured on each node's monotonic clock. See "LeaseRead Clock Requirements" under Advanced Topics.
 
 ```rust,ignore
 let user = client.get_lease(b"user:123").await?;
@@ -104,7 +103,7 @@ let value = client.get(b"key").await?;
 
 ```toml
 [raft.read_consistency]
-default_policy = "LeaseRead"           # Server default when client doesn't specify
+default_policy = "LinearizableRead"    # Used when client doesn't specify (built-in default)
 allow_client_override = true           # Allow client to override (default: true)
 ```
 
@@ -116,9 +115,9 @@ allow_client_override = true           # Allow client to override (default: true
 
 **Example scenario**:
 
-- Server sets `default_policy = "LeaseRead"` (balanced)
-- Most clients use `client.get(key)` → gets LeaseRead
-- Critical operations use `client.get_linearizable(key)` → overrides to LinearizableRead
+- Server keeps the built-in `default_policy = "LinearizableRead"`
+- Most clients use `client.get(key)` → gets LinearizableRead
+- Latency-sensitive reads use `client.get_lease(key)` → overrides to LeaseRead
 
 ---
 
@@ -170,11 +169,11 @@ let value = match timeout(Duration::from_millis(100),
 
 ## Key Takeaways
 
-1. **Default to LeaseRead** (`get_lease()`) for most applications
-2. **Use LinearizableRead** (`get_linearizable()`) only when you need absolute latest value
-3. **Use EventualConsistency** (`get_eventual()`) for analytics/dashboards
-4. **All policies are safe** - return valid committed data, never corrupted
-5. **Server default applies** when you use `get()` without specifying policy
+1.  **LinearizableRead is the default**: `get()` and `get_linearizable()` include every write acknowledged before the read started
+2.  **Use LeaseRead** (`get_lease()`) when you need lower read latency and can bound clock drift between nodes
+3.  **Use EventualConsistency** (`get_eventual()`) for analytics/dashboards
+4.  **All policies are safe** - return valid committed data, never corrupted
+5.  **Server default applies** when you use `get()` without specifying policy
 
 ---
 
@@ -182,9 +181,9 @@ let value = match timeout(Duration::from_millis(100),
 
 ### LeaseRead Clock Requirements
 
-LeaseRead requires **synchronized clocks** (NTP). Clock drift must be < 50ms.
+LeaseRead relies on **bounded clock drift**: during one lease, the leader's clock and each follower's clock must not drift apart by more than the safety margin `election_timeout_min - lease_duration_ms - network_rtt_p99_ms / 2`. `RaftConfig::validate()` rejects configurations where this margin is not positive.
 
-**If NTP is not available**: Use LinearizableRead instead.
+Running NTP (or your cloud provider's time sync) on every node keeps clock rates accurate. If you cannot bound clock drift or leader stalls, use LinearizableRead.
 
 ### EventualConsistency Staleness
 

@@ -105,7 +105,7 @@ Expected behavior:
 ### Test Read Consistency
 
 ```bash
-# LeaseRead (default): Fast reads from leader (500ms lease)
+# LeaseRead (this example's default_policy): Fast reads from leader (500ms lease)
 curl http://localhost:9081/get?key=test-key
 
 # LinearizableRead: Strongest consistency (requires quorum confirmation)

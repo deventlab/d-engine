@@ -34,7 +34,6 @@ use std::sync::atomic::AtomicBool;
 
 use d_engine_core::DefaultPurgeExecutor;
 use d_engine_core::ElectionHandler;
-use d_engine_core::InternalEvent;
 use d_engine_core::LogSizePolicy;
 use d_engine_core::Raft;
 use d_engine_core::RaftCoreHandlers;
@@ -52,11 +51,11 @@ use d_engine_core::StateMachineCommand;
 use d_engine_core::StateMachineWorker;
 use d_engine_core::StorageEngine;
 use d_engine_core::SystemError;
+use d_engine_core::Transport;
 use d_engine_core::alias::MOF;
 use d_engine_core::alias::SMHOF;
 use d_engine_core::alias::SMWOF;
 use d_engine_core::alias::SNP;
-use d_engine_core::alias::TROF;
 use d_engine_core::follower_state::FollowerState;
 use d_engine_core::learner_state::LearnerState;
 #[cfg(feature = "watch")]
@@ -78,9 +77,9 @@ use crate::network::grpc;
 use crate::network::grpc::grpc_transport::GrpcTransport;
 use crate::read_actor::run_read_actor;
 
-type StateMachineHandler<SE, SM> = (
-    Arc<SMHOF<RaftTypeConfig<SE, SM>>>,
-    Arc<SMWOF<RaftTypeConfig<SE, SM>>>,
+type StateMachineHandler<SE, SM, TR> = (
+    Arc<SMHOF<RaftTypeConfig<SE, SM, TR>>>,
+    Arc<SMWOF<RaftTypeConfig<SE, SM, TR>>>,
 );
 /// Builder for creating a Raft node
 ///
@@ -96,20 +95,22 @@ type StateMachineHandler<SE, SM> = (
 ///     .state_machine(Arc::new(FileStateMachine::new(...).await?))
 ///     .start().await?;
 /// ```
-pub(crate) struct NodeBuilder<SE, SM>
+pub(crate) struct NodeBuilder<SE, SM, TR = GrpcTransport>
 where
     SE: StorageEngine + Debug,
     SM: StateMachine + Debug,
+    TR: Transport,
 {
     node_id: u32,
 
-    pub(super) node_config: RaftNodeConfig,
     pub(super) storage_engine: Option<Arc<SE>>,
-    pub(super) membership: Option<MOF<RaftTypeConfig<SE, SM>>>,
     pub(super) state_machine: Option<Arc<SM>>,
-    pub(super) transport: Option<TROF<RaftTypeConfig<SE, SM>>>,
-    pub(super) state_machine_handler: Option<StateMachineHandler<SE, SM>>,
-    pub(super) snapshot_policy: Option<SNP<RaftTypeConfig<SE, SM>>>,
+    pub(super) transport: Option<TR>,
+
+    pub(super) node_config: RaftNodeConfig,
+    pub(super) membership: Option<MOF<RaftTypeConfig<SE, SM, TR>>>,
+    pub(super) state_machine_handler: Option<StateMachineHandler<SE, SM, TR>>,
+    pub(super) snapshot_policy: Option<SNP<RaftTypeConfig<SE, SM, TR>>>,
     pub(super) shutdown_signal: watch::Receiver<()>,
 
     pub(super) data_dir: std::path::PathBuf,
@@ -117,13 +118,97 @@ where
     /// NodeBuilder ever runs — see `data_dir_lock()`'s doc comment.
     pub(super) data_dir_lock: Option<super::DataDirLock>,
 
-    pub(super) node: Option<Arc<Node<RaftTypeConfig<SE, SM>>>>,
+    pub(super) node: Option<Arc<Node<RaftTypeConfig<SE, SM, TR>>>>,
 }
 
-impl<SE, SM> NodeBuilder<SE, SM>
+impl<SE, SM> NodeBuilder<SE, SM, GrpcTransport>
 where
     SE: StorageEngine + Debug,
     SM: StateMachine + Debug,
+{
+    /// Starts the gRPC server for cluster communication.
+    ///
+    /// `incoming` is the already-bound listener: the caller binds it first so that a taken port
+    /// fails `start()` instead of leaving a node without its RPC server.
+    ///
+    /// # Panics
+    /// Panics if node hasn't been built
+    async fn start_rpc_server(
+        self,
+        incoming: tonic::transport::server::TcpIncoming,
+    ) -> Self {
+        debug!("1. --- start RPC server --- ");
+        if let Some(ref node) = self.node {
+            let node_clone = node.clone();
+            let shutdown = self.shutdown_signal.clone();
+
+            let node_config = self.node_config.clone();
+            let handle = tokio::spawn(async move {
+                if let Err(e) =
+                    grpc::start_rpc_server(node_clone, incoming, node_config, shutdown).await
+                {
+                    eprintln!("RPC server stops. {e:?}");
+                    error!("RPC server stops. {:?}", e);
+                }
+            });
+            *node.rpc_server_handle.lock().unwrap() = Some(handle);
+            self
+        } else {
+            panic!("failed to start RPC server");
+        }
+    }
+
+    /// Builds and starts the Raft node.
+    ///
+    /// This is the primary method to initialize and start a node. It performs:
+    /// 1. State machine initialization
+    /// 2. Raft core construction
+    /// 3. Background task spawning (state machine worker, read actor)
+    /// 4. gRPC server startup for cluster communication
+    ///
+    /// # Returns
+    /// An `Arc<Node>` ready for operation
+    ///
+    /// # Errors
+    ///  Returns an error if any initialization step fails, including when the RPC listen address
+    /// cannot be bound (for example because another process already holds the port)
+    ///
+    /// # Example
+    /// ```ignore
+    /// let node = NodeBuilder::from_node_config(config, shutdown_rx)
+    ///     .storage_engine(storage)
+    ///     .state_machine(state_machine)
+    ///     .start().await?;
+    /// ```
+    pub async fn start(mut self) -> Result<Arc<Node<RaftTypeConfig<SE, SM, GrpcTransport>>>> {
+        // Bind before anything is built or spawned: a taken port must fail `start()`, not leave
+        // a node running without its RPC server.
+        let listen_address = self.node_config.cluster.listen_address;
+        let incoming = tonic::transport::server::TcpIncoming::bind(listen_address)
+            .map_err(|e| {
+                SystemError::NodeStartFailed(format!(
+                    "failed to bind RPC listen address {listen_address}: {e}"
+                ))
+            })?
+            .with_nodelay(Some(self.node_config.network.tcp_nodelay));
+
+        if self.transport.is_none() {
+            self.transport = Some(GrpcTransport::new(self.node_id, self.node_config.clone()));
+        }
+
+        let builder = self.build().await?;
+        let builder = builder.start_rpc_server(incoming).await;
+        builder.node.ok_or_else(|| {
+            SystemError::NodeStartFailed("Node build failed unexpectedly".to_string()).into()
+        })
+    }
+}
+
+impl<SE, SM, TR> NodeBuilder<SE, SM, TR>
+where
+    SE: StorageEngine + Debug,
+    SM: StateMachine + Debug,
+    TR: Transport,
 {
     /// Creates a new NodeBuilder with cluster configuration loaded from file
     ///
@@ -230,6 +315,16 @@ where
         self
     }
 
+    #[cfg(test)]
+    /// Sets the transport the node uses to send messages to its peers.
+    pub fn transport(
+        mut self,
+        transport: TR,
+    ) -> Self {
+        self.transport = Some(transport);
+        self
+    }
+
     /// Replaces the entire node configuration.
     ///
     /// Test-only: production code always goes through `init()`.
@@ -269,9 +364,14 @@ where
     ///
     /// Initializes default implementations for any unconfigured components:
     /// - Creates file-based databases for state machine and logs
-    /// - Sets up default gRPC transport
     /// - Initializes commit handling subsystem
     /// - Configures membership management
+    ///
+    /// Works with any transport, so it does not pick one: set it with `transport()`, or call
+    /// `start()`, which uses gRPC.
+    ///
+    /// # Errors
+    /// Returns `NodeStartFailed` if no transport was set.
     ///
     /// # Panics
     /// Panics if essential components cannot be initialized
@@ -334,13 +434,11 @@ where
         };
         raft_log.align_with_state_machine(state_machine.last_applied()).await?;
 
-        // Peer health channels: transport fires try_send(peer_id) on stream failure/success.
-        // Bridge tasks below relay to membership so zombie detection and health recovery both work.
-        let (peer_failure_tx, peer_failure_rx) = mpsc::channel::<u32>(64);
-        let (peer_success_tx, peer_success_rx) = mpsc::channel::<u32>(64);
-        let transport = self.transport.take().unwrap_or_else(|| {
-            GrpcTransport::new_with_channels(node_id, peer_failure_tx, peer_success_tx)
-        });
+        // The transport owns peer connections and peer health.
+        let transport = self
+            .transport
+            .take()
+            .ok_or_else(|| SystemError::NodeStartFailed("transport not set".to_string()))?;
 
         let max_log_entries = node_config.raft.snapshot.max_log_entries_before_snapshot;
         let retained_log_entries = node_config.raft.snapshot.retained_log_entries;
@@ -434,7 +532,7 @@ where
                 > = None;
 
                 let (reader, writer) =
-                    d_engine_core::new_reader_writer_pair::<RaftTypeConfig<SE, SM>>(
+                    d_engine_core::new_reader_writer_pair::<RaftTypeConfig<SE, SM, TR>>(
                         node_id,
                         last_applied_index,
                         state_machine.clone(),
@@ -452,21 +550,9 @@ where
                     );
                 (Arc::new(reader), Arc::new(writer))
             });
-        let (membership_inner, zombie_rx) = self.membership.take().map_or_else(
-            || {
-                RaftMembership::new(
-                    node_id,
-                    node_config.cluster.initial_cluster.clone(),
-                    node_config.clone(),
-                )
-            },
-            // Pre-built membership has no zombie_rx; create a dummy closed channel.
-            |m| {
-                let (_tx, rx) = tokio::sync::mpsc::channel(1);
-                (m, rx)
-            },
-        );
-        let membership = Arc::new(membership_inner);
+        let membership = Arc::new(self.membership.take().unwrap_or_else(|| {
+            RaftMembership::new(node_id, node_config.cluster.initial_cluster.clone())
+        }));
         // Capture the membership watch receiver before membership is moved into Node.
         let membership_rx = membership.subscribe_membership();
 
@@ -477,46 +563,7 @@ where
         let (event_tx, event_rx) = mpsc::channel(10240);
         let (cmd_tx, cmd_rx) = mpsc::channel(node_config.raft.cmd_channel_capacity);
 
-        let internal_event_tx_for_sm = internal_event_tx.clone(); // used in SM worker (ApplyCompleted → P2)
-
-        // Bridge zombie signals from health monitor → internal event loop.
-        // Exits naturally when zombie_tx drops with RaftMembership (channel closed → recv None).
-        // Validates each signal against the health monitor before forwarding: if the peer
-        // recovered (record_success called) after the signal was queued, drop the stale signal
-        // to prevent BatchRemove for a healthy node.
-        let internal_event_tx_for_zombie = internal_event_tx.clone();
-        let membership_for_zombie = Arc::clone(&membership);
-        tokio::spawn(async move {
-            let mut zombie_rx = zombie_rx;
-            while let Some(node_id) = zombie_rx.recv().await {
-                if membership_for_zombie.is_zombie_valid(node_id) {
-                    let _ =
-                        internal_event_tx_for_zombie.send(InternalEvent::ZombieDetected(node_id));
-                }
-            }
-        });
-
-        // Bridge peer stream failures from transport → health monitor.
-        // Exits naturally when transport (and its peer_failure_tx) drops (channel closed → recv
-        // None).
-        let membership_for_peer_failure = Arc::clone(&membership);
-        tokio::spawn(async move {
-            let mut peer_failure_rx = peer_failure_rx;
-            while let Some(failed_peer_id) = peer_failure_rx.recv().await {
-                membership_for_peer_failure.on_peer_stream_failed(failed_peer_id).await;
-            }
-        });
-
-        // Bridge peer stream successes from transport → health monitor.
-        // Resets failure counter so transient errors during failover don't accumulate into false
-        // zombies.
-        let membership_for_peer_success = Arc::clone(&membership);
-        tokio::spawn(async move {
-            let mut peer_success_rx = peer_success_rx;
-            while let Some(succeeded_peer_id) = peer_success_rx.recv().await {
-                membership_for_peer_success.on_peer_stream_success(succeeded_peer_id).await;
-            }
-        });
+        let internal_event_tx_for_sm = internal_event_tx.clone();
 
         let node_config_arc = Arc::new(node_config);
 
@@ -553,15 +600,15 @@ where
             d_engine_core::StateMachineCommandSender::new(sm_apply_tx.clone());
 
         // Construct raft core
-        let mut raft_core = Raft::<RaftTypeConfig<SE, SM>>::new(
+        let mut raft_core = Raft::<RaftTypeConfig<SE, SM, TR>>::new(
             node_id,
             my_role,
-            RaftStorageHandles::<RaftTypeConfig<SE, SM>> {
+            RaftStorageHandles::<RaftTypeConfig<SE, SM, TR>> {
                 raft_log,
                 state_machine: state_machine.clone(),
             },
             transport,
-            RaftCoreHandlers::<RaftTypeConfig<SE, SM>> {
+            RaftCoreHandlers::<RaftTypeConfig<SE, SM, TR>> {
                 election_handler: ElectionHandler::new(node_id),
                 replication_handler: ReplicationHandler::new(node_id),
                 state_machine_handler: state_machine_handler.clone(),
@@ -612,10 +659,12 @@ where
         ));
         let read_handle = crate::api::ReadHandle::new(Some(read_tx), cmd_tx.clone());
 
-        let node = Node::<RaftTypeConfig<SE, SM>> {
+        let transport = Arc::clone(raft_core.ctx.transport());
+        let node = Node::<RaftTypeConfig<SE, SM, TR>> {
             node_id,
             raft_core: Arc::new(Mutex::new(raft_core)),
             membership,
+            transport,
             event_tx: event_tx.clone(),
             read_handle,
             cmd_tx,
@@ -639,78 +688,6 @@ where
 
         self.node = Some(Arc::new(node));
         Ok(self)
-    }
-
-    /// Starts the gRPC server for cluster communication.
-    ///
-    /// `incoming` is the already-bound listener: the caller binds it first so that a taken port
-    /// fails `start()` instead of leaving a node without its RPC server.
-    ///
-    /// # Panics
-    /// Panics if node hasn't been built
-    async fn start_rpc_server(
-        self,
-        incoming: tonic::transport::server::TcpIncoming,
-    ) -> Self {
-        debug!("1. --- start RPC server --- ");
-        if let Some(ref node) = self.node {
-            let node_clone = node.clone();
-            let shutdown = self.shutdown_signal.clone();
-
-            let node_config = self.node_config.clone();
-            let handle = tokio::spawn(async move {
-                if let Err(e) =
-                    grpc::start_rpc_server(node_clone, incoming, node_config, shutdown).await
-                {
-                    eprintln!("RPC server stops. {e:?}");
-                    error!("RPC server stops. {:?}", e);
-                }
-            });
-            *node.rpc_server_handle.lock().unwrap() = Some(handle);
-            self
-        } else {
-            panic!("failed to start RPC server");
-        }
-    }
-
-    /// Builds and starts the Raft node.
-    ///
-    /// This is the primary method to initialize and start a node. It performs:
-    /// 1. State machine initialization
-    /// 2. Raft core construction
-    /// 3. Background task spawning (state machine worker, read actor)
-    /// 4. gRPC server startup for cluster communication
-    ///
-    /// # Returns
-    /// An `Arc<Node>` ready for operation
-    ///
-    /// # Errors
-    ///  Returns an error if any initialization step fails, including when the RPC listen address
-    /// cannot be bound (for example because another process already holds the port)
-    ///
-    /// # Example
-    /// ```ignore
-    /// let node = NodeBuilder::from_node_config(config, shutdown_rx)
-    ///     .storage_engine(storage)
-    ///     .state_machine(state_machine)
-    ///     .start().await?;
-    /// ```
-    pub async fn start(self) -> Result<Arc<Node<RaftTypeConfig<SE, SM>>>> {
-        // Bind before anything is built or spawned: a taken port must fail `start()`, not leave
-        // a node running without its RPC server.
-        let listen_address = self.node_config.cluster.listen_address;
-        let incoming = tonic::transport::server::TcpIncoming::bind(listen_address)
-            .map_err(|e| {
-                SystemError::NodeStartFailed(format!(
-                    "failed to bind RPC listen address {listen_address}: {e}"
-                ))
-            })?
-            .with_nodelay(Some(self.node_config.network.tcp_nodelay));
-        let builder = self.build().await?;
-        let builder = builder.start_rpc_server(incoming).await;
-        builder.node.ok_or_else(|| {
-            SystemError::NodeStartFailed("Node build failed unexpectedly".to_string()).into()
-        })
     }
 
     /// Test constructor with custom database path

@@ -1,6 +1,4 @@
 use d_engine_proto::common::LogId;
-use d_engine_proto::server::cluster::ClusterConfChangeRequest;
-use d_engine_proto::server::cluster::ClusterConfUpdateResponse;
 use d_engine_proto::server::cluster::ClusterMembership;
 use d_engine_proto::server::cluster::JoinRequest;
 use d_engine_proto::server::cluster::JoinResponse;
@@ -100,22 +98,15 @@ pub enum InternalEvent {
     },
 
     /// Snapshot push result from a per-follower ReplicationWorker back to the Raft loop.
-    /// Emitted after `transport.send_snapshot` completes (success or failure).
-    /// Leader uses this to clear the per-worker `snapshot_in_progress` flag if needed.
+    /// Emitted once per push: when it ends, or as a failure when it is cancelled.
+    /// The leader uses it to move the peer out of the Snapshot state.
     SnapshotPushCompleted {
         peer_id: u32,
         success: bool,
-        /// The leader term this transfer was dispatched under. The detached snapshot
-        /// task can outlive a leadership change, so the handler drops completions
-        /// whose term no longer matches the current one — a stale completion would
-        /// otherwise overwrite the peer's current progress and skip log entries.
-        term: u64,
-        /// The snapshot's own last-included index (its fixed boundary at creation
-        /// time), used to seed the peer's next_index. Deliberately NOT the leader's
-        /// current log tip: the leader's log may have advanced further while the
-        /// transfer was in flight, and the peer only actually received data up to
-        /// this boundary. `None` if the metadata was unexpectedly missing it (should
-        /// not happen — a snapshot always has a boundary).
+        /// Which push this report is about. Ignored unless the peer is still in that push.
+        push_id: crate::raft_role::role_state::SnapshotPushId,
+        /// The snapshot's last index, used as the peer's next_index. Not the leader's latest
+        /// index: the peer only received what the snapshot holds.
         last_included_index: Option<u64>,
     },
 
@@ -169,11 +160,6 @@ pub enum InternalEvent {
         peer_id: u32,
     },
 
-    /// A peer's connection failure count crossed zombie_threshold.
-    /// Emitted by RaftHealthMonitor (server layer) via an injected `Sender<u32>`.
-    /// Leader responds by proposing a BatchRemove config change for that node.
-    ZombieDetected(u32),
-
     /// Fatal error from SM worker — node must shutdown.
     /// Sent via internal_event_tx (P2) so it is not blocked behind external RPCs on event_tx (P4).
     FatalError {
@@ -197,11 +183,6 @@ pub enum InboundEvent {
     ClusterConf(
         MetadataRequest,
         MaybeCloneOneshotSender<std::result::Result<ClusterMembership, Status>>,
-    ),
-
-    ClusterConfUpdate(
-        ClusterConfChangeRequest,
-        MaybeCloneOneshotSender<std::result::Result<ClusterConfUpdateResponse, Status>>,
     ),
 
     AppendEntries(
@@ -244,8 +225,6 @@ pub enum TestEvent {
 
     ClusterConf(MetadataRequest),
 
-    ClusterConfUpdate(ClusterConfChangeRequest),
-
     AppendEntries(AppendEntriesRequest),
 
     ClientPropose(ClientWriteRequest),
@@ -285,7 +264,6 @@ pub(crate) fn inbound_event_to_test_event(event: &InboundEvent) -> TestEvent {
 
         InboundEvent::ReceiveVoteRequest(req, _) => TestEvent::ReceiveVoteRequest(*req),
         InboundEvent::ClusterConf(req, _) => TestEvent::ClusterConf(*req),
-        InboundEvent::ClusterConfUpdate(req, _) => TestEvent::ClusterConfUpdate(req.clone()),
         InboundEvent::AppendEntries(req, _) => TestEvent::AppendEntries(req.clone()),
         InboundEvent::InstallSnapshotChunk(_, _) => TestEvent::InstallSnapshotChunk,
         InboundEvent::JoinCluster(req, _) => TestEvent::JoinCluster(req.clone()),

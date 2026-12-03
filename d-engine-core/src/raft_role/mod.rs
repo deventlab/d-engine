@@ -53,6 +53,7 @@ use super::RaftContext;
 use crate::Result;
 use crate::TypeConfig;
 use crate::role_state::PendingAcks;
+use crate::role_state::SnapshotPushId;
 
 /// The role state focuses solely on its own logic
 /// and does not directly manipulate the underlying storage or network.
@@ -282,45 +283,11 @@ impl SharedState {
     }
 
     #[cfg(test)]
-    fn reset_voted_for(&mut self) -> Result<()> {
-        self.hard_state.voted_for = None;
-        Ok(())
-    }
-
-    #[cfg(test)]
     fn update_current_term(
         &mut self,
         term: u64,
     ) {
         self.hard_state.current_term = term;
-    }
-
-    /// Update voted_for and return true if this represents a new leader commitment
-    ///
-    /// Returns true when:
-    /// - committed transitions from false to true, OR
-    /// - leader/term changes with committed=true, OR
-    /// - current_leader is None (node restart scenario)
-    ///
-    /// This enables event-driven leader discovery notifications without hot-path overhead.
-    #[cfg(test)]
-    fn update_voted_for(
-        &mut self,
-        new_vote: VotedFor,
-    ) -> Result<bool> {
-        let is_new_commit = match self.hard_state.voted_for {
-            Some(old) => {
-                new_vote.committed
-                    && (old.voted_for_id != new_vote.voted_for_id
-                        || old.voted_for_term != new_vote.voted_for_term
-                        || !old.committed
-                        || self.current_leader().is_none())
-            }
-            None => new_vote.committed,
-        };
-
-        self.hard_state.voted_for = Some(new_vote);
-        Ok(is_new_commit)
     }
 
     pub(crate) fn hard_state(&self) -> HardState {
@@ -428,27 +395,23 @@ impl<T: TypeConfig> RaftRole<T> {
         self.state_mut().init_peers_next_index_and_match_index(last_entry_id, peer_ids)
     }
 
-    pub(crate) async fn handle_zombie_detected(
-        &mut self,
-        node_id: u32,
-        internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-        ctx: &RaftContext<T>,
-    ) -> Result<()>
-    where
-        T: TypeConfig,
-    {
-        self.state_mut().handle_zombie_detected(node_id, internal_event_tx, ctx).await
-    }
-
     pub(crate) fn handle_snapshot_push_completed(
         &mut self,
         peer_id: u32,
+        push_id: SnapshotPushId,
         success: bool,
+        last_included_index: Option<u64>,
         policy: &crate::InstallSnapshotBackoffPolicy,
         node_id: u32,
     ) {
-        self.state_mut()
-            .handle_snapshot_push_completed(peer_id, success, policy, node_id)
+        self.state_mut().handle_snapshot_push_completed(
+            peer_id,
+            push_id,
+            success,
+            last_included_index,
+            policy,
+            node_id,
+        )
     }
 
     pub(crate) async fn tick(

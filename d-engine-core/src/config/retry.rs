@@ -10,7 +10,8 @@ use crate::Result;
 /// Configuration for exponential backoff retry strategy
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, Default)]
 pub struct BackoffPolicy {
-    /// Maximum number of retries (0 means unlimited retries)
+    /// Total number of attempts, the first one included. Must be at least 1.
+    /// Only attempts that cannot reach the peer are retried; a peer's refusal is returned at once.
     #[serde(default = "default_max_retries")]
     pub max_retries: usize,
 
@@ -231,7 +232,7 @@ impl BackoffPolicy {
         // Validate retry limits
         if self.max_retries == 0 {
             return Err(Error::Config(ConfigError::Message(format!(
-                "{policy_name}: max_retries=0 means infinite retries - dangerous for {policy_name} operations"
+                "{policy_name}: max_retries must be at least 1 (it counts every attempt, the first one included)"
             ))));
         }
 

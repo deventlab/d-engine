@@ -11,7 +11,6 @@ use d_engine_proto::common::LogId;
 use d_engine_proto::common::NodeRole;
 use d_engine_proto::common::NodeRole::Follower;
 use d_engine_proto::common::NodeRole::Learner;
-use d_engine_proto::server::cluster::ClusterConfUpdateResponse;
 use d_engine_proto::server::cluster::JoinRequest;
 use d_engine_proto::server::cluster::LeaderDiscoveryRequest;
 use d_engine_proto::server::cluster::LeaderDiscoveryResponse;
@@ -240,48 +239,6 @@ impl<T: TypeConfig> RaftRoleState for LearnerState<T> {
                     })?;
             }
 
-            InboundEvent::ClusterConfUpdate(cluste_conf_change_request, sender) => {
-                let current_conf_version = ctx.membership().get_cluster_conf_version();
-
-                let current_leader_id = self.shared_state().current_leader();
-
-                debug!(?current_leader_id, %current_conf_version, ?cluste_conf_change_request,
-                    "Learner receive ClusterConfUpdate"
-                );
-
-                let my_id = self.node_id();
-                let response = match ctx
-                    .membership()
-                    .update_cluster_conf_from_leader(
-                        my_id,
-                        my_term,
-                        current_conf_version,
-                        current_leader_id,
-                        &cluste_conf_change_request,
-                    )
-                    .await
-                {
-                    Ok(res) => res,
-                    Err(e) => {
-                        error!(?e, "update_cluster_conf_from_leader");
-                        ClusterConfUpdateResponse::internal_error(
-                            my_id,
-                            my_term,
-                            current_conf_version,
-                        )
-                    }
-                };
-
-                debug!(
-                    "[peer-{}] update_cluster_conf_from_leader response: {:?}",
-                    my_id, &response
-                );
-                sender.send(Ok(response)).map_err(|e| {
-                    error!("Failed to send: {e:?}");
-                    NetworkError::SingalSendFailed(format!("{:?}", e))
-                })?;
-            }
-
             InboundEvent::AppendEntries(append_entries_request, sender) => {
                 self.handle_append_entries_request_workflow(
                     append_entries_request,
@@ -350,18 +307,40 @@ impl<T: TypeConfig> RaftRoleState for LearnerState<T> {
     ) -> Result<()> {
         // 1. Check if there is a Leader address (as specified in the configuration)
         let membership = ctx.membership();
-        let leader_id = match self.shared_state().current_leader() {
+
+        // 2. Without a known leader, ask the voters. Their answers carry the leader's
+        //    address from their own view of the cluster; a voter's view can be stale,
+        //    so keep every distinct address reported and try them in turn.
+        let (leader_id, mut addresses) = match self.shared_state().current_leader() {
+            Some(leader_id) => (leader_id, Vec::new()),
             None => {
-                // 2. Trigger broadcast discovery
-                self.broadcast_discovery(membership.clone(), ctx).await?
+                // broadcast_discovery returns only when at least one answer names a leader.
+                let answers = self.broadcast_discovery(membership.clone(), ctx).await?;
+                let leader_id = answers[0].leader_id;
+                let mut addresses: Vec<String> = Vec::new();
+                for answer in answers {
+                    if !answer.leader_address.is_empty()
+                        && !addresses.contains(&answer.leader_address)
+                    {
+                        addresses.push(answer.leader_address);
+                    }
+                }
+                (leader_id, addresses)
             }
-            Some(leader_id) => leader_id,
         };
 
         debug!(%leader_id, "join_cluster, leadder_id");
 
         // 3. Continue the original Join process
         let node_config = ctx.node_config();
+
+        // No address reported: fall back to this node's own membership.
+        if addresses.is_empty() {
+            let address = membership
+                .get_address(leader_id)
+                .ok_or(NetworkError::PeerConnectionNotFound(leader_id))?;
+            addresses.push(address);
+        }
 
         // Get this node's configured status from initial_cluster
         // Node MUST be defined in initial_cluster with explicit status
@@ -373,20 +352,31 @@ impl<T: TypeConfig> RaftRoleState for LearnerState<T> {
             .map(|n| n.status)
             .ok_or_else(|| MembershipError::JoinClusterFailed(node_config.cluster.node_id))?;
 
-        let response = ctx
-            .transport()
-            .join_cluster(
-                leader_id,
-                JoinRequest {
-                    node_id: node_config.cluster.node_id,
-                    node_role: Learner as i32,
-                    address: node_config.cluster.listen_address.to_string(),
-                    status: node_status,
-                },
-                node_config.retry.join_cluster,
-                membership.clone(),
-            )
-            .await?;
+        let request = JoinRequest {
+            node_id: node_config.cluster.node_id,
+            node_role: Learner as i32,
+            address: node_config.cluster.listen_address.to_string(),
+            status: node_status,
+        };
+
+        // Try each address until one accepts; keep the last error if all fail.
+        let mut result = Err(NetworkError::PeerConnectionNotFound(leader_id).into());
+        for address in &addresses {
+            result = ctx
+                .transport()
+                .join_cluster(
+                    leader_id,
+                    address,
+                    request.clone(),
+                    node_config.retry.join_cluster,
+                )
+                .await;
+            if result.is_ok() {
+                break;
+            }
+            warn!(%leader_id, %address, "join failed at this address, trying the next one");
+        }
+        let response = result?;
 
         debug!(?response, "transport::join_cluster");
         if !response.success {
@@ -558,7 +548,7 @@ impl<T: TypeConfig> LearnerState<T> {
         &self,
         membership: Arc<MOF<T>>,
         ctx: &RaftContext<T>,
-    ) -> Result<u32> {
+    ) -> Result<Vec<LeaderDiscoveryResponse>> {
         let retry_policy = ctx.node_config.retry.auto_discovery;
         let mut retry_count = 0;
         let mut current_delay = Duration::from_millis(retry_policy.base_delay_ms);
@@ -575,8 +565,8 @@ impl<T: TypeConfig> LearnerState<T> {
                 Duration::from_millis(retry_policy.timeout_ms),
                 ctx.transport.discover_leader(
                     request.clone(),
+                    membership.voters(),
                     rpc_enable_compression,
-                    membership.clone(),
                 ),
             )
             .await;
@@ -585,9 +575,10 @@ impl<T: TypeConfig> LearnerState<T> {
 
             match discovery_result {
                 Ok(responses) => {
-                    if let Some(leader_id) = self.select_valid_leader(responses?).await {
-                        debug!(%leader_id, "find valid leader");
-                        return Ok(leader_id);
+                    let answers = self.select_valid_leader(responses?).await;
+                    if !answers.is_empty() {
+                        debug!(?answers, "find valid leader");
+                        return Ok(answers);
                     }
                 }
                 Err(_) => {
@@ -626,29 +617,20 @@ impl<T: TypeConfig> LearnerState<T> {
         }
     }
 
-    /// @return Option<(leader_id, Channel)>
+    /// Returns the answer with the highest term, or None if no answer names a leader.
     pub async fn select_valid_leader(
         &self,
         responses: Vec<LeaderDiscoveryResponse>,
-    ) -> Option<u32> {
+    ) -> Vec<LeaderDiscoveryResponse> {
         // Filter invalid responses
-        let mut valid_responses: Vec<_> =
+        let mut answers: Vec<_> =
             responses.into_iter().filter(|r| r.leader_id != 0 && r.term > 0).collect();
 
-        if valid_responses.is_empty() {
-            return None;
-        }
+        let top_term = answers.iter().map(|r| r.term).max().unwrap_or(0);
+        answers.retain(|r| r.term == top_term);
 
-        // Sort by term in descending order, node_id in descending order
-        valid_responses
-            .sort_by(|a, b| b.term.cmp(&a.term).then_with(|| b.leader_id.cmp(&a.leader_id)));
-
-        trace!(?valid_responses);
-
-        // Select the response with the highest term
-        let resp = valid_responses.first().unwrap();
-
-        Some(resp.leader_id)
+        trace!(?answers);
+        answers
     }
 }
 impl<T: TypeConfig> From<&FollowerState<T>> for LearnerState<T> {

@@ -48,8 +48,10 @@ use d_engine_core::RaftNodeConfig;
 use d_engine_core::ReadLease;
 use d_engine_core::Result;
 use d_engine_core::SmWorkerHandle;
+use d_engine_core::Transport;
 use d_engine_core::TypeConfig;
 use d_engine_core::alias::MOF;
+use d_engine_core::alias::TROF;
 #[cfg(feature = "watch")]
 use d_engine_core::watch::WatchRegistry;
 use tokio::sync::Mutex;
@@ -73,6 +75,10 @@ where
 
     // Cluster Membership
     pub(crate) membership: Arc<MOF<T>>,
+
+    /// The same transport the Raft core sends through; used at startup to probe and
+    /// pre-connect peers.
+    pub(crate) transport: Arc<TROF<T>>,
 
     // Network & Storage events, (copied from Raft)
     // TODO: find a better solution
@@ -267,7 +273,7 @@ where
         tokio::select! {
             result = tokio::time::timeout(
                 startup_quorum_timeout,
-                self.membership.check_cluster_is_ready(),
+                self.transport.check_cluster_is_ready(self.membership.voters()),
             ) => {
                 match result {
                     Ok(inner) => inner?,
@@ -297,7 +303,7 @@ where
         shutdown: &mut watch::Receiver<()>,
     ) -> Result<()> {
         tokio::select! {
-            result = self.membership.pre_warm_connections() => result?,
+            result = self.transport.pre_warm_connections(self.membership.replication_peers()) => result?,
             _ = shutdown.changed() => {
                 info!("Shutdown during connection warmup");
                 return Ok(());

@@ -1,4 +1,3 @@
-use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,16 +20,10 @@ use crate::NetworkError;
 use crate::Result;
 use crate::SnapshotConfig;
 use crate::SnapshotError;
-use crate::TypeConfig;
 
-pub struct BackgroundSnapshotTransfer<T> {
-    _marker: PhantomData<T>,
-}
+pub struct BackgroundSnapshotTransfer;
 
-impl<T> BackgroundSnapshotTransfer<T>
-where
-    T: TypeConfig,
-{
+impl BackgroundSnapshotTransfer {
     // Unified push transfer entry point
     pub async fn run_push_transfer(
         node_id: u32,

@@ -48,6 +48,7 @@ use crate::SnapshotError;
 use crate::StateMachine;
 use crate::StateMachineHandler;
 use crate::StateTransitionError;
+use crate::Transport;
 use crate::TypeConfig;
 use crate::client::ClientReadRequest;
 use crate::client::ClientResponse;
@@ -55,6 +56,15 @@ use crate::client::LeaderHint;
 use crate::event::ClientCmd;
 use crate::scoped_timer::ScopedTimer;
 use crate::utils::cluster::error;
+
+/// Identifies one snapshot push: the leader term it was dispatched in, and its
+/// sequence number within that term. A completion settles a push only if its id
+/// matches the push the peer is currently in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotPushId {
+    pub(crate) term: u64,
+    pub(crate) seq: u64,
+}
 
 /// Per-peer replication trust state (#436): gates optimistic `next_index` advance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +76,20 @@ pub(crate) enum PeerReplicationState {
     /// A full snapshot push to this peer is in flight. Leader must not generate or
     /// dispatch any AppendEntries for this peer until SnapshotPushCompleted resolves
     /// it back to Probe — regardless of success or failure.
-    Snapshot,
+    Snapshot(SnapshotPushId),
+}
+
+impl PeerReplicationState {
+    pub(crate) fn is_replicate(self) -> bool {
+        matches!(self, Self::Replicate)
+    }
+    pub(crate) fn is_probe(self) -> bool {
+        matches!(self, Self::Probe)
+    }
+    /// True while a snapshot push to the peer is in flight, whichever push it is.
+    pub(crate) fn is_snapshot(self) -> bool {
+        matches!(self, Self::Snapshot(_))
+    }
 }
 
 /// A success `AppendEntriesResponse` that has been computed but not yet sent,
@@ -196,23 +219,14 @@ pub(crate) trait RaftRoleState: Send + Sync + 'static {
         Err(MembershipError::NotLeader.into())
     }
 
-    /// Handle a ZombieDetected signal. No-op for non-leader roles.
-    async fn handle_zombie_detected(
-        &mut self,
-        _node_id: u32,
-        _internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-        _ctx: &RaftContext<Self::T>,
-    ) -> Result<()> {
-        // Default: no-op for non-leader roles
-        Ok(())
-    }
-
     /// Update per-peer snapshot push backoff state and emit an alert when persistent
     /// failures exceed the configured threshold. No-op for non-leader roles.
     fn handle_snapshot_push_completed(
         &mut self,
         _peer_id: u32,
+        _push_id: SnapshotPushId,
         _success: bool,
+        _last_included_index: Option<u64>,
         _policy: &crate::InstallSnapshotBackoffPolicy,
         _node_id: u32,
     ) {
@@ -1226,6 +1240,19 @@ pub(super) fn is_self_removal_config(
     )
 }
 
+/// Node ids that a committed membership change takes out of the cluster.
+fn removed_node_ids(change: &MembershipChange) -> Vec<u32> {
+    match &change.change {
+        Some(d_engine_proto::common::membership_change::Change::RemoveNode(remove)) => {
+            vec![remove.node_id]
+        }
+        Some(d_engine_proto::common::membership_change::Change::BatchRemove(batch)) => {
+            batch.node_ids.clone()
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn payload_of(entry: &Entry) -> Option<&Payload> {
     entry.payload.as_ref()?.payload.as_ref()
 }
@@ -1303,12 +1330,17 @@ async fn apply_membership<T: TypeConfig>(
 
     // Check before applying: afterwards the node may no longer be a member.
     let is_self_removal = is_self_removal_config(my_id, &change);
+    let removed_peers = removed_node_ids(&change);
 
     if let Err(e) = ctx.membership_ref().apply_config_change(change).await {
         error!("[{my_id}] Failed to apply config change at index {index}: {e:?}");
         return Err(Error::Fatal(format!(
             "committed membership change at index {index} could not be applied: {e:?}"
         )));
+    }
+    // Removed peers will never be contacted again; release their connections.
+    for peer_id in removed_peers {
+        ctx.transport().forget_peer(peer_id);
     }
     ctx.membership_ref().notify_config_applied(index);
     // Must come AFTER the membership is applied: the leader refreshes its cluster metadata.

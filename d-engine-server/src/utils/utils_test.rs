@@ -1,17 +1,10 @@
 use std::sync::Arc;
-use std::time::Duration;
 
-use d_engine_core::BackoffPolicy;
-use d_engine_core::NetworkError;
-use d_engine_core::Result;
 use d_engine_core::convert::abs_ceil;
 use d_engine_core::convert::safe_kv;
 use d_engine_core::convert::safe_vk;
 use dashmap::DashSet;
-use tokio::time::sleep;
-use tracing_test::traced_test;
 
-use super::async_task::*;
 use super::cluster::find_nearest_lower_number;
 use crate::utils::cluster::is_majority;
 
@@ -73,38 +66,4 @@ fn test_find_nearest_lower_number() {
         Some(nearest) => assert_eq!(nearest, 1637),
         None => panic!(),
     }
-}
-
-async fn async_ok() -> Result<()> {
-    sleep(Duration::from_millis(100)).await;
-    Ok(())
-}
-async fn async_err() -> Result<()> {
-    sleep(Duration::from_millis(100)).await;
-    Err(NetworkError::ServiceUnavailable("".to_string()).into())
-}
-
-#[tokio::test]
-#[traced_test]
-async fn test_task_with_exponential_backoff() {
-    // Case 1: when ok task return ok
-    let policy = BackoffPolicy {
-        max_retries: 3,
-        timeout_ms: 100,
-        base_delay_ms: 1000,
-        max_delay_ms: 3000,
-    };
-    assert!(task_with_timeout_and_exponential_backoff(async_ok, policy).await.is_ok());
-
-    // Case 2: when err task return error
-    assert!(task_with_timeout_and_exponential_backoff(async_err, policy).await.is_err());
-
-    // Case 3: when ok task always failed on timeout error
-    let policy = BackoffPolicy {
-        max_retries: 3,
-        timeout_ms: 1,
-        base_delay_ms: 1,
-        max_delay_ms: 3,
-    };
-    assert!(task_with_timeout_and_exponential_backoff(async_ok, policy).await.is_err());
 }

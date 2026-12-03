@@ -665,7 +665,7 @@ mod single_node_election_tests {
         // one send_vote_request call per peer (#428), so mock each of the two
         // peers (2, 3) separately instead of one aggregated call.
         mock_transport.expect_send_vote_request().times(2).returning(
-            |_peer_id, _req, _retry, _membership| {
+            |_peer_id, _peer_address, _req, _retry| {
                 Ok(VoteResponse {
                     term: 1,
                     vote_granted: true,
@@ -1008,13 +1008,27 @@ mod single_node_election_tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::Transport<SlowVoteTypeConfig> for SlowPeerTransport {
+    impl crate::Transport for SlowPeerTransport {
+        async fn pre_warm_connections(
+            &self,
+            _peers: Vec<NodeMeta>,
+        ) -> crate::Result<()> {
+            unimplemented!("not used by the election test")
+        }
+
+        async fn check_cluster_is_ready(
+            &self,
+            _voters: Vec<NodeMeta>,
+        ) -> crate::Result<()> {
+            unimplemented!("not used by the election test")
+        }
+
         async fn send_vote_request(
             &self,
             peer_id: u32,
+            _peer_address: &str,
             _request: VoteRequest,
             _retry: &crate::RetryPolicies,
-            _membership: Arc<crate::alias::MOF<SlowVoteTypeConfig>>,
         ) -> crate::Result<VoteResponse> {
             slow_peer_answer(peer_id).await
         }
@@ -1022,28 +1036,19 @@ mod single_node_election_tests {
         async fn send_pre_vote_request(
             &self,
             peer_id: u32,
+            _peer_address: &str,
             _request: VoteRequest,
             _retry: &crate::RetryPolicies,
-            _membership: Arc<crate::alias::MOF<SlowVoteTypeConfig>>,
         ) -> crate::Result<VoteResponse> {
             slow_peer_answer(peer_id).await
-        }
-
-        async fn send_cluster_update(
-            &self,
-            _req: d_engine_proto::server::cluster::ClusterConfChangeRequest,
-            _retry: &crate::RetryPolicies,
-            _membership: Arc<crate::alias::MOF<SlowVoteTypeConfig>>,
-        ) -> crate::Result<crate::ClusterUpdateResult> {
-            unimplemented!("not used by the election test")
         }
 
         async fn join_cluster(
             &self,
             _leader_id: u32,
+            _leader_address: &str,
             _request: d_engine_proto::server::cluster::JoinRequest,
             _retry: crate::BackoffPolicy,
-            _membership: Arc<crate::alias::MOF<SlowVoteTypeConfig>>,
         ) -> crate::Result<d_engine_proto::server::cluster::JoinResponse> {
             unimplemented!("not used by the election test")
         }
@@ -1051,8 +1056,8 @@ mod single_node_election_tests {
         async fn discover_leader(
             &self,
             _request: d_engine_proto::server::cluster::LeaderDiscoveryRequest,
+            _voters: Vec<NodeMeta>,
             _rpc_enable_compression: bool,
-            _membership: Arc<crate::alias::MOF<SlowVoteTypeConfig>>,
         ) -> crate::Result<Vec<d_engine_proto::server::cluster::LeaderDiscoveryResponse>> {
             unimplemented!("not used by the election test")
         }
@@ -1060,19 +1065,27 @@ mod single_node_election_tests {
         async fn send_snapshot(
             &self,
             _peer_id: u32,
-            _metadata: d_engine_proto::server::storage::SnapshotMetadata,
-            _leader_term: u64,
-            _state_machine_handler: Arc<crate::alias::SMHOF<SlowVoteTypeConfig>>,
-            _membership: Arc<crate::alias::MOF<SlowVoteTypeConfig>>,
+            _peer_address: &str,
+            _chunks: futures::stream::BoxStream<
+                'static,
+                crate::Result<d_engine_proto::server::storage::SnapshotChunk>,
+            >,
             _config: crate::SnapshotConfig,
         ) -> crate::Result<()> {
+            unimplemented!("not used by the election test")
+        }
+
+        fn forget_peer(
+            &self,
+            _peer_id: u32,
+        ) {
             unimplemented!("not used by the election test")
         }
 
         async fn open_replication_stream(
             &self,
             _peer_id: u32,
-            _membership: Arc<crate::alias::MOF<SlowVoteTypeConfig>>,
+            _peer_address: &str,
             _compress: bool,
             _send_queue_capacity: usize,
         ) -> crate::Result<crate::ReplicationStream> {
@@ -2089,7 +2102,7 @@ mod single_node_election_tests {
 
     async fn run_pre_vote(
         membership: MockMembership<MockTypeConfig>,
-        transport: MockTransport<MockTypeConfig>,
+        transport: MockTransport,
         term: u64,
     ) -> crate::Result<()> {
         let node_config = RaftNodeConfig::new()
@@ -2122,7 +2135,7 @@ mod single_node_election_tests {
         transport
             .expect_send_pre_vote_request()
             .times(2)
-            .returning(|peer_id, request, _, _| {
+            .returning(|peer_id, _, request, _| {
                 if peer_id == 2 {
                     Ok(pre_vote_response(request.term - 1, true))
                 } else {
@@ -2197,7 +2210,7 @@ mod single_node_election_tests {
         transport
             .expect_send_pre_vote_request()
             .times(2)
-            .returning(|_, request, _, _| Ok(pre_vote_response(request.term - 1, false)));
+            .returning(|_, _, request, _| Ok(pre_vote_response(request.term - 1, false)));
 
         let e = run_pre_vote(pre_vote_membership(vec![2, 3]), transport, 2).await.unwrap_err();
 
@@ -2257,7 +2270,7 @@ mod single_node_election_tests {
         transport
             .expect_send_pre_vote_request()
             .times(1)
-            .returning(|_, request, _, _| Ok(pre_vote_response(request.term, false)));
+            .returning(|_, _, request, _| Ok(pre_vote_response(request.term, false)));
 
         let e = run_pre_vote(pre_vote_membership(vec![2]), transport, 2).await.unwrap_err();
 
@@ -2284,7 +2297,7 @@ mod single_node_election_tests {
         transport
             .expect_send_pre_vote_request()
             .times(1)
-            .returning(|_, request, _, _| Ok(pre_vote_response(request.term - 1, false)));
+            .returning(|_, _, request, _| Ok(pre_vote_response(request.term - 1, false)));
 
         let e = run_pre_vote(pre_vote_membership(vec![2]), transport, 2).await.unwrap_err();
 
@@ -2677,7 +2690,7 @@ mod single_node_election_tests {
     #[tokio::test]
     async fn test_broadcast_pre_vote_requests_rejects_when_peer_log_is_more_recent() {
         let mut transport = MockTransport::new();
-        transport.expect_send_pre_vote_request().times(1).returning(|_, request, _, _| {
+        transport.expect_send_pre_vote_request().times(1).returning(|_, _, request, _| {
             Ok(VoteResponse {
                 term: request.term - 1,
                 vote_granted: false,

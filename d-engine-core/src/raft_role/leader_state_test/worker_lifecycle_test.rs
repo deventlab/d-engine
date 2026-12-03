@@ -61,6 +61,8 @@ fn two_peer_membership() -> MockMembership<MockTypeConfig> {
     m.expect_is_single_node_cluster().returning(|| false);
     m.expect_voters().returning(move || peers.clone());
     m.expect_replication_peers().returning(move || peers2.clone());
+    // The replication worker looks up the peer's address on every (re)connect.
+    m.expect_get_address().returning(|id| Some(format!("http://peer-{id}")));
     m
 }
 
@@ -139,7 +141,7 @@ async fn test_worker_spawned_on_first_request() {
     // We don't assert the exact call count here because the worker runs in a background
     // tokio task and may not have executed by test teardown — this test's focus is the
     // worker count assertion, not the transport call count.
-    let mut transport = MockTransport::<MockTypeConfig>::new();
+    let mut transport = MockTransport::new();
     // Worker opens bidi stream at startup (new behavior in #345)
     transport.expect_open_replication_stream().returning(|_, _, _, _| {
         let (req_tx, mut req_rx) = tokio::sync::mpsc::channel(128);
@@ -224,7 +226,7 @@ async fn test_worker_reused_on_subsequent_requests() {
 
     // Transport: allow async calls from the worker; exact count not asserted here
     // because the worker runs in background and may not have executed by teardown.
-    let mut transport = MockTransport::<MockTypeConfig>::new();
+    let mut transport = MockTransport::new();
     // Worker opens bidi stream at startup (new behavior in #345)
     transport.expect_open_replication_stream().returning(|_, _, _, _| {
         let (req_tx, mut req_rx) = tokio::sync::mpsc::channel(128);
@@ -306,7 +308,7 @@ async fn test_worker_rebuilt_after_death() {
 
     // Transport: allow async calls from the rebuilt worker. We verify delivery
     // indirectly via AppendResult on internal_event_rx rather than mock call count.
-    let mut transport = MockTransport::<MockTypeConfig>::new();
+    let mut transport = MockTransport::new();
     // Worker opens bidi stream at startup (new behavior in #345)
     transport.expect_open_replication_stream().returning(|_, _, _, _| {
         let (req_tx, mut req_rx) = tokio::sync::mpsc::channel(128);
@@ -411,7 +413,7 @@ async fn test_replication_worker_exits_when_handle_dropped() {
     // Notifier fires after the first failure so the test knows the worker has entered the loop.
     let (first_attempt_tx, mut first_attempt_rx) = tokio::sync::mpsc::channel::<()>(1);
 
-    let mut transport = MockTransport::<MockTypeConfig>::new();
+    let mut transport = MockTransport::new();
     transport.expect_open_replication_stream().returning(move |_, _, _, _| {
         let n = call_count_clone.fetch_add(1, Ordering::SeqCst) + 1;
         if n == 1 {
@@ -495,7 +497,7 @@ async fn test_worker_reconnects_on_stream_recv_error() {
     let call_count = Arc::new(AtomicUsize::new(0));
     let call_count_clone = Arc::clone(&call_count);
 
-    let mut transport = MockTransport::<MockTypeConfig>::new();
+    let mut transport = MockTransport::new();
     transport.expect_open_replication_stream().returning(move |_, _, _, _| {
         let n = call_count_clone.fetch_add(1, Ordering::SeqCst) + 1;
         if n == 1 {
@@ -590,7 +592,7 @@ async fn test_replication_worker_sender_closed_emits_peer_stream_error() {
     // later reconnects park on a pending ACK stream so the worker stops reconnecting.
     let open_count = Arc::new(AtomicUsize::new(0));
     let open_count_clone = Arc::clone(&open_count);
-    let mut transport = MockTransport::<MockTypeConfig>::new();
+    let mut transport = MockTransport::new();
     transport
         .expect_open_replication_stream()
         .times(..)
@@ -667,7 +669,7 @@ async fn test_replication_worker_send_buffer_full_emits_peer_stream_error() {
     let open_count_clone = Arc::clone(&open_count);
     let held_receivers = Arc::new(std::sync::Mutex::new(Vec::new()));
     let held_receivers_clone = Arc::clone(&held_receivers);
-    let mut transport = MockTransport::<MockTypeConfig>::new();
+    let mut transport = MockTransport::new();
     transport
         .expect_open_replication_stream()
         .times(..)
@@ -740,7 +742,7 @@ async fn test_worker_forwards_append_result_on_recv() {
     let call_count = Arc::new(AtomicUsize::new(0));
     let call_count_clone = Arc::clone(&call_count);
 
-    let mut transport = MockTransport::<MockTypeConfig>::new();
+    let mut transport = MockTransport::new();
     transport.expect_open_replication_stream().returning(move |_, _, _, _| {
         let n = call_count_clone.fetch_add(1, Ordering::SeqCst) + 1;
         if n == 1 {
@@ -840,7 +842,7 @@ async fn test_rtt_sample_reset_on_reconnect_after_interrupted_sample() {
     // wrap the receiver so only the first (successful) call can move it out.
     let break_rx = std::sync::Mutex::new(Some(break_rx));
 
-    let mut transport = MockTransport::<MockTypeConfig>::new();
+    let mut transport = MockTransport::new();
     transport.expect_open_replication_stream().returning(move |_, _, _, _| {
         let n = open_count_clone.fetch_add(1, Ordering::SeqCst) + 1;
         if n == 1 {
@@ -946,7 +948,7 @@ async fn test_worker_opens_stream_with_configured_send_queue_capacity() {
 
     let seen_capacity = Arc::new(AtomicUsize::new(0));
     let seen = seen_capacity.clone();
-    let mut transport = MockTransport::<MockTypeConfig>::new();
+    let mut transport = MockTransport::new();
     transport.expect_open_replication_stream().returning(move |_, _, _, capacity| {
         seen.store(capacity, Ordering::SeqCst);
         let (req_tx, mut req_rx) = tokio::sync::mpsc::channel(capacity);
@@ -1019,10 +1021,10 @@ struct PeerProbe {
 
 /// `break_first_stream`: the first open succeeds immediately but its receiver errors at once
 /// (a stream that was up and then broke); every other open needs `allow_connect`.
-fn scripted_peer(break_first_stream: bool) -> (MockTransport<MockTypeConfig>, PeerProbe) {
+fn scripted_peer(break_first_stream: bool) -> (MockTransport, PeerProbe) {
     let probe = PeerProbe::default();
     let p = probe.clone();
-    let mut transport = MockTransport::<MockTypeConfig>::new();
+    let mut transport = MockTransport::new();
     transport.expect_open_replication_stream().returning(move |_, _, _, _| {
         let attempt = p.open_attempts.fetch_add(1, Ordering::SeqCst) + 1;
         let immediate = break_first_stream && attempt == 1;
@@ -1072,7 +1074,7 @@ fn scripted_peer(break_first_stream: bool) -> (MockTransport<MockTypeConfig>, Pe
 /// the situation in which the leader really does enqueue one task per batch.
 async fn leader_with_scripted_peer(
     tmp: &str,
-    transport: MockTransport<MockTypeConfig>,
+    transport: MockTransport,
     is_heartbeat: fn(usize) -> bool,
 ) -> (
     LeaderState<MockTypeConfig>,

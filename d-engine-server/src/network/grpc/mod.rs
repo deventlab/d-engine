@@ -9,6 +9,10 @@
 
 mod grpc_raft_service;
 pub(crate) mod grpc_transport;
+pub(crate) mod retry;
+
+#[cfg(test)]
+mod retry_test;
 
 #[cfg(test)]
 mod grpc_raft_service_test;
@@ -18,6 +22,9 @@ mod grpc_raft_service_fast_path_test;
 
 #[cfg(test)]
 mod grpc_transport_test;
+
+#[cfg(test)]
+mod grpc_transport_peer_test;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -48,6 +55,23 @@ use tracing::info;
 use tracing::warn;
 
 use crate::Node;
+
+/// The two election RPCs. They carry the same request and response; only the
+/// receiver's Raft loop treats them differently (a pre-vote changes no state).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ElectionRpc {
+    PreVote,
+    Vote,
+}
+
+impl ElectionRpc {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            ElectionRpc::PreVote => "pre_vote",
+            ElectionRpc::Vote => "request_vote",
+        }
+    }
+}
 
 /// RPC server works for RAFT protocol
 /// It mainly listens on two request: Vote RPC Request and Append Entries RPC

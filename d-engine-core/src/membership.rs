@@ -1,35 +1,15 @@
 use async_trait::async_trait;
 use d_engine_proto::common::MembershipChange;
 use d_engine_proto::common::NodeStatus;
-use d_engine_proto::server::cluster::ClusterConfChangeRequest;
-use d_engine_proto::server::cluster::ClusterConfUpdateResponse;
 use d_engine_proto::server::cluster::ClusterMembership;
 use d_engine_proto::server::cluster::NodeMeta;
 #[cfg(any(test, feature = "__test_support"))]
 use mockall::automock;
-use tonic::transport::Channel;
 use tracing::warn;
 
 use crate::MembershipError;
 use crate::Result;
 use crate::TypeConfig;
-
-// Add connection type management in RpcPeerChannels
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub enum ConnectionType {
-    Control, // Used for key operations such as elections/heartbeats
-    Data,    // Used for log replication
-    Bulk,    // Used for high-traffic operations such as snapshot transmission
-}
-impl ConnectionType {
-    pub fn all() -> Vec<ConnectionType> {
-        vec![
-            ConnectionType::Control,
-            ConnectionType::Data,
-            ConnectionType::Bulk,
-        ]
-    }
-}
 
 #[cfg_attr(any(test, feature = "__test_support"), automock)]
 #[async_trait]
@@ -93,8 +73,6 @@ where
         node_id: u32,
     ) -> Option<NodeStatus>;
 
-    async fn check_cluster_is_ready(&self) -> Result<()>;
-
     fn get_peers_id_with_condition<F>(
         &self,
         condition: F,
@@ -111,25 +89,7 @@ where
         current_leader_id: Option<u32>,
     ) -> ClusterMembership;
 
-    /// invoked when receive requests from Leader
-    async fn update_cluster_conf_from_leader(
-        &self,
-        my_id: u32,
-        my_current_term: u64,
-        current_conf_version: u64,
-        current_leader_id: Option<u32>,
-        cluster_conf_change_req: &ClusterConfChangeRequest,
-    ) -> Result<ClusterConfUpdateResponse>;
-
     fn get_cluster_conf_version(&self) -> u64;
-
-    async fn update_conf_version(
-        &self,
-        version: u64,
-    );
-
-    #[allow(unused)]
-    async fn incr_conf_version(&self);
 
     /// Add a new node as a learner
     async fn add_learner(
@@ -178,15 +138,6 @@ where
 
     /// Get all node status
     fn get_all_nodes(&self) -> Vec<NodeMeta>;
-
-    /// Pre-warms connection cache for all replication peers
-    async fn pre_warm_connections(&self) -> Result<()>;
-
-    async fn get_peer_channel(
-        &self,
-        node_id: u32,
-        conn_type: ConnectionType,
-    ) -> Option<Channel>;
 
     fn get_address(
         &self,

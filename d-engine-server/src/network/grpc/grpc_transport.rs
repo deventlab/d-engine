@@ -1,273 +1,269 @@
-//! Centerialized all RPC client operations will make unit test eaiser.
-//! We also want to refactor all the APIs based its similar parttern.
-
-use std::collections::HashSet;
-use std::marker::PhantomData;
-use std::sync::Arc;
+//! gRPC implementation of the `Transport` trait.
+//!
+//! Owns this node's outbound links to its peers: it opens, reuses and drops the connection
+//! to each peer, and tracks from RPC outcomes whether each peer is reachable. That view is
+//! local: another node may see the same peer differently.
+//!
+//! It does not decide who is a member (membership does, from the log), nor what to do about
+//! an unreachable peer (it only reports one). Inbound RPCs are served by `grpc_raft_service`.
 
 use async_trait::async_trait;
 use d_engine_core::BackgroundSnapshotTransfer;
 use d_engine_core::BackoffPolicy;
-use d_engine_core::ClusterUpdateResult;
-use d_engine_core::ConnectionType;
 use d_engine_core::Error;
-use d_engine_core::Membership;
+use d_engine_core::MembershipError;
 use d_engine_core::NetworkError;
+use d_engine_core::RaftNodeConfig;
 use d_engine_core::ReplicationStream;
 use d_engine_core::Result;
 use d_engine_core::RetryPolicies;
 use d_engine_core::SnapshotConfig;
-use d_engine_core::StateMachineHandler;
 use d_engine_core::Transport;
-use d_engine_core::TypeConfig;
-use d_engine_core::alias::MOF;
-use d_engine_core::alias::SMHOF;
-use d_engine_core::grpc_task_with_timeout_and_exponential_backoff;
-use d_engine_proto::server::cluster::ClusterConfChangeRequest;
 use d_engine_proto::server::cluster::JoinResponse;
 use d_engine_proto::server::cluster::LeaderDiscoveryRequest;
 use d_engine_proto::server::cluster::LeaderDiscoveryResponse;
+use d_engine_proto::server::cluster::NodeMeta;
 use d_engine_proto::server::cluster::cluster_management_service_client::ClusterManagementServiceClient;
 use d_engine_proto::server::election::VoteRequest;
 use d_engine_proto::server::election::VoteResponse;
 use d_engine_proto::server::election::raft_election_service_client::RaftElectionServiceClient;
 use d_engine_proto::server::replication::AppendEntriesRequest;
 use d_engine_proto::server::replication::raft_replication_service_client::RaftReplicationServiceClient;
-use futures::FutureExt;
+use d_engine_proto::server::storage::SnapshotChunk;
 use futures::StreamExt;
+use futures::stream::BoxStream;
 use futures::stream::FuturesUnordered;
 use tokio::sync::mpsc;
-use tokio::task;
 use tokio_stream::wrappers::ReceiverStream;
+use tonic::Status;
 use tonic::codec::CompressionEncoding;
+use tonic::transport::Channel;
 use tracing::debug;
 use tracing::error;
+use tracing::info;
 use tracing::warn;
 
-pub struct GrpcTransport<T>
-where
-    T: TypeConfig,
-{
+use crate::network::ConnectionCache;
+use crate::network::ConnectionType;
+use crate::network::HealthChecker;
+use crate::network::HealthCheckerApis;
+use crate::network::HealthMonitor;
+use crate::network::RaftHealthMonitor;
+use crate::network::grpc::retry::call_with_retry;
+use crate::network::grpc::retry::is_unreachable;
+use crate::utils::cluster::majority_count;
+use crate::utils::net::address_str;
+
+use super::ElectionRpc;
+
+/// Sends Raft RPCs to peers over gRPC.
+///
+/// Owns everything about reaching a peer: the cached connections and the count of failed RPCs per peer.
+pub struct GrpcTransport {
     pub(crate) my_id: u32,
 
-    /// Fire-and-forget channel to report peer stream failures for zombie detection.
-    /// `None` in tests that construct via `GrpcTransport::new(node_id)`.
-    peer_failure_tx: Option<mpsc::Sender<u32>>,
+    config: RaftNodeConfig,
 
-    /// Fire-and-forget channel to report peer stream success for health recovery.
-    /// Resets the failure counter so transient errors don't accumulate into false zombies.
-    /// `None` in tests that construct via `GrpcTransport::new(node_id)`.
-    peer_success_tx: Option<mpsc::Sender<u32>>,
+    /// Open connections, reused across RPCs; keyed by peer and connection type.
+    pub(crate) connection_cache: ConnectionCache,
 
-    // -- Type System Marker --
-    /// Phantom data for type parameter anchoring
-    _marker: PhantomData<T>,
+    /// Counts consecutive failed RPCs per peer.
+    pub(crate) health_monitor: RaftHealthMonitor,
 }
 
 #[async_trait]
-impl<T> Transport<T> for GrpcTransport<T>
-where
-    T: TypeConfig,
-{
-    async fn send_cluster_update(
+impl Transport for GrpcTransport {
+    async fn pre_warm_connections(
         &self,
-        req: ClusterConfChangeRequest,
-        retry: &RetryPolicies,
-        membership: Arc<MOF<T>>,
-    ) -> Result<ClusterUpdateResult> {
-        debug!("Sending cluster configuration update requests");
-
-        // Get voting members (control plane operation)
-        let peers = membership.voters();
+        peers: Vec<NodeMeta>,
+    ) -> Result<()> {
         if peers.is_empty() {
-            warn!("No voting members available for cluster update");
-            return Err(NetworkError::EmptyPeerList {
-                request_type: "send_cluster_update",
-            }
-            .into());
+            info!("No replication peers found");
+            return Ok(());
         }
 
-        let mut tasks = FuturesUnordered::new();
-        let mut peer_ids = HashSet::new();
-
-        for peer in peers {
-            let peer_id = peer.id;
-            if peer_id == self.my_id || peer_ids.contains(&peer_id) {
-                continue; // Skip self and duplicates
+        let conn_types = ConnectionType::all();
+        // Materialize task futures to a Vec
+        let mut tasks = Vec::new();
+        for peer in &peers {
+            for conn_type in &conn_types {
+                let peer_id = peer.id;
+                let addr = &peer.address;
+                let conn_type = *conn_type;
+                let fut = async move {
+                    match self.get_or_create_channel(peer_id, conn_type, addr).await {
+                        Ok(channel) => {
+                            info!("Pre-warmed {:?} connection to node {}", conn_type, peer_id);
+                            Ok(channel)
+                        }
+                        Err(e) => {
+                            debug!(
+                                "Failed to pre-warm {:?} connection to node {}: {}",
+                                conn_type, peer_id, e
+                            );
+                            Err(())
+                        }
+                    }
+                };
+                tasks.push(fut);
             }
-            peer_ids.insert(peer_id);
+        }
 
-            // Real-time connection fetch for control operations
-            let channel = match membership.get_peer_channel(peer_id, ConnectionType::Control).await
-            {
-                Some(chan) => chan,
-                None => {
-                    error!("Failed to get control channel for peer {}", peer_id);
-                    continue;
+        // Rate-limit concurrent futures
+        futures::stream::iter(tasks)
+            .buffer_unordered(10)
+            .for_each(|result| async move {
+                if result.is_err() {
+                    // Use debug level - pre-warming failures during startup are expected
+                    debug!("Connection pre-warming failed for one or more peers");
                 }
-            };
+            })
+            .await;
 
-            let req_clone = req.clone();
-            let closure = move || {
-                let channel = channel.clone();
-                let mut client = ClusterManagementServiceClient::new(channel)
-                    .send_compressed(CompressionEncoding::Gzip)
-                    .accept_compressed(CompressionEncoding::Gzip);
-                let req = req_clone.clone();
-                async move { client.update_cluster_conf(tonic::Request::new(req)).await }
-            };
+        info!("Connection pre-warming completed");
+        Ok(())
+    }
 
-            let policy = retry.membership;
-            let my_id = self.my_id;
-            let task_handle = task::spawn(async move {
-                match grpc_task_with_timeout_and_exponential_backoff(
-                    "update_cluster_conf",
-                    closure,
-                    policy,
-                )
-                .await
-                {
+    async fn check_cluster_is_ready(
+        &self,
+        voters: Vec<NodeMeta>,
+    ) -> Result<()> {
+        info!("check_cluster_is_ready...");
+        let mut tasks = FuturesUnordered::new();
+
+        let settings = self.config.network.clone();
+        let raft = self.config.raft.clone();
+        let retry = self.config.retry.clone();
+        let startup_quorum_timeout = raft.membership.startup_quorum_timeout;
+
+        let mut peer_ids = Vec::new();
+        for peer in voters {
+            let peer_id = peer.id;
+            debug!("check_cluster_is_ready for peer: {}", peer_id);
+            peer_ids.push(peer_id);
+            let addr: String = peer.address.clone();
+
+            let settings = settings.clone();
+            let cluster_healthcheck_probe_service_name =
+                raft.membership.cluster_healthcheck_probe_service_name.clone();
+
+            tasks.push(async move {
+                let probe = move || {
+                    let check = HealthChecker::check_peer_is_ready(
+                        addr.clone(),
+                        settings.clone(),
+                        cluster_healthcheck_probe_service_name.clone(),
+                    );
+                    async move { check.await.map_err(|e| Status::unavailable(e.to_string())) }
+                };
+                match call_with_retry("cluster_ready_probe", retry.membership, probe).await {
                     Ok(response) => {
-                        debug!(
-                            "[send_cluster_update | {my_id}->{peer_id}] sync_cluster_conf response: {:?}",
-                            response
-                        );
-                        let res = response.into_inner();
-
-                        Ok(res)
+                        debug!("healthcheck: {:?} response: {:?}", peer.address, response);
+                        Ok(response)
                     }
                     Err(e) => {
-                        warn!(
-                            "[send_cluster_update | {my_id}->{peer_id}] Received RPC error: {}",
-                            e
-                        );
+                        warn!("Received RPC error: {}", e);
                         Err(e)
                     }
                 }
             });
-            tasks.push(task_handle.boxed());
         }
 
-        let mut responses = Vec::new();
-        while let Some(result) = tasks.next().await {
-            match result {
-                Ok(r) => responses.push(r),
-                Err(e) => {
-                    error!("[send_cluster_update] Task failed with error: {:?}", &e);
-                    responses.push(Err(Error::from(NetworkError::TaskFailed(e))));
+        // This node counts as one member of the cluster, so the peers still needed for a
+        // majority are `majority - 1`. Return as soon as that many are healthy: a peer that is
+        // slow or down must not hold back a cluster that can already elect and commit.
+        let majority = majority_count(peer_ids.len() + 1);
+        let peers_needed = majority - 1;
+
+        let mut healthy_peers = 0;
+        let reached = tokio::select! {
+            reached = async {
+                if peers_needed == 0 {
+                    return true;
                 }
+                while let Some(result) = tasks.next().await {
+                    match result {
+                        Ok(_) => {
+                            healthy_peers += 1;
+                            if healthy_peers >= peers_needed {
+                                return true;
+                            }
+                        }
+                        Err(e) => error!("Peer check failed: {:?}", e),
+                    }
+                }
+                false
+            } => reached,
+            _ = tokio::time::sleep(startup_quorum_timeout) => {
+                warn!(
+                    "check_cluster_is_ready timed out after {:?}: {} of {} needed peer(s) healthy",
+                    startup_quorum_timeout, healthy_peers, peers_needed
+                );
+                false
             }
-        }
+        };
 
-        Ok(ClusterUpdateResult {
-            peer_ids,
-            responses,
-        })
+        if reached {
+            info!(
+                "Startup health check passed: {} healthy peer(s) plus this node reach a majority of {}",
+                healthy_peers, majority
+            );
+            Ok(())
+        } else {
+            error!(
+                "CLUSTER IS NOT READY: {} healthy peer(s) of {} needed for a majority",
+                healthy_peers, peers_needed
+            );
+            Err(MembershipError::ClusterIsNotReady.into())
+        }
     }
 
     async fn send_pre_vote_request(
         &self,
         peer_id: u32,
+        peer_address: &str,
         request: VoteRequest,
         retry: &RetryPolicies,
-        membership: Arc<MOF<T>>,
     ) -> Result<VoteResponse> {
-        // Real-time connection fetch for control operations (same pattern as join_cluster).
-        let channel = membership
-            .get_peer_channel(peer_id, ConnectionType::Control)
-            .await
-            .ok_or(NetworkError::PeerConnectionNotFound(peer_id))?;
-
-        let req_clone = request;
-        let closure = move || {
-            let channel = channel.clone();
-            let mut client = RaftElectionServiceClient::new(channel)
-                .send_compressed(CompressionEncoding::Gzip)
-                .accept_compressed(CompressionEncoding::Gzip);
-            async move { client.pre_vote(tonic::Request::new(req_clone)).await }
-        };
-        let policy = retry.election;
-        let my_id = self.my_id;
-        match grpc_task_with_timeout_and_exponential_backoff("pre_vote", closure, policy).await {
-            Ok(response) => {
-                let res = response.into_inner();
-                debug!(
-                    "[send_pre_vote_request | {my_id}->{peer_id}] pre_vote response: {:?}",
-                    res
-                );
-                Ok(res)
-            }
-            Err(e) => {
-                // Debug, not error: a single peer RPC failure here is routinely
-                // caused by the peer not being ready yet (e.g. cluster bootstrap
-                // race) and resolves itself on the next election round (#428).
-                debug!(
-                    "[send_pre_vote_request | {my_id}->{peer_id}] Received RPC error: {}",
-                    e
-                );
-                Err(e)
-            }
-        }
+        self.send_election_rpc(
+            ElectionRpc::PreVote,
+            peer_id,
+            peer_address,
+            request,
+            retry.election,
+        )
+        .await
     }
 
     async fn send_vote_request(
         &self,
         peer_id: u32,
+        peer_address: &str,
         request: VoteRequest,
         retry: &RetryPolicies,
-        membership: Arc<MOF<T>>,
     ) -> Result<VoteResponse> {
-        // Real-time connection fetch for control operations (same pattern as join_cluster).
-        let channel = membership
-            .get_peer_channel(peer_id, ConnectionType::Control)
-            .await
-            .ok_or(NetworkError::PeerConnectionNotFound(peer_id))?;
-
-        let req_clone = request;
-        let closure = move || {
-            let channel = channel.clone();
-            let mut client = RaftElectionServiceClient::new(channel)
-                .send_compressed(CompressionEncoding::Gzip)
-                .accept_compressed(CompressionEncoding::Gzip);
-            async move { client.request_vote(tonic::Request::new(req_clone)).await }
-        };
-        let policy = retry.election;
-        let my_id = self.my_id;
-        match grpc_task_with_timeout_and_exponential_backoff("request_vote", closure, policy).await
-        {
-            Ok(response) => {
-                let res = response.into_inner();
-                debug!(
-                    "[send_vote_request | {my_id}->{peer_id}] vote response: {:?}",
-                    res
-                );
-                Ok(res)
-            }
-            Err(e) => {
-                // Debug, not error: a single peer RPC failure here is routinely
-                // caused by the peer not being ready yet (e.g. cluster bootstrap
-                // race) and resolves itself on the next election round (#428).
-                debug!(
-                    "[send_vote_request | {my_id}->{peer_id}] Received RPC error: {}",
-                    e
-                );
-                Err(e)
-            }
-        }
+        self.send_election_rpc(
+            ElectionRpc::Vote,
+            peer_id,
+            peer_address,
+            request,
+            retry.election,
+        )
+        .await
     }
 
     async fn join_cluster(
         &self,
         leader_id: u32,
+        leader_address: &str,
         request: d_engine_proto::server::cluster::JoinRequest,
         retry: BackoffPolicy,
-        membership: Arc<MOF<T>>,
     ) -> Result<JoinResponse> {
         debug!("Initiating cluster join via leader {}", leader_id);
 
         // Real-time connection fetch for control operations
-        let channel = membership
-            .get_peer_channel(leader_id, ConnectionType::Control)
+        let channel = self
+            .get_peer_channel(leader_id, ConnectionType::Control, leader_address)
             .await
             .ok_or(NetworkError::PeerConnectionNotFound(leader_id))?;
 
@@ -281,32 +277,35 @@ where
         };
 
         let my_id = self.my_id;
-        let response =
-            grpc_task_with_timeout_and_exponential_backoff("join_cluster", closure, retry).await?;
+        let outcome = call_with_retry("join_cluster", retry, closure)
+            .await
+            .map(tonic::Response::into_inner);
+        self.record_outcome(leader_id, outcome.as_ref().err()).await;
+        let response = outcome.map_err(status_error)?;
         debug!(
             "[join_cluster | {my_id}->{leader_id}]Join cluster response: {:?}",
             response
         );
-        Ok(response.into_inner())
+        Ok(response)
     }
 
     async fn discover_leader(
         &self,
         request: LeaderDiscoveryRequest,
+        voters: Vec<NodeMeta>,
         rpc_enable_compression: bool,
-        membership: Arc<MOF<T>>,
     ) -> Result<Vec<LeaderDiscoveryResponse>> {
         debug!("Starting leader discovery for node {}", request.node_id);
 
-        let member_ids: Vec<_> = membership.voters().iter().map(|m| m.id).collect();
-
-        let tasks = member_ids.into_iter().map(|member_id| {
-            Self::process_member(
-                membership.clone(),
-                member_id,
+        let request = &request;
+        let tasks = voters.into_iter().map(|voter| async move {
+            self.process_member(
+                voter.id,
+                &voter.address,
                 request.clone(),
                 rpc_enable_compression,
             )
+            .await
         });
 
         let my_id = self.my_id;
@@ -315,51 +314,50 @@ where
         Ok(results.into_iter().flatten().collect())
     }
 
-    // Add this to the Transport trait implementation
     async fn send_snapshot(
         &self,
         peer_id: u32,
-        metadata: d_engine_proto::server::storage::SnapshotMetadata,
-        leader_term: u64,
-        state_machine_handler: Arc<SMHOF<T>>,
-        membership: Arc<MOF<T>>,
+        peer_address: &str,
+        chunks: BoxStream<'static, Result<SnapshotChunk>>,
         config: SnapshotConfig,
     ) -> Result<()> {
         debug!(%peer_id, "Pushing snapshot to lagging peer");
 
-        let bulk_channel = membership
-            .get_peer_channel(peer_id, ConnectionType::Bulk)
+        let bulk_channel = self
+            .get_peer_channel(peer_id, ConnectionType::Bulk, peer_address)
             .await
             .ok_or(NetworkError::PeerConnectionNotFound(peer_id))?;
 
-        let data_stream = state_machine_handler
-            .load_snapshot_data(metadata, leader_term)
-            .await
-            .map_err(|e| {
-                error!(%peer_id, "Failed to load snapshot data: {:?}", e);
-                e
-            })?;
+        let result =
+            BackgroundSnapshotTransfer::run_push_transfer(peer_id, chunks, bulk_channel, config)
+                .await;
+        // A finished push proves the peer is reachable. A failed one is not counted: its error
+        // does not tell an unreachable peer from one that refused the snapshot.
+        if result.is_ok() {
+            self.health_monitor.record_success(peer_id).await;
+        }
+        result
+    }
 
-        BackgroundSnapshotTransfer::<T>::run_push_transfer(
-            peer_id,
-            data_stream,
-            bulk_channel,
-            config,
-        )
-        .await
+    fn forget_peer(
+        &self,
+        peer_id: u32,
+    ) {
+        self.connection_cache.remove_node(peer_id);
+        self.health_monitor.failure_counts.remove(&peer_id);
     }
 
     async fn open_replication_stream(
         &self,
         peer_id: u32,
-        membership: Arc<MOF<T>>,
+        peer_address: &str,
         compress: bool,
         send_queue_capacity: usize,
     ) -> Result<ReplicationStream> {
         debug!(%peer_id, "Opening persistent bidi replication stream");
 
-        let channel = membership
-            .get_peer_channel(peer_id, ConnectionType::Data)
+        let channel = self
+            .get_peer_channel(peer_id, ConnectionType::Data, peer_address)
             .await
             .ok_or(NetworkError::PeerConnectionNotFound(peer_id))?;
 
@@ -373,20 +371,17 @@ where
                 .send_compressed(CompressionEncoding::Gzip)
                 .accept_compressed(CompressionEncoding::Gzip);
         }
-        let response = match client.stream_append_entries(tonic::Request::new(req_stream)).await {
-            Ok(r) => {
-                // TCP handshake confirmed: reset failure counter to prevent false zombie signals.
-                if let Some(tx) = &self.peer_success_tx {
-                    let _ = tx.try_send(peer_id);
-                }
-                r
-            }
+        let outcome = client.stream_append_entries(tonic::Request::new(req_stream)).await;
+        self.record_outcome(peer_id, outcome.as_ref().err()).await;
+        let response = match outcome {
+            Ok(r) => r,
             Err(e) => {
-                // Actual TCP failure: notify health monitor so zombie detection can fire.
-                if let Some(tx) = &self.peer_failure_tx {
-                    let _ = tx.try_send(peer_id);
+                // Unreachable: drop the stale connection so the next attempt opens a fresh one.
+                // A refusal came over a working connection, which is kept.
+                if is_unreachable(&e) {
+                    self.connection_cache.remove_node(peer_id);
                 }
-                return Err(NetworkError::TonicStatusError(Box::new(e)).into());
+                return Err(status_error(e));
             }
         };
 
@@ -399,45 +394,71 @@ where
     }
 }
 
-impl<T> GrpcTransport<T>
-where
-    T: TypeConfig,
-{
-    #[cfg(test)]
-    pub(crate) fn new(node_id: u32) -> Self {
+impl GrpcTransport {
+    pub(crate) fn new(
+        node_id: u32,
+        config: RaftNodeConfig,
+    ) -> Self {
+        let zombie = &config.raft.membership.zombie;
+
         Self {
             my_id: node_id,
-            peer_failure_tx: None,
-            peer_success_tx: None,
-            _marker: PhantomData,
+            connection_cache: ConnectionCache::new(config.network.clone()),
+            health_monitor: RaftHealthMonitor::new_with_grace(
+                zombie.threshold,
+                zombie.startup_grace,
+            ),
+            config,
         }
     }
 
-    /// Constructs a transport wired to peer-failure and peer-success channels.
-    ///
-    /// `peer_failure_tx` is fired when `stream_append_entries` fails (enables zombie detection).
-    /// `peer_success_tx` is fired on success (resets failure counter, prevents false zombies).
-    /// Use in production builds via `NodeBuilder`; tests use `new()`.
-    pub(crate) fn new_with_channels(
-        node_id: u32,
-        peer_failure_tx: mpsc::Sender<u32>,
-        peer_success_tx: mpsc::Sender<u32>,
-    ) -> Self {
-        Self {
-            my_id: node_id,
-            peer_failure_tx: Some(peer_failure_tx),
-            peer_success_tx: Some(peer_success_tx),
-            _marker: PhantomData,
-        }
+    /// Sends one election RPC to `peer_id`, retrying per `policy`.
+    async fn send_election_rpc(
+        &self,
+        rpc: ElectionRpc,
+        peer_id: u32,
+        peer_address: &str,
+        request: VoteRequest,
+        policy: BackoffPolicy,
+    ) -> Result<VoteResponse> {
+        let channel = self
+            .get_peer_channel(peer_id, ConnectionType::Control, peer_address)
+            .await
+            .ok_or(NetworkError::PeerConnectionNotFound(peer_id))?;
+
+        let call = move || {
+            let mut client = RaftElectionServiceClient::new(channel.clone())
+                .send_compressed(CompressionEncoding::Gzip)
+                .accept_compressed(CompressionEncoding::Gzip);
+            async move {
+                let request = tonic::Request::new(request);
+                match rpc {
+                    ElectionRpc::PreVote => client.pre_vote(request).await,
+                    ElectionRpc::Vote => client.request_vote(request).await,
+                }
+            }
+        };
+
+        let my_id = self.my_id;
+        let outcome =
+            call_with_retry(rpc.name(), policy, call).await.map(tonic::Response::into_inner);
+        self.record_outcome(peer_id, outcome.as_ref().err()).await;
+        outcome
+            .inspect(|res| debug!("[{} | {my_id}->{peer_id}] response: {:?}", rpc.name(), res))
+            // Debug, not error: a failed election RPC is routinely a peer that is not
+            // ready yet (cluster bootstrap race) and resolves on the next round (#428).
+            .inspect_err(|e| debug!("[{} | {my_id}->{peer_id}] RPC error: {}", rpc.name(), e))
+            .map_err(status_error)
     }
 
     async fn process_member(
-        membership: Arc<MOF<T>>,
+        &self,
         member_id: u32,
+        addr: &str,
         request: LeaderDiscoveryRequest,
         rpc_enable_compression: bool,
     ) -> Option<LeaderDiscoveryResponse> {
-        match membership.get_peer_channel(member_id, ConnectionType::Control).await {
+        match self.get_peer_channel(member_id, ConnectionType::Control, addr).await {
             Some(channel) => {
                 let mut client = ClusterManagementServiceClient::new(channel);
                 if rpc_enable_compression {
@@ -445,12 +466,78 @@ where
                         .send_compressed(CompressionEncoding::Gzip)
                         .accept_compressed(CompressionEncoding::Gzip);
                 }
-                client.discover_leader(request).await.ok().map(|res| res.into_inner())
+                let outcome =
+                    client.discover_leader(request).await.map(tonic::Response::into_inner);
+                self.record_outcome(member_id, outcome.as_ref().err()).await;
+                outcome.ok()
             }
             None => {
-                error!(%member_id, "Cannot get channel from membership");
+                error!(%member_id, "Cannot get a channel to the member");
                 None
             }
         }
     }
+
+    /// Returns a connection to `node_id`, reusing the cached one if `addr` is unchanged.
+    ///
+    /// A missing address or a failed connection counts as one failure toward the
+    /// unreachable-peer warning. A successful connection does not reset the count: tonic connects
+    /// lazily, so only an RPC result says the peer is healthy.
+    pub(crate) async fn get_peer_channel(
+        &self,
+        node_id: u32,
+        conn_type: ConnectionType,
+        addr: &str,
+    ) -> Option<Channel> {
+        match self.get_or_create_channel(node_id, conn_type, addr).await {
+            Ok(channel) => Some(channel),
+            Err(e) => {
+                self.health_monitor.record_failure(node_id).await;
+                // Use debug level - connection failures during startup are expected
+                debug!("Connection to node {} failed: {}", node_id, e);
+                None
+            }
+        }
+    }
+
+    /// Fetches (or creates) the cached channel for `node_id`, evicting the cache
+    /// entry if the attempt fails. No health-monitor side effects — callers that
+    /// need failure counting wrap this (see `get_peer_channel`).
+    async fn get_or_create_channel(
+        &self,
+        node_id: u32,
+        conn_type: ConnectionType,
+        addr: &str,
+    ) -> Result<Channel> {
+        let addr = address_str(addr);
+        match self.connection_cache.get_channel(node_id, conn_type, &addr).await {
+            Ok(channel) => Ok(channel),
+            Err(e) => {
+                // Remove failed connection from cache
+                self.connection_cache.remove_node(node_id);
+                Err(e)
+            }
+        }
+    }
+
+    /// Records what one finished call to `peer_id` says about its reachability, once per call
+    /// and after its retries: `failed` with an unreachable status counts as a failure; any other
+    /// outcome, a refusal included, is an answer from the peer and clears its count.
+    async fn record_outcome(
+        &self,
+        peer_id: u32,
+        failed: Option<&Status>,
+    ) {
+        match failed {
+            Some(status) if is_unreachable(status) => {
+                self.health_monitor.record_failure(peer_id).await
+            }
+            _ => self.health_monitor.record_success(peer_id).await,
+        }
+    }
+}
+
+/// Wraps a final gRPC status as this crate's error, keeping the status code for the caller.
+fn status_error(status: Status) -> Error {
+    NetworkError::TonicStatusError(Box::new(status)).into()
 }

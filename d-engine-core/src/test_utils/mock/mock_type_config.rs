@@ -21,7 +21,7 @@ impl TypeConfig for MockTypeConfig {
 
     type E = MockElectionCore<Self>;
 
-    type TR = MockTransport<Self>;
+    type TR = MockTransport;
 
     type SM = MockStateMachine;
 

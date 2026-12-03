@@ -41,6 +41,7 @@ All notable changes to this project will be documented in this file.
 ### Breaking changes
 
 **Configuration**
+
 - A node refuses to start when `election.election_timeout_min` is below 3 x `replication.rpc_append_entries_clock_in_ms` (defaults 500 / 100), or when `backpressure.max_pending_writes` / `max_pending_reads` is not above `batching.max_batch_size` (`0` means unlimited) (#423).
 - `data_dir` is an argument of every engine constructor, no longer a config setting. Remove `[cluster] data_dir` and `[cluster] db_root_dir`.
 - Removed: `cluster.log_dir`, `[raft.persistence] strategy` (#446), the `[storage]` section (#466), `[raft.metrics]`, `[raft.state_machine.lease]` (#464). Snapshots are always in `data_dir/snapshots`.
@@ -49,18 +50,21 @@ All notable changes to this project will be documented in this file.
 - New: `[raft.persistence] shutdown_timeout_ms` and `raft.state_machine.shutdown_apply_timeout_ms` (default `5000` each) bound how long shutdown waits; `max_unpack_total_bytes`, `max_unpack_file_bytes` and `max_unpack_entries` in `[raft.snapshot]` limit what a received snapshot may unpack to (#477).
 
 **Custom `StorageEngine`** (#470)
+
 - One trait: `LogStore` and `MetaStore` are merged into `StorageEngine`, which now also saves the term and vote.
 - `save_hard_state` must be durable when it returns. `flush` has no default and makes log entries durable. `last_index` is the last entry stored, or 0 when none is.
 - Removed: `flush_async`, `reset`, `replace_range`, `entry`, `is_write_durable`; `load_purge_boundary` has no default.
 - `HardState::encode_to_vec` and `HardState::decode` give you an encoding later versions can still read.
 
 **Custom `StateMachine`** (#400, #418, #436, #455, #469)
+
 - The trait has 8 methods instead of 17. Methods return `std::io::Result`. `close_storage` is now `close`, and `stop`, `entry_term` and the snapshot-metadata methods are gone.
 - The engine takes the state machine by value, not `Arc`; `EmbeddedEngine` and `EmbeddedClient` have no type parameters.
 - `apply_snapshot_from_file` is called only for a snapshot the engine decided to install.
 
 **Client and protocol**
-- Wire protocol: not compatible with v0.2.4 (see Upgrading). New RPC `PreVote`.
+
+- Wire protocol: not compatible with v0.2.4 (see Upgrading). New RPC `PreVote`. `UpdateClusterConf` is removed (membership changes go through the Raft log).
 - `scan_prefix` with an empty prefix returns `InvalidRequest` (#400).
 - TTL is removed: `put_with_ttl`, the `Lease` trait and per-key expiry (#464). Key expiry belongs to the layer above d-engine. Lease reads are not affected.
 - RocksDB unified single-database mode is removed (#466): the log and the state machine are always two databases, opened together by `open_rocksdb(data_dir)`.
@@ -70,7 +74,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- **RocksDB uses far less memory** (#470): the default peak drops from about 1 GB to under 200 MB per node.
+- **RocksDB starts with less memory** (#470): the default peak drops from about 1 GB to under 200 MB per node.
 - **A node starts once a majority of the cluster is healthy** (#400), so one peer being down no longer blocks a restart.
 - **A write can be applied twice across a leader change** (#423): a client that got `NotLeader`, `ProposeFailed` or `TermOutdated` may find its write committed anyway. Retry only idempotent writes until request deduplication lands.
 - **Received snapshots are checked before they are unpacked** (#477): only regular files and directories inside the target directory, within the size limits above.

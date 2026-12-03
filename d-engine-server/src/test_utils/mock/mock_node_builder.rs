@@ -103,7 +103,7 @@ pub struct MockBuilder {
     /// Optional state machine implementation
     pub state_machine: Option<Arc<MockStateMachine>>,
     /// Optional network transport
-    pub transport: Option<MockTransport<MockTypeConfig>>,
+    pub transport: Option<MockTransport>,
     /// Optional membership handler
     pub membership: Option<Arc<MockMembership<MockTypeConfig>>>,
     /// Optional purge executor
@@ -336,6 +336,7 @@ impl MockBuilder {
         let cmd_tx = raft.cmd_sender();
         let node_config = raft.ctx.node_config.clone();
         let membership = raft.ctx.membership.clone();
+        let transport = raft.ctx.transport().clone();
         let read_lease = raft.read_lease();
         let (rpc_ready_tx, _rpc_ready_rx) = watch::channel(false);
         let leader_notifier = LeaderNotifier::new();
@@ -348,6 +349,7 @@ impl MockBuilder {
             node_id: raft.node_id,
             raft_core: Arc::new(Mutex::new(raft)),
             membership,
+            transport,
             event_tx,
             read_handle: crate::api::ReadHandle::new(None, cmd_tx.clone()),
             cmd_tx,
@@ -389,6 +391,7 @@ impl MockBuilder {
                 .expect("Should succeed to validate RaftNodeConfig")
         });
         let membership = raft.ctx.membership.clone();
+        let transport = raft.ctx.transport().clone();
         let read_lease = raft.read_lease();
         trace!(
             node_config.raft.election.election_timeout_min,
@@ -406,6 +409,7 @@ impl MockBuilder {
             node_id: raft.node_id,
             raft_core: Arc::new(Mutex::new(raft)),
             membership,
+            transport,
             event_tx,
             read_handle: crate::api::ReadHandle::new(None, cmd_tx.clone()),
             cmd_tx,
@@ -483,7 +487,7 @@ impl MockBuilder {
     /// Set a custom network transport
     pub fn with_transport(
         mut self,
-        transport: MockTransport<MockTypeConfig>,
+        transport: MockTransport,
     ) -> Self {
         self.transport = Some(transport);
         self
@@ -599,8 +603,13 @@ pub(crate) fn mock_raft_log() -> MockRaftLog {
 }
 
 /// Create a mock network transport
-pub(crate) fn mock_transport() -> MockTransport<MockTypeConfig> {
-    MockTransport::new()
+/// A transport whose startup probes succeed: the node startup path asks it whether the
+/// cluster is ready and to pre-connect peers.
+pub(crate) fn mock_transport() -> MockTransport {
+    let mut transport = MockTransport::new();
+    transport.expect_check_cluster_is_ready().returning(|_| Ok(()));
+    transport.expect_pre_warm_connections().returning(|_| Ok(()));
+    transport
 }
 
 /// Create a mock election handler
@@ -698,12 +707,10 @@ pub(crate) fn mock_purge_exewcutor() -> MockPurgeExecutor {
 pub(crate) fn mock_membership() -> MockMembership<MockTypeConfig> {
     let mut membership = MockMembership::new();
     membership.expect_can_rejoin().returning(|_, _| Ok(()));
-    membership.expect_pre_warm_connections().returning(|| Ok(()));
     membership.expect_voters().returning(Vec::new);
     membership.expect_replication_peers().returning(Vec::new);
     membership.expect_members().returning(Vec::new);
 
-    membership.expect_check_cluster_is_ready().returning(|| Ok(()));
     membership
         .expect_retrieve_cluster_membership_config()
         .returning(|_current_leader_id| ClusterMembership {
@@ -721,6 +728,10 @@ pub(crate) fn mock_membership() -> MockMembership<MockTypeConfig> {
             status: d_engine_proto::common::NodeStatus::Active.into(),
         })
     });
+    // Same address `retrieve_node_meta` reports, for callers that only need the address.
+    membership
+        .expect_get_address()
+        .returning(|id| Some(format!("http://127.0.0.1:{}", 55000 + id)));
     membership
 }
 
@@ -728,7 +739,7 @@ pub(crate) fn mock_membership() -> MockMembership<MockTypeConfig> {
 pub(crate) fn mock_raft_context_internal(
     id: u32,
     storage: RaftStorageHandles<MockTypeConfig>,
-    transport: Arc<MockTransport<MockTypeConfig>>,
+    transport: Arc<MockTransport>,
     membership: Arc<MockMembership<MockTypeConfig>>,
     handlers: RaftCoreHandlers<MockTypeConfig>,
     node_config: RaftNodeConfig,

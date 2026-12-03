@@ -23,7 +23,7 @@ pub trait TypeConfig: Sync + Send + Sized + std::fmt::Debug + 'static {
 
     type M: Membership<Self> + std::fmt::Debug;
 
-    type TR: Transport<Self>;
+    type TR: Transport;
 
     type E: ElectionCore<Self>;
 

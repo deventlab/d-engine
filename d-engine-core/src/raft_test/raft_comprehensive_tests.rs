@@ -1357,12 +1357,10 @@ async fn become_leader_with_peers(
 
     let mut membership = crate::MockMembership::<MockTypeConfig>::new();
     membership.expect_can_rejoin().returning(|_, _| Ok(()));
-    membership.expect_pre_warm_connections().returning(|| Ok(()));
     membership.expect_voters().returning(move || voter_metas.clone());
     let members = peer_metas.clone();
     membership.expect_replication_peers().returning(move || peer_metas.clone());
     membership.expect_members().returning(move || members.clone());
-    membership.expect_check_cluster_is_ready().returning(|| Ok(()));
     membership.expect_get_cluster_conf_version().returning(|| 1);
     membership
         .expect_get_peers_id_with_condition()
@@ -1490,12 +1488,19 @@ async fn test_snapshot_push_completed_uses_snapshot_boundary_not_leader_tip() {
     let crate::RaftRole::Leader(leader) = &mut raft.role else {
         panic!("expected Leader role after BecomeLeader");
     };
-    leader.set_peer_replication_state(peer_id, crate::role_state::PeerReplicationState::Snapshot);
+    let push = crate::role_state::SnapshotPushId {
+        term: current_term,
+        seq: 1,
+    };
+    leader.set_peer_replication_state(
+        peer_id,
+        crate::role_state::PeerReplicationState::Snapshot(push),
+    );
     raft.handle_internal_event(InternalEvent::SnapshotPushCompleted {
         peer_id,
         success: true,
         last_included_index: Some(5),
-        term: current_term,
+        push_id: push,
     })
     .await
     .unwrap();
@@ -1532,7 +1537,10 @@ async fn test_snapshot_push_completed_failure_does_not_change_next_index() {
         peer_id,
         success: false,
         last_included_index: Some(5),
-        term: current_term,
+        push_id: crate::role_state::SnapshotPushId {
+            term: current_term,
+            seq: 1,
+        },
     })
     .await
     .unwrap();
@@ -1566,7 +1574,10 @@ async fn test_snapshot_push_completed_missing_boundary_does_not_fall_back_to_lea
         peer_id,
         success: true,
         last_included_index: None,
-        term: current_term,
+        push_id: crate::role_state::SnapshotPushId {
+            term: current_term,
+            seq: 1,
+        },
     })
     .await
     .unwrap();
@@ -1616,7 +1627,10 @@ async fn test_stale_term_snapshot_push_completed_does_not_seed_next_index() {
         peer_id,
         success: true,
         last_included_index: Some(5),
-        term: current_term - 1,
+        push_id: crate::role_state::SnapshotPushId {
+            term: current_term - 1,
+            seq: 1,
+        },
     })
     .await
     .unwrap();
@@ -1625,6 +1639,135 @@ async fn test_stale_term_snapshot_push_completed_does_not_seed_next_index() {
         raft.role.state().next_index(peer_id),
         before,
         "a stale-term SnapshotPushCompleted must not seed next_index"
+    );
+}
+
+/// A report from a push of an earlier term must not settle the push the peer is in now, even
+/// when everything else about it matches.
+///
+/// Story: node 1 led an earlier term and pushed a snapshot to node 42. It lost leadership, won a
+/// later term, and started a new push to node 42. Push numbers restart with each leadership, so the
+/// old push and the new one can carry the same number; only the term tells them apart. When the
+/// old push's success finally arrives, node 42 must stay in Snapshot and its next_index must not
+/// be seeded from the old snapshot.
+#[tokio::test]
+async fn test_earlier_term_push_report_does_not_settle_the_current_push() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let mut raft = MockBuilder::new(graceful_rx).build_raft();
+    let (raft_log, replication_core) = prepare_succeed_majority_confirmation();
+    raft.ctx.storage.raft_log = Arc::new(raft_log);
+    raft.ctx.handlers.replication_handler = replication_core;
+
+    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
+    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    let earlier_term = raft.current_term();
+
+    let peer_id = 42;
+    let crate::RaftRole::Leader(leader) = &mut raft.role else {
+        panic!("expected Leader role after BecomeLeader");
+    };
+    // This node now leads the next term (the mocked election does not advance the term).
+    crate::raft_role::role_state::RaftRoleState::update_current_term(
+        &mut **leader,
+        earlier_term + 1,
+    );
+    let current_term = earlier_term + 1;
+    // The current push and the old one carry the same sequence number; only the term differs.
+    let current = crate::role_state::SnapshotPushId {
+        term: current_term,
+        seq: 1,
+    };
+    let earlier = crate::role_state::SnapshotPushId {
+        term: earlier_term,
+        seq: 1,
+    };
+    leader.set_peer_replication_state(
+        peer_id,
+        crate::role_state::PeerReplicationState::Snapshot(current),
+    );
+    let before = raft.role.state().next_index(peer_id);
+
+    raft.handle_internal_event(InternalEvent::SnapshotPushCompleted {
+        peer_id,
+        success: true,
+        last_included_index: Some(5),
+        push_id: earlier,
+    })
+    .await
+    .unwrap();
+
+    let crate::RaftRole::Leader(leader) = &raft.role else {
+        panic!("still leader");
+    };
+    assert_eq!(
+        leader.peer_replication_state(peer_id),
+        crate::role_state::PeerReplicationState::Snapshot(current),
+        "the current push is still running"
+    );
+    assert_eq!(
+        raft.role.state().next_index(peer_id),
+        before,
+        "an earlier term's snapshot must not seed next_index"
+    );
+}
+
+/// A success report of an earlier push in the same term must not settle the push the peer is
+/// in now, nor seed its next_index from the earlier snapshot.
+///
+/// Story: a push to node 42 succeeded, but before the leader handled the report node 42 was
+/// removed, added back under the same id, and a new push started. Both pushes belong to this
+/// term; only their sequence numbers differ.
+#[tokio::test]
+async fn test_earlier_push_success_in_the_same_term_does_not_settle_the_current_push() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let mut raft = MockBuilder::new(graceful_rx).build_raft();
+    let (raft_log, replication_core) = prepare_succeed_majority_confirmation();
+    raft.ctx.storage.raft_log = Arc::new(raft_log);
+    raft.ctx.handlers.replication_handler = replication_core;
+
+    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
+    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    let current_term = raft.current_term();
+
+    let peer_id = 42;
+    let earlier = crate::role_state::SnapshotPushId {
+        term: current_term,
+        seq: 1,
+    };
+    let current = crate::role_state::SnapshotPushId {
+        term: current_term,
+        seq: 2,
+    };
+    let crate::RaftRole::Leader(leader) = &mut raft.role else {
+        panic!("expected Leader role after BecomeLeader");
+    };
+    leader.set_peer_replication_state(
+        peer_id,
+        crate::role_state::PeerReplicationState::Snapshot(current),
+    );
+    let before = raft.role.state().next_index(peer_id);
+
+    raft.handle_internal_event(InternalEvent::SnapshotPushCompleted {
+        peer_id,
+        success: true,
+        last_included_index: Some(5),
+        push_id: earlier,
+    })
+    .await
+    .unwrap();
+
+    let crate::RaftRole::Leader(leader) = &raft.role else {
+        panic!("still leader");
+    };
+    assert_eq!(
+        leader.peer_replication_state(peer_id),
+        crate::role_state::PeerReplicationState::Snapshot(current),
+        "the current push is still running"
+    );
+    assert_eq!(
+        raft.role.state().next_index(peer_id),
+        before,
+        "an earlier push's snapshot must not seed next_index"
     );
 }
 
@@ -1660,7 +1803,10 @@ async fn test_snapshot_push_completed_for_peer_not_in_snapshot_does_not_seed_nex
         peer_id,
         success: true,
         last_included_index: Some(5),
-        term: current_term,
+        push_id: crate::role_state::SnapshotPushId {
+            term: current_term,
+            seq: 1,
+        },
     })
     .await
     .unwrap();
@@ -1710,12 +1856,18 @@ async fn test_peer_stream_error_does_not_touch_peer_in_snapshot_state() {
     raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
 
     let peer_id = 42;
+    let push = crate::role_state::SnapshotPushId {
+        term: raft.current_term(),
+        seq: 1,
+    };
     {
         let crate::RaftRole::Leader(leader) = &mut raft.role else {
             panic!("expected Leader role after BecomeLeader");
         };
-        leader
-            .set_peer_replication_state(peer_id, crate::role_state::PeerReplicationState::Snapshot);
+        leader.set_peer_replication_state(
+            peer_id,
+            crate::role_state::PeerReplicationState::Snapshot(push),
+        );
     }
     let next_index_before = raft.role.state().next_index(peer_id);
 
@@ -1728,7 +1880,7 @@ async fn test_peer_stream_error_does_not_touch_peer_in_snapshot_state() {
     };
     assert_eq!(
         leader.peer_replication_state(peer_id),
-        crate::role_state::PeerReplicationState::Snapshot,
+        crate::role_state::PeerReplicationState::Snapshot(push),
         "a bidi stream error must not downgrade a peer that is mid-snapshot-transfer"
     );
     assert_eq!(
