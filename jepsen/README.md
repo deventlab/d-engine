@@ -48,7 +48,8 @@ directory sits in, so a run always tests the code in your checkout. From
 `jepsen/`:
 
 ```bash
-make build
+make build                  # nodes keep the Raft log in raft-engine (default)
+make build ENGINE=rocksdb   # nodes use d-engine's stock RocksDB WAL
 ```
 
 ## Quick Start
@@ -151,7 +152,7 @@ make ssh-setup     # Re-add the SSH key inside the Jepsen controller container
 
 ## SSH Keys
 
-The `sshkeys/` directory contains test-only SSH keys for Jepsen to control node containers. These are NOT production keys.
+Jepsen controls the node containers over SSH with a test-only key pair. `make build` generates it into `sshkeys/` on first run; it is never committed. Delete `sshkeys/` and rebuild to get a new pair.
 
 ## Manual Testing
 

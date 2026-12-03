@@ -40,12 +40,23 @@ proto-gen:
 # with every result, so a result always says which code ran.
 GIT_SHA ?= $(shell git -C .. describe --always --dirty 2>/dev/null || echo unknown)
 
+# Test-only SSH key pair: the controller holds the private key, the nodes trust
+# the public key. Generated once per checkout, never committed.
+sshkeys/id_rsa:
+	mkdir -p sshkeys
+	ssh-keygen -q -t rsa -b 4096 -N '' -f sshkeys/id_rsa
+	cp sshkeys/id_rsa.pub sshkeys/authorized_keys
+
+# Log store the nodes run. ENGINE=rocksdb builds d-engine's stock RocksDB WAL instead.
+ENGINE ?= raft-engine
+$(if $(filter raft-engine rocksdb,$(ENGINE)),,$(error ENGINE must be raft-engine or rocksdb, got '$(ENGINE)'))
+
 # Build Docker images from the d-engine repo this directory sits in
-build:
-	docker compose build --build-arg GIT_SHA=$(GIT_SHA)
+build: sshkeys/id_rsa
+	docker compose build --build-arg GIT_SHA=$(GIT_SHA) --build-arg ENGINE=$(ENGINE)
 
 # Restart Docker Compose stack
-restart-stack:
+restart-stack: sshkeys/id_rsa
 	@echo "Cleaning output directories..."
 	@rm -rf ./output/logs/* ./output/db/*
 	@echo "Restarting Docker Compose stack..."

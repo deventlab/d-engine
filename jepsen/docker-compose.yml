@@ -1,3 +1,28 @@
+# Fixed project name: the Makefile reaches the controller as d-engine-jepsen-jepsen-1,
+# which must not depend on the directory this file sits in.
+name: d-engine-jepsen
+
+# Settings every node shares. Kept outside services so that only node1 carries `build:`.
+x-node-base: &node-base
+  # Built from the d-engine repo this directory sits in.
+  image: d-engine-jepsen-node:local
+  cap_add:
+    - NET_ADMIN # Add the NET_ADMIN capability
+    - SYS_ADMIN # Required for FUSE mounts (lazyfs)
+  devices:
+    - /dev/fuse
+  depends_on:
+    lazyfs-builder:
+      condition: service_completed_successfully
+      required: false
+  volumes:
+    - ${SSH_KEYS_PATH:-./sshkeys}:/root/.ssh
+    - ${CONFIG_PATH:-./config}:/app/config
+    - ${LOGS_PATH:-./output/logs}:/app/logs
+    - ${DB_PATH:-./output/db}:/app/db
+    - lazyfs_bin:/opt/jepsen/lazyfs:ro
+    # - ${SNAPSHOTS_PATH:-./output/snapshots}:/app/snapshots
+
 services:
   lazyfs-builder:
     # Opt-in: this always builds locally (apt + git clone + C++ compile,
@@ -18,21 +43,13 @@ services:
       - lazyfs_bin:/shared
     command: ["sh", "-c", "rm -rf /shared/* && cp -a /opt/jepsen/lazyfs/. /shared/"]
 
-  node1: &node-base
-    # Built from the d-engine repo this directory sits in.
-    image: d-engine-jepsen-node:local
+  node1:
+    <<: *node-base
+    # The only service that builds the node image; node2..node5 reuse it, so the
+    # same code is never compiled several times in parallel.
     build:
       context: ..
       dockerfile: jepsen/docker/node/Dockerfile
-    cap_add:
-      - NET_ADMIN # Add the NET_ADMIN capability
-      - SYS_ADMIN # Required for FUSE mounts (lazyfs)
-    devices:
-      - /dev/fuse
-    depends_on:
-      lazyfs-builder:
-        condition: service_completed_successfully
-        required: false
     environment:
       ID: 1
       PROMETHEUS_PORT: 8081
@@ -48,13 +65,6 @@ services:
     ports:
       - "2021:22"
       - "9081:9081"
-    volumes:
-      - ${SSH_KEYS_PATH:-./sshkeys}:/root/.ssh
-      - ${CONFIG_PATH:-./config}:/app/config
-      - ${LOGS_PATH:-./output/logs}:/app/logs
-      - ${DB_PATH:-./output/db}:/app/db
-      - lazyfs_bin:/opt/jepsen/lazyfs:ro
-      # - ${SNAPSHOTS_PATH:-./output/snapshots}:/app/snapshots
 
   node2:
     <<: *node-base
@@ -138,8 +148,6 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      additional_contexts:
-        rust-workspace: ..
     cap_add:
       - NET_ADMIN # Add the NET_ADMIN capability
     environment:
