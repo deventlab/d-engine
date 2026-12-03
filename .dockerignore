@@ -1,5 +1,6 @@
 **/target/
 .git/
+jepsen/
 examples/*
 !examples/three-nodes-standalone
 !examples/client-usage-standalone

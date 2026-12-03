@@ -41,35 +41,15 @@ See [GUARANTEES.md](./GUARANTEES.md) for the full list of Jepsen-verified correc
 
 - Docker & Docker Compose
 
-No other setup is required to run against a released d-engine version — the
-node and controller images are pre-built and published to Docker Hub.
-
 ## Build Docker Images
 
-Two options, depending on what you want to test:
+The node and controller images are built from the d-engine repository this
+directory sits in, so a run always tests the code in your checkout. From
+`jepsen/`:
 
-### Option A — test a released d-engine version (default)
-
-`docker-compose.yml` references pre-built images published to Docker Hub
-(`deventlab/d-engine:<version>`, `deventlab/d-engine-jepsen:<version>`).
-Nothing to build — `docker compose up` pulls them directly.
-
-### Option B — test your own d-engine checkout
-
-To run against local d-engine source (a branch, an unreleased fix, current
-`main`) instead of a published tag:
-
-1. Clone `d-engine` as a sibling directory to this repo:
-   ```bash
-   git clone https://github.com/DEventLab/d-engine.git ../d-engine
-   ```
-2. Copy the local-build override template and build from it:
-   ```bash
-   cp docker-compose.override.yml.example docker-compose.override.yml
-   docker compose build
-   ```
-   `docker-compose.override.yml` is gitignored — it's meant to point at
-   whatever local d-engine checkout you're testing, not to be shared.
+```bash
+make build
+```
 
 ## Quick Start
 
