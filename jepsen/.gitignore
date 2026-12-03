@@ -1,0 +1,48 @@
+# Leiningen
+pom.xml
+pom.xml.asc
+*.jar
+*.class
+/lib/
+/classes/
+/target/
+/checkouts/
+.lein-deps-sum
+.lein-repl-history
+.lein-plugins/
+.lein-failures
+.nrepl-port
+.cpcache/
+
+# Jepsen test results
+/store/
+
+# Test-only SSH keys + test results under jepsen/ (contains private keys)
+/jepsen/
+
+# Downloaded binaries
+/bin/
+
+# Vendor (if any)
+/vendor/
+
+# Environment configuration (local, not committed)
+.env
+
+# Local dev Docker Compose override (uses local d-engine source)
+docker-compose.override.yml
+
+# Clojure tooling (local dev only)
+.clj-kondo/
+.lsp/
+output/
+*.bak
+.claudeignore
+safe-split-commits.sh
+CLAUDE.md
+.claude/
+/.rules
+.github/copilot-instructions.md
+
+# Test-only SSH keys, generated locally; never committed
+/sshkeys/
