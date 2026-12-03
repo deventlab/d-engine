@@ -10,6 +10,7 @@ All read consistency settings are in your server's `config.toml`:
 [raft.read_consistency]
 default_policy = "LinearizableRead"
 lease_duration_ms = 250
+network_rtt_p99_ms = 2
 allow_client_override = true
 ```
 
@@ -42,10 +43,18 @@ How long the leader considers its lease valid after a successful heartbeat quoru
 - **Higher values**: better LeaseRead performance; larger staleness window on clock drift
 - **Lower values**: more conservative; more sensitive to heartbeat jitter
 
-**Valid range** (both constraints are enforced by `RaftConfig::validate()`):
+**Valid range**:
 
-- Lower bound: `lease_duration_ms ≥ 2 × heartbeat_interval` (with default 100ms heartbeat: ≥ 200ms)
-- Upper bound: `lease_duration_ms < election_timeout_min` (default: < 500ms)
+- Upper bound, checked at startup: `lease_duration_ms + network_rtt_p99_ms / 2 < election_timeout_min` (defaults: < 499ms). A follower restarts its election timer when a heartbeat arrives, half a round trip after the leader sent it, so the lease must end that much earlier.
+- Recommended lower bound, not checked: `lease_duration_ms ≥ 2 × heartbeat_interval` (default: ≥ 200ms). A shorter lease often runs out before the next heartbeat renews it, and reads fall back to the slower path.
+
+### `network_rtt_p99_ms`
+
+**Type**: Integer (milliseconds)
+
+**Default**: `2`
+
+The p99 round-trip time between nodes, used in the upper bound above. 2ms fits one data center. Raise it for nodes in different regions.
 
 ### `allow_client_override`
 
