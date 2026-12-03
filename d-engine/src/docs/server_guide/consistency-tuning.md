@@ -46,7 +46,7 @@ How long the leader considers its lease valid after a successful heartbeat quoru
 **Valid range**:
 
 - Upper bound, checked at startup: `lease_duration_ms + network_rtt_p99_ms / 2 < election_timeout_min` (defaults: < 499ms). A follower restarts its election timer when a heartbeat arrives, half a round trip after the leader sent it, so the lease must end that much earlier.
-- Recommended lower bound, not checked: `lease_duration_ms ≥ 2 × heartbeat_interval` (default: ≥ 200ms). A shorter lease often runs out before the next heartbeat renews it, and reads fall back to the slower path.
+- Recommended lower bound, not checked: `lease_duration_ms ≥ 2 × raft.replication.rpc_append_entries_clock_in_ms` (the Raft heartbeat interval; default: ≥ 200ms). A shorter lease often runs out before the next heartbeat renews it, and reads fall back to the slower path.
 
 ### `network_rtt_p99_ms`
 
