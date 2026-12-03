@@ -25,6 +25,11 @@ WORKDIR /build
 # but sccache is not available in CI/Docker.
 ENV RUSTC_WRAPPER=""
 
+# Install the pinned toolchain in its own layer, before the source is copied: it is
+# then downloaded once and cached, instead of on every source change.
+COPY rust-toolchain.toml .
+RUN rustup toolchain install && rustc --version
+
 # Copy workspace source (.dockerignore excludes **/target/)
 COPY . .
 
@@ -32,10 +37,17 @@ COPY . .
 # Cache mounts persist the cargo registry and compiled artifacts across builds:
 # - First build: ~10 min (RocksDB compiles from source)
 # - Subsequent builds: ~30s (only changed Rust code recompiles)
+# Log store the node runs: raft-engine (default) or rocksdb (d-engine's stock RocksDB WAL).
+ARG ENGINE=raft-engine
 WORKDIR /build/examples/three-nodes-standalone
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/examples/three-nodes-standalone/target \
-    cargo build --release && \
+    case "$ENGINE" in \
+      raft-engine) FEATURES="--features raft-engine" ;; \
+      rocksdb) FEATURES="" ;; \
+      *) echo "ENGINE must be raft-engine or rocksdb, got '$ENGINE'" >&2; exit 1 ;; \
+    esac && \
+    cargo build --release $FEATURES && \
     # Installed as /usr/local/bin/demo on purpose: the Jepsen harness starts, kills and looks for
     # the node by that name.
     cp target/release/three-nodes-standalone /usr/local/bin/demo
