@@ -328,7 +328,15 @@ impl Transport for GrpcTransport {
             .await
             .ok_or(NetworkError::PeerConnectionNotFound(peer_id))?;
 
-        BackgroundSnapshotTransfer::run_push_transfer(peer_id, chunks, bulk_channel, config).await
+        let result =
+            BackgroundSnapshotTransfer::run_push_transfer(peer_id, chunks, bulk_channel, config)
+                .await;
+        // A finished push proves the peer is reachable. A failed one is not counted: its error
+        // does not tell an unreachable peer from one that refused the snapshot.
+        if result.is_ok() {
+            self.health_monitor.record_success(peer_id).await;
+        }
+        result
     }
 
     fn forget_peer(

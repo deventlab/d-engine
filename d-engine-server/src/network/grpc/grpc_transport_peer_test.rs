@@ -668,13 +668,18 @@ mod forget_peer {
 mod rpc_outcomes {
     use d_engine_core::BackoffPolicy;
     use d_engine_core::RetryPolicies;
+    use d_engine_core::SnapshotConfig;
     use d_engine_proto::server::cluster::JoinRequest;
     use d_engine_proto::server::cluster::JoinResponse;
     use d_engine_proto::server::cluster::LeaderDiscoveryRequest;
     use d_engine_proto::server::cluster::LeaderDiscoveryResponse;
     use d_engine_proto::server::election::VoteRequest;
     use d_engine_proto::server::election::VoteResponse;
+    use d_engine_proto::server::storage::SnapshotChunk;
+    use d_engine_proto::server::storage::SnapshotResponse;
     use tonic::Status;
+
+    use crate::test_utils::create_test_chunk;
 
     use super::*;
 
@@ -895,6 +900,62 @@ mod rpc_outcomes {
             "the working connection to node 2 must be kept"
         );
         assert_eq!(failures(&transport), None);
+    }
+
+    fn one_chunk_snapshot()
+    -> futures::stream::BoxStream<'static, d_engine_core::Result<SnapshotChunk>> {
+        use futures::StreamExt;
+        futures::stream::iter(vec![Ok(create_test_chunk(0, &[7; 16], 1, 1, 1))]).boxed()
+    }
+
+    /// Node 2 had failed twice, then took a whole snapshot. A finished push proves node 2 is
+    /// reachable, so its count is cleared: otherwise one more failure would report a peer that
+    /// just received a snapshot as unreachable.
+    #[tokio::test]
+    async fn test_successful_snapshot_push_clears_the_failure_count() {
+        let transport = counting_transport();
+        let (addr, _stop) = peer_answering(MockRpcService {
+            expected_snapshot_response: Some(Ok(SnapshotResponse {
+                term: 1,
+                success: true,
+                next_chunk: 0,
+            })),
+            ..Default::default()
+        })
+        .await;
+        transport.health_monitor.failure_counts.insert(PEER, 2);
+
+        let result = transport
+            .send_snapshot(PEER, &addr, one_chunk_snapshot(), SnapshotConfig::default())
+            .await;
+
+        assert!(result.is_ok(), "setup: the push succeeds, got {result:?}");
+        assert_eq!(failures(&transport), None);
+    }
+
+    /// A failed push leaves the count as it was. Its error does not say whether node 2 was
+    /// unreachable or refused the snapshot (for example, out of disk), so it is not counted
+    /// either way.
+    #[tokio::test]
+    async fn test_failed_snapshot_push_leaves_the_failure_count_unchanged() {
+        let transport = counting_transport();
+        let (addr, _stop) = peer_answering(MockRpcService {
+            expected_snapshot_response: Some(Ok(SnapshotResponse {
+                term: 1,
+                success: false,
+                next_chunk: 0,
+            })),
+            ..Default::default()
+        })
+        .await;
+        transport.health_monitor.failure_counts.insert(PEER, 2);
+
+        let result = transport
+            .send_snapshot(PEER, &addr, one_chunk_snapshot(), SnapshotConfig::default())
+            .await;
+
+        assert!(result.is_err(), "setup: node 2 rejects the snapshot");
+        assert_eq!(failures(&transport), Some(2));
     }
 
     /// A voter that answers discovery is reachable; one that answers `Unavailable` is not.
