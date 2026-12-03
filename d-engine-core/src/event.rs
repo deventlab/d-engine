@@ -103,18 +103,10 @@ pub enum InternalEvent {
     SnapshotPushCompleted {
         peer_id: u32,
         success: bool,
-        /// The leader term this transfer was dispatched under. A push cancelled by a
-        /// step-down still reports, and the report can arrive after a new term has begun,
-        /// so the handler drops completions whose term no longer matches the current one —
-        /// a stale completion would otherwise overwrite the peer's current progress and
-        /// skip log entries.
-        term: u64,
-        /// The snapshot's own last-included index (its fixed boundary at creation
-        /// time), used to seed the peer's next_index. Deliberately NOT the leader's
-        /// current log tip: the leader's log may have advanced further while the
-        /// transfer was in flight, and the peer only actually received data up to
-        /// this boundary. `None` if the metadata was unexpectedly missing it (should
-        /// not happen — a snapshot always has a boundary).
+        /// Which push this report is about. Ignored unless the peer is still in that push.
+        push_id: crate::raft_role::role_state::SnapshotPushId,
+        /// The snapshot's last index, used as the peer's next_index. Not the leader's latest
+        /// index: the peer only received what the snapshot holds.
         last_included_index: Option<u64>,
     },
 

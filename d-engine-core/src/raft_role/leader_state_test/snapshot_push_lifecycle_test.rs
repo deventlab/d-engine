@@ -39,6 +39,7 @@ use crate::raft_role::leader_state::LeaderState;
 use crate::raft_role::leader_state::ReplicationTask;
 use crate::raft_role::role_state::PeerReplicationState;
 use crate::raft_role::role_state::RaftRoleState;
+use crate::raft_role::role_state::SnapshotPushId;
 use crate::test_utils::mock::default_state_machine_commands;
 
 const PEER: u32 = 2;
@@ -296,14 +297,19 @@ impl Rig {
             last_included: Some(LogId { term: 1, index: 10 }),
             ..Default::default()
         };
-        let term = self.leader.current_term();
+        self.leader.snapshot_push_seq += 1;
+        let push = SnapshotPushId {
+            term: self.leader.current_term(),
+            seq: self.leader.snapshot_push_seq,
+        };
         self.leader.send_to_worker_or_spawn(
             PEER,
-            ReplicationTask::Snapshot(metadata, term),
+            ReplicationTask::Snapshot(metadata, push),
             &self.ctx,
             &self.events_tx,
         );
-        self.leader.set_peer_replication_state(PEER, PeerReplicationState::Snapshot);
+        self.leader
+            .set_peer_replication_state(PEER, PeerReplicationState::Snapshot(push));
         tokio::time::timeout(WAIT, self.transport.push.started.notified())
             .await
             .expect("the snapshot push should reach the transport");
@@ -328,11 +334,21 @@ impl Rig {
         let deadline = tokio::time::Instant::now() + wait;
         while let Ok(Some(event)) = tokio::time::timeout_at(deadline, self.events_rx.recv()).await {
             if let InternalEvent::SnapshotPushCompleted {
-                peer_id, success, ..
+                peer_id,
+                push_id,
+                success,
+                last_included_index,
             } = event
             {
                 let policy = self.ctx.node_config.retry.install_snapshot;
-                self.leader.handle_snapshot_push_completed(peer_id, success, &policy, 1);
+                self.leader.handle_snapshot_push_completed(
+                    peer_id,
+                    push_id,
+                    success,
+                    last_included_index,
+                    &policy,
+                    1,
+                );
                 delivered.push(success);
             }
         }
@@ -401,6 +417,130 @@ async fn test_peer_removed_during_a_snapshot_push_and_added_back_is_not_stuck() 
         rig.leader.peer_replication_state(PEER),
         PeerReplicationState::Probe,
         "a peer added back must start fresh, not wait for the snapshot push of its removed self"
+    );
+}
+
+/// The report of a cancelled push must not settle a newer push to the same peer.
+///
+/// Story: the leader is pushing a snapshot to node 2 when the operator removes it. The push is
+/// cancelled and its "failed" report waits in the leader's event queue. Before the leader gets
+/// to it, node 2 is added back under the same id in the same term, and the leader starts a new
+/// push. Node 2 is in the Snapshot state again, with a live worker, so the old report looks
+/// like it belongs to the new push. If the leader took it, it would move node 2 to Probe while
+/// the new push is still sending, could start yet another push that overlaps it, and would
+/// start a retry backoff for a failure that never happened to the new push.
+///
+/// The new push's own report still settles it.
+#[tokio::test]
+async fn test_cancelled_push_report_does_not_settle_a_newer_push_to_the_same_peer() {
+    let mut rig = rig(HeldPushTransport::default()).await;
+    rig.start_push().await;
+
+    rig.apply_peers(&[OTHER_PEER]).await;
+    let push = Arc::clone(&rig.transport.push);
+    wait_until("the first push is cancelled and has reported", || {
+        push.cancelled.load(Ordering::SeqCst)
+    })
+    .await;
+    push.cancelled.store(false, Ordering::SeqCst);
+
+    rig.apply_peers(&[PEER, OTHER_PEER]).await;
+    rig.start_push().await;
+
+    // Only the first push's report is queued: the new push is still held by the transport.
+    let delivered = rig.deliver_snapshot_completions(Duration::from_millis(200)).await;
+    assert_eq!(
+        delivered,
+        vec![false],
+        "setup: the cancelled push reported a failure"
+    );
+
+    assert!(
+        rig.leader.peer_replication_state(PEER).is_snapshot(),
+        "the new push is still running, so node 2 must stay in Snapshot"
+    );
+    let handle = rig.leader.replication_workers.get(&PEER).expect("node 2 has a worker");
+    assert_eq!(
+        handle.snapshot_failure_count, 0,
+        "the new push has not failed"
+    );
+    assert!(
+        handle.snapshot_next_retry_at.is_none(),
+        "no retry backoff for a failure the new push never had"
+    );
+    assert!(
+        !push.cancelled.load(Ordering::SeqCst),
+        "the new push keeps running"
+    );
+
+    push.release.notify_one();
+    let delivered = rig.deliver_snapshot_completions(Duration::from_millis(200)).await;
+    assert_eq!(
+        delivered,
+        vec![true],
+        "the new push reports its own success"
+    );
+    assert_eq!(
+        rig.leader.peer_replication_state(PEER),
+        PeerReplicationState::Probe,
+        "the new push's own report moves node 2 out of Snapshot"
+    );
+}
+
+/// The success report of an earlier push must not settle a newer push to the same peer either.
+///
+/// Story: a push to node 2 finishes and reports success, but before the leader handles the
+/// report the operator removes node 2, adds it back under the same id in the same term, and the
+/// leader starts a new push. The old success says nothing about the new push: node 2 must stay
+/// in Snapshot until the new push reports.
+#[tokio::test]
+async fn test_earlier_push_success_does_not_settle_a_newer_push_to_the_same_peer() {
+    let mut rig = rig(HeldPushTransport::default()).await;
+    rig.start_push().await;
+    rig.transport.push.release.notify_one();
+    let stale = tokio::time::timeout(WAIT, rig.events_rx.recv())
+        .await
+        .expect("the first push reports")
+        .expect("event channel open");
+    let InternalEvent::SnapshotPushCompleted {
+        peer_id,
+        push_id,
+        success,
+        last_included_index,
+    } = stale
+    else {
+        panic!("setup: expected the first push's completion, got {stale:?}");
+    };
+    assert!(success, "setup: the first push succeeded");
+
+    rig.apply_peers(&[OTHER_PEER]).await;
+    rig.apply_peers(&[PEER, OTHER_PEER]).await;
+    rig.transport.push.finished.store(false, Ordering::SeqCst);
+    rig.start_push().await;
+
+    let policy = rig.ctx.node_config.retry.install_snapshot;
+    let next_index_before = rig.leader.next_index(PEER);
+    rig.leader.handle_snapshot_push_completed(
+        peer_id,
+        push_id,
+        success,
+        last_included_index,
+        &policy,
+        1,
+    );
+
+    assert!(
+        rig.leader.peer_replication_state(PEER).is_snapshot(),
+        "the new push is still running, so node 2 must stay in Snapshot"
+    );
+    assert_eq!(
+        rig.leader.next_index(PEER),
+        next_index_before,
+        "the earlier push's snapshot must not seed next_index"
+    );
+    assert!(
+        !rig.transport.push.finished.load(Ordering::SeqCst),
+        "setup: the new push is still held"
     );
 }
 

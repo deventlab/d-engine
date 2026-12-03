@@ -553,6 +553,88 @@ async fn test_commit_hard_state_is_new_leader_commitment_semantics() {
     );
 }
 
+/// A new leader in a later term is a new commitment, even when this node already knew a leader.
+///
+/// Story: node 1 follows leader 3 in term 5. Leader 3 dies; node 5 wins term 6 and its first
+/// AppendEntries reaches node 1. Node 1 must announce the new leader: clients still waiting on
+/// leader 3 have to be told to go to node 5.
+#[tokio::test]
+async fn test_commit_hard_state_reports_a_leader_change_in_a_later_term() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (raft_log, _saved) = recording_raft_log();
+    let context = MockBuilder::new(graceful_rx).with_raft_log(raft_log).build_context();
+    let mut node = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    node.commit_hard_state(&context, Some(5), Some(vote_with(3, 5, true))).unwrap();
+    node.shared_state().set_current_leader(3);
+
+    let result = node.commit_hard_state(&context, Some(6), Some(vote_with(5, 6, true)));
+
+    assert!(
+        matches!(result, Ok(true)),
+        "a new leader in a later term must be announced, got {result:?}"
+    );
+}
+
+/// After a restart, the first AppendEntries from the leader it voted for before is a new
+/// commitment, although the vote on disk is unchanged.
+///
+/// Story: node 1 follows leader 3 in term 4 and restarts. It loads `voted_for = 3, committed`
+/// from disk, but its in-memory leader is empty, so it cannot route clients. When leader 3's
+/// heartbeat arrives, node 1 must announce leader 3 again. If it compared only with the vote on
+/// disk, it would see no change and stay leaderless for as long as leader 3 lives.
+#[tokio::test]
+async fn test_commit_hard_state_reports_the_same_leader_again_after_a_restart() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (raft_log, _saved) = recording_raft_log();
+    let context = MockBuilder::new(graceful_rx).with_raft_log(raft_log).build_context();
+    let on_disk = crate::HardState {
+        current_term: 4,
+        voted_for: Some(vote_with(3, 4, true)),
+    };
+    let mut node =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), Some(on_disk), None);
+    assert_eq!(
+        node.shared_state().current_leader(),
+        None,
+        "setup: a restarted node knows no leader"
+    );
+
+    let first = node.commit_hard_state(&context, None, Some(vote_with(3, 4, true)));
+    assert!(
+        matches!(first, Ok(true)),
+        "the leader must be announced again after a restart, got {first:?}"
+    );
+
+    node.shared_state().set_current_leader(3);
+    let heartbeat = node.commit_hard_state(&context, None, Some(vote_with(3, 4, true)));
+    assert!(
+        matches!(heartbeat, Ok(false)),
+        "once known, the same leader's heartbeat is not announced again, got {heartbeat:?}"
+    );
+}
+
+/// A vote for a candidate in a later term is not a leader: nothing is announced.
+///
+/// Story: node 1 follows leader 3 in term 5. Leader 3 goes quiet; candidate 5 asks for votes in
+/// term 6 and node 1 grants. No leader exists yet in term 6, so node 1 must not tell clients
+/// that node 5 leads.
+#[tokio::test]
+async fn test_commit_hard_state_does_not_report_a_vote_for_a_candidate_as_a_leader() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (raft_log, _saved) = recording_raft_log();
+    let context = MockBuilder::new(graceful_rx).with_raft_log(raft_log).build_context();
+    let mut node = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    node.commit_hard_state(&context, Some(5), Some(vote_with(3, 5, true))).unwrap();
+    node.shared_state().set_current_leader(3);
+
+    let result = node.commit_hard_state(&context, Some(6), Some(vote_with(5, 6, false)));
+
+    assert!(
+        matches!(result, Ok(false)),
+        "a vote for a candidate is not a leader, got {result:?}"
+    );
+}
+
 // ============================================================================
 // handle_create_snapshot Tests (#436)
 // ============================================================================
@@ -760,6 +842,18 @@ fn recording_raft_log() -> (
         Ok(())
     });
     (raft_log, saved)
+}
+
+fn vote_with(
+    id: u32,
+    term: u64,
+    committed: bool,
+) -> VotedFor {
+    VotedFor {
+        voted_for_id: id,
+        voted_for_term: term,
+        committed,
+    }
 }
 
 fn vote_for(

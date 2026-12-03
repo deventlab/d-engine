@@ -90,6 +90,7 @@ use crate::client::ErrorCode;
 use crate::event::ClientCmd;
 use crate::network::Transport;
 use crate::role_state::PeerReplicationState;
+use crate::role_state::SnapshotPushId;
 use crate::role_state::schedule_and_execute_purge;
 use crate::utils::cluster_printer::print_role_transition_line;
 
@@ -219,7 +220,7 @@ enum ReplicationTask {
     /// measure how long the task waited in `task_tx` before the worker sent it.
     Append(AppendEntriesRequest, Instant),
     /// Peer's next_index fell below the purge boundary; transfer the latest snapshot.
-    Snapshot(SnapshotMetadata, u64),
+    Snapshot(SnapshotMetadata, SnapshotPushId),
 }
 
 /// Immutable configuration passed to every per-follower replication worker.
@@ -316,7 +317,7 @@ struct ReplicationWorkerHandle {
 struct SnapshotPushReport {
     internal_event_tx: mpsc::UnboundedSender<InternalEvent>,
     peer_id: u32,
-    term: u64,
+    push_id: SnapshotPushId,
     last_included_index: Option<u64>,
     success: bool,
 }
@@ -326,7 +327,7 @@ impl Drop for SnapshotPushReport {
         let _ = self.internal_event_tx.send(InternalEvent::SnapshotPushCompleted {
             peer_id: self.peer_id,
             success: self.success,
-            term: self.term,
+            push_id: self.push_id,
             last_included_index: self.last_included_index,
         });
     }
@@ -554,6 +555,11 @@ pub struct LeaderState<T: TypeConfig> {
     /// via channel close.
     replication_workers: HashMap<u32, ReplicationWorkerHandle>,
 
+    /// Sequence number of the last snapshot push dispatched in this term. Not persisted: a node
+    /// leads a term at most once, because it must persist a new term before it can win an
+    /// election, so `(term, seq)` never repeats, even across a restart.
+    snapshot_push_seq: u64,
+
     // -- Type System Marker --
     /// Phantom data for type parameter anchoring
     _marker: PhantomData<T>,
@@ -666,11 +672,20 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
     fn handle_snapshot_push_completed(
         &mut self,
         peer_id: u32,
+        push: SnapshotPushId,
         success: bool,
+        last_included_index: Option<u64>,
         policy: &crate::InstallSnapshotBackoffPolicy,
         node_id: u32,
     ) {
-        self.handle_snapshot_push_completed(peer_id, success, policy, node_id);
+        self.handle_snapshot_push_completed(
+            peer_id,
+            push,
+            success,
+            last_included_index,
+            policy,
+            node_id,
+        );
     }
 
     fn noop_log_id(&self) -> Result<Option<u64>> {
@@ -2241,7 +2256,7 @@ impl<T: TypeConfig> LeaderState<T> {
                                     break;
                                 }
                             }
-                            ReplicationTask::Snapshot(metadata, leader_term) => {
+                            ReplicationTask::Snapshot(metadata, push_id) => {
                                 // Capture the snapshot's own boundary before `metadata` moves into
                                 // send_snapshot below — this is what the peer will actually end up
                                 // with, regardless of how far the leader's log advances meanwhile.
@@ -2255,7 +2270,7 @@ impl<T: TypeConfig> LeaderState<T> {
                                 let report = SnapshotPushReport {
                                     internal_event_tx: internal_event_tx.clone(),
                                     peer_id,
-                                    term: leader_term,
+                                    push_id,
                                     last_included_index,
                                     success: false,
                                 };
@@ -2269,7 +2284,7 @@ impl<T: TypeConfig> LeaderState<T> {
                                     let mut report = report;
                                     let result: crate::Result<()> = async {
                                         let peer_address = m.get_address(peer_id).ok_or(NetworkError::PeerConnectionNotFound(peer_id))?;
-                                        let chunks = smh.load_snapshot_data(metadata, leader_term).await?;
+                                        let chunks = smh.load_snapshot_data(metadata, push_id.term).await?;
                                         t.send_snapshot(peer_id, &peer_address, chunks, c).await
                                     }.await;
 
@@ -2361,15 +2376,34 @@ impl<T: TypeConfig> LeaderState<T> {
     pub(crate) fn handle_snapshot_push_completed(
         &mut self,
         peer_id: u32,
+        push: SnapshotPushId,
         success: bool,
+        last_included_index: Option<u64>,
         policy: &crate::InstallSnapshotBackoffPolicy,
         node_id: u32,
     ) {
-        // Symmetric guard: only act if this peer is still actually in Snapshot state. A
-        // stale/duplicate completion event (e.g. left over from an earlier failed attempt) arriving
-        // after the state has already moved on is a no-op — no need for a separate session id.
-        if self.peer_replication_state(peer_id) != PeerReplicationState::Snapshot {
+        // Settle only the push the peer is in now. A report from an earlier push (cancelled
+        // when the peer was removed, or dispatched in an earlier term) must not touch it.
+        if self.peer_replication_state(peer_id) != PeerReplicationState::Snapshot(push) {
+            debug!(
+                peer_id,
+                ?push,
+                "dropping a report that is not about the peer's current push"
+            );
             return;
+        }
+        if success {
+            // Seed from the snapshot's own boundary, not the leader's tip: the log may have
+            // advanced during the transfer, and the peer only received data up to the boundary.
+            match last_included_index {
+                Some(index) => {
+                    let _ = self.init_peers_next_index_and_match_index(index, vec![peer_id]);
+                }
+                None => error!(
+                    peer_id,
+                    "snapshot push succeeded without last_included_index; leaving next_index unchanged"
+                ),
+            }
         }
 
         let Some(handle) = self.replication_workers.get_mut(&peer_id) else {
@@ -3381,6 +3415,7 @@ impl<T: TypeConfig> LeaderState<T> {
             peer_replication_state: HashMap::new(),
             in_flight: HashMap::new(),
             peer_metrics: HashMap::new(),
+            snapshot_push_seq: 0,
             _marker: PhantomData,
         }
     }
@@ -3596,7 +3631,7 @@ impl<T: TypeConfig> LeaderState<T> {
             // has an outstanding snapshot push — closes the race where a stale-but-still-
             // in-flight snapshot silently swallowed a data batch the leader had already
             // optimistically recorded as delivered.
-            if self.peer_replication_state(peer_id) == PeerReplicationState::Snapshot {
+            if self.peer_replication_state(peer_id).is_snapshot() {
                 continue;
             }
             // No open stream: skip before any bookkeeping (`next_index`, in-flight) so the first
@@ -3618,12 +3653,11 @@ impl<T: TypeConfig> LeaderState<T> {
 
             // #436: write next_index once. When Replicate, trust speculative advance
             // (always >= effective_next_index, so no separate write is needed for it).
-            let next_index =
-                if self.peer_replication_state(peer_id) == PeerReplicationState::Replicate {
-                    effective_next_index + request.entries.len() as u64
-                } else {
-                    effective_next_index
-                };
+            let next_index = if self.peer_replication_state(peer_id).is_replicate() {
+                effective_next_index + request.entries.len() as u64
+            } else {
+                effective_next_index
+            };
             if let Err(e) = self.update_next_index(peer_id, next_index) {
                 error!("failed to update next_index peer={}: {:?}", peer_id, e);
             }
@@ -3670,16 +3704,21 @@ impl<T: TypeConfig> LeaderState<T> {
                     {
                         continue;
                     }
-                    if self.peer_replication_state(peer_id) == PeerReplicationState::Snapshot {
+                    if self.peer_replication_state(peer_id).is_snapshot() {
                         debug!(
                             peer_id,
                             "Snapshot already in flight, skip re-dispatch this heartbeat"
                         );
                         continue;
                     }
+                    self.snapshot_push_seq += 1;
+                    let push = SnapshotPushId {
+                        term: self.current_term(),
+                        seq: self.snapshot_push_seq,
+                    };
                     self.send_to_worker_or_spawn(
                         peer_id,
-                        ReplicationTask::Snapshot(metadata.clone(), self.current_term()),
+                        ReplicationTask::Snapshot(metadata.clone(), push),
                         ctx,
                         internal_event_tx,
                     );
@@ -3691,7 +3730,7 @@ impl<T: TypeConfig> LeaderState<T> {
                     // Leader has now committed to sending this peer a snapshot — hold this
                     // state until SnapshotPushCompleted resolves it back to Probe. AppendEntries
                     // must not be attempted for this peer until then (see Phase 5 check above).
-                    self.set_peer_replication_state(peer_id, PeerReplicationState::Snapshot);
+                    self.set_peer_replication_state(peer_id, PeerReplicationState::Snapshot(push));
                 }
             } else {
                 debug!(
@@ -4260,7 +4299,7 @@ impl<T: TypeConfig> LeaderState<T> {
             .set(match state {
                 PeerReplicationState::Probe => 0.0,
                 PeerReplicationState::Replicate => 1.0,
-                PeerReplicationState::Snapshot => 2.0,
+                PeerReplicationState::Snapshot(_) => 2.0,
             });
         }
     }
@@ -4343,7 +4382,7 @@ impl<T: TypeConfig> LeaderState<T> {
         peer_id: u32,
     ) -> bool {
         let peer_in_flight = self.in_flight_count(peer_id);
-        let max_window = if self.peer_replication_state(peer_id) == PeerReplicationState::Probe {
+        let max_window = if self.peer_replication_state(peer_id).is_probe() {
             1
         } else {
             self.node_config.raft.replication.max_inflight_append_requests
@@ -4359,7 +4398,7 @@ impl<T: TypeConfig> LeaderState<T> {
         &mut self,
         peer_id: u32,
     ) {
-        if self.peer_replication_state(peer_id) == PeerReplicationState::Snapshot {
+        if self.peer_replication_state(peer_id).is_snapshot() {
             return;
         }
         let match_idx = self.match_index(peer_id).unwrap_or(0);
@@ -4427,6 +4466,7 @@ impl<T: TypeConfig> From<&CandidateState<T>> for LeaderState<T> {
             peer_replication_state: HashMap::new(),
             in_flight: HashMap::new(),
             peer_metrics: HashMap::new(),
+            snapshot_push_seq: 0,
             _marker: PhantomData,
         }
     }

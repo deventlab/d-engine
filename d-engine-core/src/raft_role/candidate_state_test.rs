@@ -93,24 +93,19 @@ async fn test_can_vote_myself_returns_true_for_new_candidate() {
 /// `d-engine-server/tests/components/raft_role/candidate_state_test.rs::test_can_vote_myself_case2`
 #[tokio::test]
 async fn test_can_vote_myself_returns_false_after_voting() {
-    // Create minimal node_config with TempDir
-    let _temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
-    let node_config = crate::RaftNodeConfig::new().expect("Should create default config");
-    let node_config = node_config.validate().expect("Should validate config");
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let context = MockBuilder::new(graceful_rx).build_context();
+    let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    // Create new CandidateState
-    let mut state = CandidateState::<MockTypeConfig>::new(1, Arc::new(node_config));
-
-    // Simulate voting for itself
+    // Vote for itself the way an election does: through the hard state.
     let voted_for = VotedFor {
         voted_for_id: state.node_id(),
         voted_for_term: state.current_term(),
         committed: false,
     };
     state
-        .shared_state_mut()
-        .update_voted_for(voted_for)
-        .expect("Should succeed to update voted_for");
+        .commit_hard_state(&context, None, Some(voted_for))
+        .expect("Should succeed to record the vote");
 
     // Verify: Cannot vote again in same term
     assert!(

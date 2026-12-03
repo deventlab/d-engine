@@ -57,6 +57,7 @@ use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::raft_role::leader_state::LeaderState;
 use crate::raft_role::role_state::PeerReplicationState;
 use crate::raft_role::role_state::RaftRoleState;
+use crate::raft_role::role_state::SnapshotPushId;
 use crate::test_utils::mock::MockTypeConfig;
 use crate::test_utils::mock::mock_raft_context;
 use crate::test_utils::mock::mock_state_machine_handler_with_snapshot;
@@ -122,6 +123,25 @@ fn one_entry_batch() -> std::collections::VecDeque<RaftRequestWithSignal> {
     };
     std::collections::VecDeque::from(vec![req])
 }
+
+/// A push id for tests that only need peer 2 to be in Snapshot, whichever push it is.
+fn any_push() -> SnapshotPushId {
+    SnapshotPushId { term: 1, seq: 1 }
+}
+
+/// The push peer `peer_id` is in now; panics if it is not in Snapshot.
+fn current_push(
+    state: &LeaderState<MockTypeConfig>,
+    peer_id: u32,
+) -> SnapshotPushId {
+    match state.peer_replication_state(peer_id) {
+        PeerReplicationState::Snapshot(push) => push,
+        other => panic!("peer {peer_id} is not in Snapshot: {other:?}"),
+    }
+}
+
+/// The snapshot boundary `stub_snapshot_metadata` reports.
+const SNAPSHOT_BOUNDARY: u64 = 10;
 
 /// Builds a `LeaderState` + mock `RaftContext` wired for these tests: two-peer
 /// membership, a state machine that always has a snapshot ready (it loads as an empty
@@ -230,7 +250,7 @@ async fn test_worker_handles_snapshot_task_and_emits_completed_event() {
             InternalEvent::SnapshotPushCompleted {
                 peer_id: 2,
                 success: true,
-                term: _,
+                push_id: _,
                 last_included_index: Some(10)
             }
         ),
@@ -318,7 +338,7 @@ async fn test_phase6_skips_redispatch_when_snapshot_already_in_flight() {
     let (mut state, mut ctx) =
         new_leader_and_ctx("/tmp/test_phase6_skips_redispatch_when_snapshot_already_in_flight");
     state.init_cluster_metadata(&ctx.membership).await.unwrap();
-    state.set_peer_replication_state(2, PeerReplicationState::Snapshot);
+    state.set_peer_replication_state(2, PeerReplicationState::Snapshot(any_push()));
 
     ctx.handlers
         .replication_handler
@@ -397,9 +417,11 @@ async fn test_phase6_snapshot_dispatch_sets_snapshot_state() {
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     state.process_batch(one_entry_batch(), &internal_event_tx, &ctx).await.unwrap();
 
-    assert_eq!(
-        state.peer_replication_state.get(&2),
-        Some(&PeerReplicationState::Snapshot),
+    assert!(
+        matches!(
+            state.peer_replication_state.get(&2),
+            Some(PeerReplicationState::Snapshot(_))
+        ),
         "routing a peer to a snapshot push must set Snapshot, not Probe or Replicate"
     );
 }
@@ -423,7 +445,7 @@ async fn test_phase5_skips_append_and_leaves_next_index_untouched_while_peer_in_
         "/tmp/test_phase5_skips_append_and_leaves_next_index_untouched_while_peer_in_snapshot_state",
     );
     state.init_cluster_metadata(&ctx.membership).await.unwrap();
-    state.set_peer_replication_state(2, PeerReplicationState::Snapshot);
+    state.set_peer_replication_state(2, PeerReplicationState::Snapshot(any_push()));
     let next_index_before = state.next_index(2);
 
     ctx.handlers
@@ -479,7 +501,7 @@ async fn test_worker_forwards_any_append_task_it_is_given_without_inspecting_sta
         "/tmp/test_worker_forwards_any_append_task_it_is_given_without_inspecting_state",
     );
     state.init_cluster_metadata(&ctx.membership).await.unwrap();
-    state.set_peer_replication_state(2, PeerReplicationState::Snapshot);
+    state.set_peer_replication_state(2, PeerReplicationState::Snapshot(any_push()));
 
     let (transport, mut append_rx) = open_stream_capturing_appends();
     ctx.transport = Arc::new(transport);
@@ -536,12 +558,20 @@ async fn test_snapshot_completion_success_returns_to_probe_and_allows_append() {
             })
         });
     state.process_batch(one_entry_batch(), &internal_event_tx, &ctx).await.unwrap();
-    assert_eq!(
+    assert!(matches!(
         state.peer_replication_state.get(&2),
-        Some(&PeerReplicationState::Snapshot)
-    );
+        Some(PeerReplicationState::Snapshot(_))
+    ));
 
-    state.handle_snapshot_push_completed(2, true, &ctx.node_config.retry.install_snapshot, 1);
+    let push = current_push(&state, 2);
+    state.handle_snapshot_push_completed(
+        2,
+        push,
+        true,
+        Some(SNAPSHOT_BOUNDARY),
+        &ctx.node_config.retry.install_snapshot,
+        1,
+    );
     assert_eq!(
         state.peer_replication_state.get(&2),
         Some(&PeerReplicationState::Probe),
@@ -617,12 +647,20 @@ async fn test_snapshot_completion_failure_returns_to_probe_with_backoff() {
     ctx.transport = Arc::new(dispatch_transport);
     let (dispatch_tx, _dispatch_rx) = mpsc::unbounded_channel();
     state.process_batch(one_entry_batch(), &dispatch_tx, &ctx).await.unwrap();
-    assert_eq!(
+    assert!(matches!(
         state.peer_replication_state.get(&2),
-        Some(&PeerReplicationState::Snapshot)
-    );
+        Some(PeerReplicationState::Snapshot(_))
+    ));
 
-    state.handle_snapshot_push_completed(2, false, &ctx.node_config.retry.install_snapshot, 1);
+    let push = current_push(&state, 2);
+    state.handle_snapshot_push_completed(
+        2,
+        push,
+        false,
+        Some(SNAPSHOT_BOUNDARY),
+        &ctx.node_config.retry.install_snapshot,
+        1,
+    );
 
     assert_eq!(
         state.peer_replication_state.get(&2),
@@ -656,7 +694,14 @@ async fn test_stale_snapshot_completion_is_ignored_once_state_has_moved_on() {
         "peer starts with no recorded state"
     );
 
-    state.handle_snapshot_push_completed(2, true, &ctx.node_config.retry.install_snapshot, 1);
+    state.handle_snapshot_push_completed(
+        2,
+        any_push(),
+        true,
+        Some(SNAPSHOT_BOUNDARY),
+        &ctx.node_config.retry.install_snapshot,
+        1,
+    );
 
     assert_eq!(
         state.peer_replication_state.get(&2),
@@ -684,7 +729,7 @@ async fn test_backoff_window_blocks_redispatch_even_when_classification_still_re
         "/tmp/test_backoff_window_blocks_redispatch_even_when_classification_still_requests_snapshot",
     );
     state.init_cluster_metadata(&ctx.membership).await.unwrap();
-    state.set_peer_replication_state(2, PeerReplicationState::Snapshot);
+    state.set_peer_replication_state(2, PeerReplicationState::Snapshot(any_push()));
 
     // First, dispatch once for real so a worker handle (and its backoff bookkeeping)
     // exists, then fail it to enter the backoff window.
@@ -717,7 +762,15 @@ async fn test_backoff_window_blocks_redispatch_even_when_classification_still_re
     state.process_batch(one_entry_batch(), &internal_event_tx, &ctx).await.unwrap();
     tokio::time::sleep(Duration::from_millis(20)).await;
 
-    state.handle_snapshot_push_completed(2, false, &ctx.node_config.retry.install_snapshot, 1);
+    let push = current_push(&state, 2);
+    state.handle_snapshot_push_completed(
+        2,
+        push,
+        false,
+        Some(SNAPSHOT_BOUNDARY),
+        &ctx.node_config.retry.install_snapshot,
+        1,
+    );
     assert_eq!(
         state.peer_replication_state.get(&2),
         Some(&PeerReplicationState::Probe)

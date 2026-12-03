@@ -57,6 +57,15 @@ use crate::event::ClientCmd;
 use crate::scoped_timer::ScopedTimer;
 use crate::utils::cluster::error;
 
+/// Identifies one snapshot push: the leader term it was dispatched in, and its
+/// sequence number within that term. A completion settles a push only if its id
+/// matches the push the peer is currently in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotPushId {
+    pub(crate) term: u64,
+    pub(crate) seq: u64,
+}
+
 /// Per-peer replication trust state (#436): gates optimistic `next_index` advance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PeerReplicationState {
@@ -67,7 +76,20 @@ pub(crate) enum PeerReplicationState {
     /// A full snapshot push to this peer is in flight. Leader must not generate or
     /// dispatch any AppendEntries for this peer until SnapshotPushCompleted resolves
     /// it back to Probe — regardless of success or failure.
-    Snapshot,
+    Snapshot(SnapshotPushId),
+}
+
+impl PeerReplicationState {
+    pub(crate) fn is_replicate(self) -> bool {
+        matches!(self, Self::Replicate)
+    }
+    pub(crate) fn is_probe(self) -> bool {
+        matches!(self, Self::Probe)
+    }
+    /// True while a snapshot push to the peer is in flight, whichever push it is.
+    pub(crate) fn is_snapshot(self) -> bool {
+        matches!(self, Self::Snapshot(_))
+    }
 }
 
 /// A success `AppendEntriesResponse` that has been computed but not yet sent,
@@ -202,7 +224,9 @@ pub(crate) trait RaftRoleState: Send + Sync + 'static {
     fn handle_snapshot_push_completed(
         &mut self,
         _peer_id: u32,
+        _push_id: SnapshotPushId,
         _success: bool,
+        _last_included_index: Option<u64>,
         _policy: &crate::InstallSnapshotBackoffPolicy,
         _node_id: u32,
     ) {
