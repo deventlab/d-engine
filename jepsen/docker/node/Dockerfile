@@ -18,7 +18,7 @@ RUN apt-get update && \
     && rm -rf /var/lib/apt/lists/*
 
 # Build context is the d-engine workspace root.
-# Run: docker build -t demo:v0.3.0 -f examples/three-nodes-standalone/docker/Dockerfile .
+# Built by jepsen/docker-compose.yml (`make build` in jepsen/).
 WORKDIR /build
 
 # Disable sccache: .cargo/config.toml sets rustc-wrapper=sccache for local dev,
@@ -36,8 +36,8 @@ WORKDIR /build/examples/three-nodes-standalone
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/examples/three-nodes-standalone/target \
     cargo build --release && \
-    # Installed as /usr/local/bin/demo on purpose: the Jepsen harness (d-engine-jepsen) starts, kills
-    # and looks for the node by that name, and its compose file uses the image name demo:<version>.
+    # Installed as /usr/local/bin/demo on purpose: the Jepsen harness starts, kills and looks for
+    # the node by that name.
     cp target/release/three-nodes-standalone /usr/local/bin/demo
 
 # ------------------------
@@ -72,20 +72,10 @@ RUN echo 'root:root' | chpasswd && \
 ENV TZ=Asia/Shanghai
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
-# Install ARM64 Promtail
-RUN curl -LO "https://github.com/grafana/loki/releases/download/v3.0.0/promtail-linux-arm64.zip" && \
-    unzip promtail-linux-arm64.zip && \
-    mv promtail-linux-arm64 /usr/local/bin/promtail && \
-    chmod +x /usr/local/bin/promtail && \
-    rm promtail-linux-arm64.zip
-
 COPY --from=builder /usr/local/bin/demo /usr/local/bin/demo
 
 # Create directories
-RUN mkdir -p /app/{logs,db,snapshots} /etc/promtail
-
-# Promtail config path relative to workspace root
-COPY examples/three-nodes-standalone/docker/monitoring/promtail/config.yml /etc/promtail/config.yml
+RUN mkdir -p /app/{logs,db,snapshots}
 
 # Which source this binary was built from; read by the Jepsen log scan.
 ARG GIT_SHA=unknown
@@ -94,4 +84,6 @@ RUN echo "$GIT_SHA" > /etc/d-engine-commit
 
 WORKDIR /app
 
-CMD ["sh", "-c", "/usr/sbin/sshd -D & CONFIG_PATH=$CONFIG_PATH LOG_DIR=$LOG_DIR METRICS_PORT=$METRICS_PORT DB_PATH=/app/db/$ID RUST_LOG=three_nodes_standalone=$LOG_LEVEL,d_engine=$LOG_LEVEL,hyper=warn,sled=warn demo & promtail --config.file=/etc/promtail/config.yml > /app/logs/promtail.log 2>&1"]
+# sshd stays in the foreground: Jepsen kills and restarts demo over ssh, so the
+# container must outlive demo.
+CMD ["sh", "-c", "CONFIG_PATH=$CONFIG_PATH LOG_DIR=$LOG_DIR METRICS_PORT=$METRICS_PORT DB_PATH=/app/db/$ID RUST_LOG=three_nodes_standalone=$LOG_LEVEL,d_engine=$LOG_LEVEL,hyper=warn,sled=warn demo & exec /usr/sbin/sshd -D"]

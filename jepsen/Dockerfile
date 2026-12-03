@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y protobuf-compiler clang libclang-dev
 # but sccache is not available in CI/Docker.
 ENV RUSTC_WRAPPER=""
 
-# Copy d-engine Rust workspace (passed via --build-context rust-workspace=../d-engine)
+# Copy d-engine Rust workspace (docker-compose.yml passes the repo root as rust-workspace)
 COPY --from=rust-workspace . .
 
 # client-usage-standalone is excluded from the workspace; build from its own directory

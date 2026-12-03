@@ -19,7 +19,11 @@ services:
     command: ["sh", "-c", "rm -rf /shared/* && cp -a /opt/jepsen/lazyfs/. /shared/"]
 
   node1: &node-base
-    image: deventlab/d-engine:v0.2.4
+    # Built from the d-engine repo this directory sits in.
+    image: d-engine-jepsen-node:local
+    build:
+      context: ..
+      dockerfile: jepsen/docker/node/Dockerfile
     cap_add:
       - NET_ADMIN # Add the NET_ADMIN capability
       - SYS_ADMIN # Required for FUSE mounts (lazyfs)
@@ -130,7 +134,12 @@ services:
       - "9086:9086"
 
   jepsen:
-    image: deventlab/d-engine-jepsen:v0.2.4
+    image: d-engine-jepsen-controller:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      additional_contexts:
+        rust-workspace: ..
     cap_add:
       - NET_ADMIN # Add the NET_ADMIN capability
     environment:

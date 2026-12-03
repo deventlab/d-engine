@@ -30,7 +30,7 @@ RUN_ENDPOINTS    = $(if $(FIVE),$(ENDPOINTS_FIVE),$(ENDPOINTS))
 PROTOC ?= protoc-3.25.3
 proto-gen:
 	$(PROTOC) \
-	  --proto_path=../d-engine/d-engine-proto \
+	  --proto_path=../d-engine-proto \
 	  --java_out=java-src \
 	  proto/error.proto \
 	  proto/common.proto \
@@ -38,9 +38,9 @@ proto-gen:
 
 # Commit the node images are built from. "-dirty" marks uncommitted changes. Jepsen records it
 # with every result, so a result always says which code ran.
-GIT_SHA ?= $(shell git -C ../d-engine describe --always --dirty 2>/dev/null || echo unknown)
+GIT_SHA ?= $(shell git -C .. describe --always --dirty 2>/dev/null || echo unknown)
 
-# Build Docker images (auto-loads docker-compose.override.yml if present)
+# Build Docker images from the d-engine repo this directory sits in
 build:
 	docker compose build --build-arg GIT_SHA=$(GIT_SHA)
 
