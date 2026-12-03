@@ -9,6 +9,10 @@
 
 mod grpc_raft_service;
 pub(crate) mod grpc_transport;
+pub(crate) mod retry;
+
+#[cfg(test)]
+mod retry_test;
 
 #[cfg(test)]
 mod grpc_raft_service_test;

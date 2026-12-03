@@ -91,34 +91,6 @@ mod peer_health {
             "opening a connection must not reset the failure count"
         );
     }
-
-    /// When a replication stream breaks, its cached connections are dropped, so the next
-    /// attempt opens a fresh one, and the break counts as a failure of the peer.
-    #[tokio::test]
-    #[traced_test]
-    async fn test_stream_failure_evicts_cached_connections_and_counts_a_failure() {
-        let mut config = RaftNodeConfig::default();
-        config.raft.membership.zombie.threshold = 1;
-        config.raft.membership.zombie.startup_grace = Duration::ZERO;
-        let transport = transport(config);
-        let (live, _stop) = live_peer().await;
-
-        let channel =
-            transport.get_peer_channel(200, ConnectionType::Data, &address_str(&live)).await;
-        assert!(channel.is_some(), "connecting to a live peer must succeed");
-        assert!(has_cached(&transport, 200));
-
-        transport.on_peer_stream_failed(200).await;
-
-        assert!(
-            !has_cached(&transport, 200),
-            "every cached connection to node 200 must be dropped"
-        );
-        assert!(
-            logs_contain("Peer unreachable after repeated connection failures"),
-            "with threshold 1, the break alone reports node 200"
-        );
-    }
 }
 
 mod pre_warm {
@@ -687,5 +659,279 @@ mod forget_peer {
         transport.forget_peer(42);
 
         assert!(transport.connection_cache.cache.is_empty());
+    }
+}
+
+/// Every RPC to a peer, whatever it carries, says whether the peer is reachable. One finished
+/// call (after its retries) is recorded once: an unreachable outcome counts as a failure, and
+/// any answer, including a denied vote or a refusal, clears the count.
+mod rpc_outcomes {
+    use d_engine_core::BackoffPolicy;
+    use d_engine_core::RetryPolicies;
+    use d_engine_proto::server::cluster::JoinRequest;
+    use d_engine_proto::server::cluster::JoinResponse;
+    use d_engine_proto::server::cluster::LeaderDiscoveryRequest;
+    use d_engine_proto::server::cluster::LeaderDiscoveryResponse;
+    use d_engine_proto::server::election::VoteRequest;
+    use d_engine_proto::server::election::VoteResponse;
+    use tonic::Status;
+
+    use super::*;
+
+    const PEER: u32 = 2;
+
+    fn fast_policy() -> BackoffPolicy {
+        BackoffPolicy {
+            max_retries: 3,
+            timeout_ms: 500,
+            base_delay_ms: 1,
+            max_delay_ms: 5,
+        }
+    }
+
+    fn fast_retries() -> RetryPolicies {
+        RetryPolicies {
+            election: fast_policy(),
+            ..Default::default()
+        }
+    }
+
+    /// A transport whose warning threshold is out of reach, so counts are never reset by a
+    /// warning and can be read directly.
+    fn counting_transport() -> GrpcTransport {
+        let mut config = RaftNodeConfig::default();
+        config.raft.membership.zombie.threshold = 1000;
+        config.raft.membership.zombie.startup_grace = Duration::ZERO;
+        transport(config)
+    }
+
+    async fn peer_answering(service: MockRpcService) -> (String, oneshot::Sender<()>) {
+        let (tx, rx) = oneshot::channel::<()>();
+        let (port, _addr) = MockNode::mock_listener(service, rx, true).await.unwrap();
+        (format!("127.0.0.1:{port}"), tx)
+    }
+
+    fn failures(transport: &GrpcTransport) -> Option<u32> {
+        transport.health_monitor.failure_counts.get(&PEER).map(|c| *c)
+    }
+
+    fn vote_request() -> VoteRequest {
+        VoteRequest {
+            term: 1,
+            candidate_id: 1,
+            last_log_index: 0,
+            last_log_term: 0,
+        }
+    }
+
+    fn join_request() -> JoinRequest {
+        JoinRequest {
+            node_id: 1,
+            node_role: 0,
+            address: "127.0.0.1:1".to_string(),
+            status: 0,
+        }
+    }
+
+    fn discovery_request() -> LeaderDiscoveryRequest {
+        LeaderDiscoveryRequest {
+            node_id: 1,
+            requester_address: "127.0.0.1:1".to_string(),
+        }
+    }
+
+    /// Node 2's connection is open but its service answers `Unavailable` to every vote
+    /// request. The call is retried three times, yet it is one call: one failure is recorded.
+    #[tokio::test]
+    async fn test_unreachable_election_rpc_counts_one_failure_per_call() {
+        let transport = counting_transport();
+        let (addr, _stop) = peer_answering(MockRpcService {
+            expected_vote_response: Some(Err(Status::unavailable("down"))),
+            ..Default::default()
+        })
+        .await;
+
+        let result =
+            transport.send_vote_request(PEER, &addr, vote_request(), &fast_retries()).await;
+
+        assert!(result.is_err());
+        assert_eq!(failures(&transport), Some(1));
+    }
+
+    /// Node 2 had failed twice, then answers a vote request with a denial. A denied vote is a
+    /// round trip that worked: node 2 is reachable and its count is cleared.
+    #[tokio::test]
+    async fn test_denied_vote_clears_the_failure_count() {
+        let transport = counting_transport();
+        let (addr, _stop) = peer_answering(MockRpcService {
+            expected_vote_response: Some(Ok(VoteResponse {
+                term: 1,
+                vote_granted: false,
+                last_log_index: 0,
+                last_log_term: 0,
+            })),
+            ..Default::default()
+        })
+        .await;
+        transport.health_monitor.failure_counts.insert(PEER, 2);
+
+        let result =
+            transport.send_vote_request(PEER, &addr, vote_request(), &fast_retries()).await;
+
+        assert!(!result.unwrap().vote_granted);
+        assert_eq!(failures(&transport), None);
+    }
+
+    /// Node 2 had failed twice, then refuses a vote request with an error status. The refusal
+    /// still came from node 2, so it is reachable: the count is cleared and the error returned.
+    #[tokio::test]
+    async fn test_refused_election_rpc_counts_as_reachable() {
+        let transport = counting_transport();
+        let (addr, _stop) = peer_answering(MockRpcService {
+            expected_vote_response: Some(Err(Status::failed_precondition("refused"))),
+            ..Default::default()
+        })
+        .await;
+        transport.health_monitor.failure_counts.insert(PEER, 2);
+
+        let result =
+            transport.send_vote_request(PEER, &addr, vote_request(), &fast_retries()).await;
+
+        assert!(result.is_err());
+        assert_eq!(failures(&transport), None);
+    }
+
+    /// The leader's service answers `Unavailable` to a join: one failure is recorded for it.
+    #[tokio::test]
+    async fn test_unreachable_join_counts_one_failure() {
+        let transport = counting_transport();
+        let (addr, _stop) = peer_answering(MockRpcService {
+            expected_join_cluster_response: Some(Err(Status::unavailable("down"))),
+            ..Default::default()
+        })
+        .await;
+
+        let result = transport.join_cluster(PEER, &addr, join_request(), fast_policy()).await;
+
+        assert!(result.is_err());
+        assert_eq!(failures(&transport), Some(1));
+    }
+
+    /// The leader refuses a join because the node already exists. The leader answered, so it
+    /// is reachable: an earlier failure count is cleared.
+    #[tokio::test]
+    async fn test_refused_join_counts_as_reachable() {
+        let transport = counting_transport();
+        let (addr, _stop) = peer_answering(MockRpcService {
+            expected_join_cluster_response: Some(Err(Status::failed_precondition(
+                "already exists",
+            ))),
+            ..Default::default()
+        })
+        .await;
+        transport.health_monitor.failure_counts.insert(PEER, 2);
+
+        let result = transport.join_cluster(PEER, &addr, join_request(), fast_policy()).await;
+
+        assert!(result.is_err());
+        assert_eq!(failures(&transport), None);
+    }
+
+    /// An accepted join clears an earlier failure count of the leader.
+    #[tokio::test]
+    async fn test_accepted_join_clears_the_failure_count() {
+        let transport = counting_transport();
+        let (addr, _stop) = peer_answering(MockRpcService {
+            expected_join_cluster_response: Some(Ok(JoinResponse {
+                success: true,
+                ..Default::default()
+            })),
+            ..Default::default()
+        })
+        .await;
+        transport.health_monitor.failure_counts.insert(PEER, 2);
+
+        let result = transport.join_cluster(PEER, &addr, join_request(), fast_policy()).await;
+
+        assert!(result.unwrap().success);
+        assert_eq!(failures(&transport), None);
+    }
+
+    /// Node 2's connection was opened and cached, then node 2 went down. Opening a replication
+    /// stream over the cached connection fails as unreachable: the stale connection is dropped,
+    /// so the next attempt dials afresh, and one failure is counted.
+    #[tokio::test]
+    async fn test_stream_to_a_peer_that_went_down_drops_its_connections_and_counts_a_failure() {
+        let transport = counting_transport();
+        let (addr, stop) = live_peer().await;
+        let channel = transport.get_peer_channel(PEER, ConnectionType::Data, &addr).await;
+        assert!(channel.is_some(), "connecting to a live peer must succeed");
+        drop(stop);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let result = transport.open_replication_stream(PEER, &addr, false, 8).await;
+
+        assert!(result.is_err());
+        assert!(
+            !has_cached(&transport, PEER),
+            "the stale connection to node 2 must be dropped"
+        );
+        assert_eq!(failures(&transport), Some(1));
+    }
+
+    /// Node 2 refuses the replication stream (its service does not implement it). The refusal
+    /// came over a working connection: the connection is kept and node 2 counts as reachable.
+    #[tokio::test]
+    async fn test_refused_stream_keeps_the_connection_and_counts_as_reachable() {
+        let transport = counting_transport();
+        let (addr, _stop) = live_peer().await;
+        transport.health_monitor.failure_counts.insert(PEER, 2);
+
+        let result = transport.open_replication_stream(PEER, &addr, false, 8).await;
+
+        assert!(result.is_err());
+        assert!(
+            has_cached(&transport, PEER),
+            "the working connection to node 2 must be kept"
+        );
+        assert_eq!(failures(&transport), None);
+    }
+
+    /// A voter that answers discovery is reachable; one that answers `Unavailable` is not.
+    #[tokio::test]
+    async fn test_discovery_records_each_voters_outcome() {
+        let transport = counting_transport();
+        let (answering, _stop_a) = peer_answering(MockRpcService {
+            expected_discover_leader_response: Some(Ok(LeaderDiscoveryResponse {
+                leader_id: 5,
+                leader_address: "127.0.0.1:5005".to_string(),
+                term: 3,
+            })),
+            ..Default::default()
+        })
+        .await;
+        let (down, _stop_b) = peer_answering(MockRpcService {
+            expected_discover_leader_response: Some(Err(Status::unavailable("down"))),
+            ..Default::default()
+        })
+        .await;
+        transport.health_monitor.failure_counts.insert(PEER, 2);
+
+        let answers = transport
+            .discover_leader(
+                discovery_request(),
+                vec![voter(PEER, answering), voter(3, down)],
+                false,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(answers.len(), 1);
+        assert_eq!(failures(&transport), None, "node 2 answered");
+        assert_eq!(
+            transport.health_monitor.failure_counts.get(&3).map(|c| *c),
+            Some(1),
+            "node 3 was unreachable"
+        );
     }
 }

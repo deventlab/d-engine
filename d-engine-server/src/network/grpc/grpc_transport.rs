@@ -1,8 +1,16 @@
-//! gRPC implementation of the `Transport` trait: every outbound RPC to a peer goes through here.
+//! gRPC implementation of the `Transport` trait.
+//!
+//! Owns this node's outbound links to its peers: it opens, reuses and drops the connection
+//! to each peer, and tracks from RPC outcomes whether each peer is reachable. That view is
+//! local: another node may see the same peer differently.
+//!
+//! It does not decide who is a member (membership does, from the log), nor what to do about
+//! an unreachable peer (it only reports one). Inbound RPCs are served by `grpc_raft_service`.
 
 use async_trait::async_trait;
 use d_engine_core::BackgroundSnapshotTransfer;
 use d_engine_core::BackoffPolicy;
+use d_engine_core::Error;
 use d_engine_core::MembershipError;
 use d_engine_core::NetworkError;
 use d_engine_core::RaftNodeConfig;
@@ -11,7 +19,6 @@ use d_engine_core::Result;
 use d_engine_core::RetryPolicies;
 use d_engine_core::SnapshotConfig;
 use d_engine_core::Transport;
-use d_engine_core::grpc_task_with_timeout_and_exponential_backoff;
 use d_engine_proto::server::cluster::JoinResponse;
 use d_engine_proto::server::cluster::LeaderDiscoveryRequest;
 use d_engine_proto::server::cluster::LeaderDiscoveryResponse;
@@ -28,6 +35,7 @@ use futures::stream::BoxStream;
 use futures::stream::FuturesUnordered;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
+use tonic::Status;
 use tonic::codec::CompressionEncoding;
 use tonic::transport::Channel;
 use tracing::debug;
@@ -41,7 +49,8 @@ use crate::network::HealthChecker;
 use crate::network::HealthCheckerApis;
 use crate::network::HealthMonitor;
 use crate::network::RaftHealthMonitor;
-use crate::utils::async_task::task_with_timeout_and_exponential_backoff;
+use crate::network::grpc::retry::call_with_retry;
+use crate::network::grpc::retry::is_unreachable;
 use crate::utils::cluster::majority_count;
 use crate::utils::net::address_str;
 
@@ -139,21 +148,17 @@ impl Transport for GrpcTransport {
                 raft.membership.cluster_healthcheck_probe_service_name.clone();
 
             tasks.push(async move {
-                match task_with_timeout_and_exponential_backoff(
-                    move || {
-                        HealthChecker::check_peer_is_ready(
-                            addr.clone(),
-                            settings.clone(),
-                            cluster_healthcheck_probe_service_name.clone(),
-                        )
-                    },
-                    retry.membership,
-                )
-                .await
-                {
+                let probe = move || {
+                    let check = HealthChecker::check_peer_is_ready(
+                        addr.clone(),
+                        settings.clone(),
+                        cluster_healthcheck_probe_service_name.clone(),
+                    );
+                    async move { check.await.map_err(|e| Status::unavailable(e.to_string())) }
+                };
+                match call_with_retry("cluster_ready_probe", retry.membership, probe).await {
                     Ok(response) => {
                         debug!("healthcheck: {:?} response: {:?}", peer.address, response);
-
                         Ok(response)
                     }
                     Err(e) => {
@@ -272,13 +277,16 @@ impl Transport for GrpcTransport {
         };
 
         let my_id = self.my_id;
-        let response =
-            grpc_task_with_timeout_and_exponential_backoff("join_cluster", closure, retry).await?;
+        let outcome = call_with_retry("join_cluster", retry, closure)
+            .await
+            .map(tonic::Response::into_inner);
+        self.record_outcome(leader_id, outcome.as_ref().err()).await;
+        let response = outcome.map_err(status_error)?;
         debug!(
             "[join_cluster | {my_id}->{leader_id}]Join cluster response: {:?}",
             response
         );
-        Ok(response.into_inner())
+        Ok(response)
     }
 
     async fn discover_leader(
@@ -355,16 +363,17 @@ impl Transport for GrpcTransport {
                 .send_compressed(CompressionEncoding::Gzip)
                 .accept_compressed(CompressionEncoding::Gzip);
         }
-        let response = match client.stream_append_entries(tonic::Request::new(req_stream)).await {
-            Ok(r) => {
-                self.health_monitor.record_success(peer_id).await;
-                r
-            }
+        let outcome = client.stream_append_entries(tonic::Request::new(req_stream)).await;
+        self.record_outcome(peer_id, outcome.as_ref().err()).await;
+        let response = match outcome {
+            Ok(r) => r,
             Err(e) => {
-                // Actual TCP failure: drop the stale connection so the next attempt opens a
-                // fresh one, and toward the unreachable-peer warning
-                self.on_peer_stream_failed(peer_id).await;
-                return Err(NetworkError::TonicStatusError(Box::new(e)).into());
+                // Unreachable: drop the stale connection so the next attempt opens a fresh one.
+                // A refusal came over a working connection, which is kept.
+                if is_unreachable(&e) {
+                    self.connection_cache.remove_node(peer_id);
+                }
+                return Err(status_error(e));
             }
         };
 
@@ -395,16 +404,6 @@ impl GrpcTransport {
         }
     }
 
-    /// Called when a peer's replication stream breaks. Drops the cached connections to
-    /// the peer, so the next attempt opens a fresh one, and counts a failure toward the unreachable-peer warning.
-    pub(crate) async fn on_peer_stream_failed(
-        &self,
-        node_id: u32,
-    ) {
-        self.connection_cache.remove_node(node_id);
-        self.health_monitor.record_failure(node_id).await;
-    }
-
     /// Sends one election RPC to `peer_id`, retrying per `policy`.
     async fn send_election_rpc(
         &self,
@@ -433,13 +432,15 @@ impl GrpcTransport {
         };
 
         let my_id = self.my_id;
-        grpc_task_with_timeout_and_exponential_backoff(rpc.name(), call, policy)
-            .await
-            .map(tonic::Response::into_inner)
+        let outcome =
+            call_with_retry(rpc.name(), policy, call).await.map(tonic::Response::into_inner);
+        self.record_outcome(peer_id, outcome.as_ref().err()).await;
+        outcome
             .inspect(|res| debug!("[{} | {my_id}->{peer_id}] response: {:?}", rpc.name(), res))
             // Debug, not error: a failed election RPC is routinely a peer that is not
             // ready yet (cluster bootstrap race) and resolves on the next round (#428).
             .inspect_err(|e| debug!("[{} | {my_id}->{peer_id}] RPC error: {}", rpc.name(), e))
+            .map_err(status_error)
     }
 
     async fn process_member(
@@ -457,7 +458,10 @@ impl GrpcTransport {
                         .send_compressed(CompressionEncoding::Gzip)
                         .accept_compressed(CompressionEncoding::Gzip);
                 }
-                client.discover_leader(request).await.ok().map(|res| res.into_inner())
+                let outcome =
+                    client.discover_leader(request).await.map(tonic::Response::into_inner);
+                self.record_outcome(member_id, outcome.as_ref().err()).await;
+                outcome.ok()
             }
             None => {
                 error!(%member_id, "Cannot get a channel to the member");
@@ -507,4 +511,25 @@ impl GrpcTransport {
             }
         }
     }
+
+    /// Records what one finished call to `peer_id` says about its reachability, once per call
+    /// and after its retries: `failed` with an unreachable status counts as a failure; any other
+    /// outcome, a refusal included, is an answer from the peer and clears its count.
+    async fn record_outcome(
+        &self,
+        peer_id: u32,
+        failed: Option<&Status>,
+    ) {
+        match failed {
+            Some(status) if is_unreachable(status) => {
+                self.health_monitor.record_failure(peer_id).await
+            }
+            _ => self.health_monitor.record_success(peer_id).await,
+        }
+    }
+}
+
+/// Wraps a final gRPC status as this crate's error, keeping the status code for the caller.
+fn status_error(status: Status) -> Error {
+    NetworkError::TonicStatusError(Box::new(status)).into()
 }

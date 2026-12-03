@@ -7,6 +7,7 @@
 //! system responsiveness.
 
 mod background_snapshot_transfer;
+pub use background_snapshot_transfer::*;
 
 #[cfg(test)]
 mod background_snapshot_transfer_test;
@@ -15,14 +16,6 @@ mod peer_update_test;
 
 #[cfg(any(test, feature = "__test_support"))]
 mod snapshot_transfer_gate;
-use async_trait::async_trait;
-pub use background_snapshot_transfer::*;
-use d_engine_proto::server::cluster::NodeMeta;
-use d_engine_proto::server::election::VoteRequest;
-use d_engine_proto::server::election::VoteResponse;
-use d_engine_proto::server::replication::AppendEntriesRequest;
-use d_engine_proto::server::replication::AppendEntriesResponse;
-use futures::stream::BoxStream;
 #[cfg(any(test, feature = "__test_support"))]
 use mockall::automock;
 #[cfg(any(test, feature = "__test_support"))]
@@ -31,11 +24,18 @@ pub use snapshot_transfer_gate::SnapshotTransferGate;
 pub use snapshot_transfer_gate::SnapshotTransferGateGuard;
 #[cfg(any(test, feature = "__test_support"))]
 pub use snapshot_transfer_gate::install_snapshot_transfer_gate;
+
+use async_trait::async_trait;
+use d_engine_proto::server::cluster::NodeMeta;
+use d_engine_proto::server::election::VoteRequest;
+use d_engine_proto::server::election::VoteResponse;
+use d_engine_proto::server::replication::AppendEntriesRequest;
+use d_engine_proto::server::replication::AppendEntriesResponse;
+use futures::stream::BoxStream;
+use std::collections::HashMap;
 use tokio::sync::mpsc;
-use tracing::info;
 
 use crate::BackoffPolicy;
-use crate::NetworkError;
 use crate::Result;
 use crate::RetryPolicies;
 
@@ -252,81 +252,4 @@ pub trait Transport: Send + Sync + 'static {
         compress: bool,
         send_queue_capacity: usize,
     ) -> Result<ReplicationStream>;
-}
-
-// Module level utils
-// -----------------------------------------------------------------------------
-use std::collections::HashMap;
-use std::time::Duration;
-
-use tokio::time::sleep;
-use tokio::time::timeout;
-use tonic::Code;
-use tracing::debug;
-
-use crate::Error;
-
-/// As soon as task has return we should return from this function
-pub async fn grpc_task_with_timeout_and_exponential_backoff<F, T, U>(
-    task_name: &'static str,
-    mut task: F,
-    policy: BackoffPolicy,
-) -> std::result::Result<tonic::Response<U>, Error>
-where
-    F: FnMut() -> T,
-    T: std::future::Future<Output = std::result::Result<tonic::Response<U>, tonic::Status>>
-        + Send
-        + 'static,
-{
-    // let max_retries = 5;
-    let mut retries = 0;
-    let mut current_delay = Duration::from_millis(policy.base_delay_ms);
-    let timeout_duration = Duration::from_millis(policy.timeout_ms);
-    let max_delay = Duration::from_millis(policy.max_delay_ms);
-    let max_retries = policy.max_retries;
-
-    let mut last_error =
-        NetworkError::TaskBackoffFailed("Task failed after max retries".to_string());
-    while retries < max_retries {
-        debug!("[{task_name}] Attempt {} of {}", retries + 1, max_retries);
-        let tr = timeout(timeout_duration, task()).await;
-        match tr {
-            Ok(Ok(r)) => {
-                return Ok(r); // Exit on success
-            }
-            Ok(Err(status)) => {
-                // A single attempt failing is expected — e.g. the peer's own raft
-                // component not ready yet during cluster bootstrap. Only
-                // exhausting all retries (below) is worth surfacing at warn (#428).
-                last_error = match status.code() {
-                    Code::Unavailable => {
-                        debug!("[{task_name}] Service unavailable: {}", status.message());
-                        NetworkError::ServiceUnavailable(format!(
-                            "Service unavailable: {}",
-                            status.message()
-                        ))
-                    }
-                    _ => {
-                        debug!("[{task_name}] RPC error: {}", status);
-                        NetworkError::TonicStatusError(Box::new(status))
-                    }
-                };
-            }
-            Err(_e) => {
-                debug!("[{task_name}] Task timed out after {:?}", timeout_duration);
-                last_error = NetworkError::RetryTimeoutError(timeout_duration);
-            }
-        };
-
-        if retries < max_retries - 1 {
-            debug!("[{task_name}] Retrying in {:?}...", current_delay);
-            sleep(current_delay).await;
-
-            // Exponential backoff (double the delay each time)
-            current_delay = (current_delay * 2).min(max_delay);
-        }
-        retries += 1;
-    }
-    info!("[{task_name}] Task failed after {} retries", max_retries);
-    Err(last_error.into()) // Fallback error message if no task returns Ok
 }
