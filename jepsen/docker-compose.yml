@@ -11,6 +11,10 @@ x-node-base: &node-base
     - SYS_ADMIN # Required for FUSE mounts (lazyfs)
   devices:
     - /dev/fuse
+  # Docker's default AppArmor profile on Ubuntu hosts (CI runners) refuses the
+  # FUSE mount lazyfs needs, even with SYS_ADMIN.
+  security_opt:
+    - apparmor:unconfined
   depends_on:
     lazyfs-builder:
       condition: service_completed_successfully

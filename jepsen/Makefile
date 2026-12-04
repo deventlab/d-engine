@@ -38,7 +38,7 @@ proto-gen:
 
 # Commit the node images are built from. "-dirty" marks uncommitted changes. Jepsen records it
 # with every result, so a result always says which code ran.
-GIT_SHA ?= $(shell git -C .. describe --always --dirty 2>/dev/null || echo unknown)
+GIT_SHA ?= $(shell git -C .. rev-parse --short=12 HEAD 2>/dev/null || echo unknown)$(if $(shell git -C .. status --porcelain 2>/dev/null),-dirty,)
 
 # Test-only SSH key pair: the controller holds the private key, the nodes trust
 # the public key. Generated once per checkout, never committed.
