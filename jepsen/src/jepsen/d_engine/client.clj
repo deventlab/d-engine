@@ -12,6 +12,7 @@
                     ClientApi$WriteCommand$Delete
                     ClientApi$WriteCommand$CompareAndSwap
                     ClientApi$ReadConsistencyPolicy
+                    ClientApi$ClientResponse
                     RaftClientServiceGrpc]
    [d_engine.error Error$ErrorCode]
    [io.grpc ManagedChannel ManagedChannelBuilder Status$Code StatusRuntimeException]
@@ -102,22 +103,75 @@
 ;; ── Failover ─────────────────────────────────────────────────────────────────
 
 (defn- with-failover
-  "Tries op (fn [ch]) on each channel in shuffled order until a non-:info result.
-   Shuffling spreads load across nodes; on node kill the dead channel is skipped
-   after one timeout, and surviving nodes answer the operation."
-  [channels op]
+  "Tries op (fn [ch]) on each channel in shuffled order, moving to the next node
+   while (retry? result) holds. Shuffling spreads load across nodes."
+  [channels retry? op]
   (loop [[ch & remaining] (shuffle (vec channels))]
     (let [result (op ch)]
-      (if (and (= :info (:type result)) (seq remaining))
+      (if (and (retry? result) (seq remaining))
         (recur remaining)
         result))))
+
+(defn- read-retryable?
+  "A read changes nothing, so any unclear result can be tried on another node."
+  [result]
+  (= :info (:type result)))
+
+(defn- write-retryable?
+  "A write goes to another node only if this one surely did not apply it.
+   Otherwise, a timeout included, it may have been applied, and sending it
+   again could apply it twice."
+  [result]
+  (boolean (:not-applied? result)))
+
+(defn- with-write-failover
+  "with-failover for writes. A write that no node applied failed for sure."
+  [channels op]
+  (let [result (with-failover channels write-retryable? op)]
+    (if (:not-applied? result) (assoc result :type :fail) result)))
+
+(defn- root-cause [^Throwable e]
+  (if-let [c (.getCause e)] (recur c) e))
+
+(defn- write-error
+  "The result of a write the server answered with an error code. NOT_LEADER with
+   the leader's address comes from a node that is not the leader and rejected the
+   write at once. NOT_LEADER without it can come from a leader stepping down with
+   the write already in its log, so it is not taken as a sure rejection."
+  [^ClientApi$ClientResponse resp code]
+  (cond-> {:type (classify-error-code code) :error (str code)}
+    (and (= code Error$ErrorCode/NOT_LEADER)
+         (.hasMetadata resp)
+         (.hasLeaderAddress (.getMetadata resp)))
+    (assoc :type :info :not-applied? true)))
+
+(defn- write-exception
+  "The result of a write that failed with a gRPC error. Only these mean the write
+   was not applied: no connection was made, the node was not ready to take
+   requests, or the write was still waiting to enter the log of a node that just
+   stopped leading."
+  [^StatusRuntimeException e]
+  (let [status (.getStatus e)
+        code   (.getCode status)
+        desc   (.getDescription status)]
+    (cond
+      (= code io.grpc.Status$Code/DEADLINE_EXCEEDED)
+      {:type :info :error :deadline-exceeded}
+
+      (or (instance? java.net.ConnectException (root-cause e))
+          (and (= code io.grpc.Status$Code/UNAVAILABLE) (= desc "Service is not ready"))
+          (and (= code io.grpc.Status$Code/FAILED_PRECONDITION) (= desc "Not leader")))
+      {:type :info :error (str status) :not-applied? true}
+
+      :else
+      {:type :info :error (str status)})))
 
 ;; ── Public API ───────────────────────────────────────────────────────────────
 
 (defn put!
   "Write key→value. Returns :ok on success, :info if outcome unknown, :fail on definite error."
   [channels key val]
-  (with-failover channels
+  (with-write-failover channels
     (fn [^ManagedChannel ch]
       (try
         (let [insert  (-> (ClientApi$WriteCommand$Insert/newBuilder)
@@ -135,11 +189,9 @@
               code    (.getError resp)]
           (if (= code Error$ErrorCode/SUCCESS)
             {:type :ok}
-            {:type (classify-error-code code) :error (str code)}))
+            (write-error resp code)))
         (catch StatusRuntimeException e
-          (if (= (.getCode (.getStatus e)) io.grpc.Status$Code/DEADLINE_EXCEEDED)
-            {:type :info :error :deadline-exceeded}
-            {:type :info :error (str (.getStatus e))}))
+          (write-exception e))
         (catch Exception e
           {:type :info :error (str e)})))))
 
@@ -153,7 +205,7 @@
    ReadConsistencyPolicy value). Returns {:type :ok :value bs}, with a nil value
    on KEY_NOT_EXIST, :info if outcome unknown, :fail on definite error."
   [channels ^ByteString key-bs ^ClientApi$ReadConsistencyPolicy policy]
-  (with-failover channels
+  (with-failover channels read-retryable?
     (fn [^ManagedChannel ch]
       (try
         (let [req  (-> (ClientApi$ClientReadRequest/newBuilder)
@@ -213,7 +265,7 @@
    not exist yet. Returns {:type :ok :swapped true/false}, :info if outcome unknown,
    :fail on definite error."
   [channels ^ByteString key-bs expected-bs ^ByteString new-bs]
-  (with-failover channels
+  (with-write-failover channels
     (fn [^ManagedChannel ch]
       (try
         (let [cas  (-> (ClientApi$WriteCommand$CompareAndSwap/newBuilder)
@@ -239,11 +291,9 @@
             {:type :ok :swapped false}
 
             :else
-            {:type (classify-error-code code) :error (str code)}))
+            (write-error resp code)))
         (catch StatusRuntimeException e
-          (if (= (.getCode (.getStatus e)) io.grpc.Status$Code/DEADLINE_EXCEEDED)
-            {:type :info :error :deadline-exceeded}
-            {:type :info :error (str (.getStatus e))}))
+          (write-exception e))
         (catch Exception e
           {:type :info :error (str e)})))))
 
@@ -257,7 +307,7 @@
   "Write a raw ByteString key → ByteString value.
    Returns :ok on success, :info if outcome unknown, :fail on definite error."
   [channels ^com.google.protobuf.ByteString key-bs ^com.google.protobuf.ByteString val-bs]
-  (with-failover channels
+  (with-write-failover channels
     (fn [^ManagedChannel ch]
       (try
         (let [insert (-> (ClientApi$WriteCommand$Insert/newBuilder)
@@ -273,13 +323,11 @@
                          (.build))
               resp   (.handleClientWrite (blocking-stub ch) req)
               code   (.getError resp)]
-          (if (= code d_engine.error.Error$ErrorCode/SUCCESS)
+          (if (= code Error$ErrorCode/SUCCESS)
             {:type :ok}
-            {:type (classify-error-code code) :error (str code)}))
+            (write-error resp code)))
         (catch StatusRuntimeException e
-          (if (= (.getCode (.getStatus e)) io.grpc.Status$Code/DEADLINE_EXCEEDED)
-            {:type :info :error :deadline-exceeded}
-            {:type :info :error (str (.getStatus e))}))
+          (write-exception e))
         (catch Exception e
           {:type :info :error (str e)})))))
 
@@ -287,7 +335,7 @@
   "Delete a raw ByteString key.
    Returns :ok on success, :info if outcome unknown, :fail on definite error."
   [channels ^com.google.protobuf.ByteString key-bs]
-  (with-failover channels
+  (with-write-failover channels
     (fn [^ManagedChannel ch]
       (try
         (let [del  (-> (ClientApi$WriteCommand$Delete/newBuilder)
@@ -302,13 +350,11 @@
                        (.build))
               resp (.handleClientWrite (blocking-stub ch) req)
               code (.getError resp)]
-          (if (= code d_engine.error.Error$ErrorCode/SUCCESS)
+          (if (= code Error$ErrorCode/SUCCESS)
             {:type :ok}
-            {:type (classify-error-code code) :error (str code)}))
+            (write-error resp code)))
         (catch StatusRuntimeException e
-          (if (= (.getCode (.getStatus e)) io.grpc.Status$Code/DEADLINE_EXCEEDED)
-            {:type :info :error :deadline-exceeded}
-            {:type :info :error (str (.getStatus e))}))
+          (write-exception e))
         (catch Exception e
           {:type :info :error (str e)})))))
 
@@ -316,7 +362,7 @@
   "Linearizable prefix scan. Returns {:type :ok :entries [{:key k :value v} ...] :revision r}
    or :info/:fail on error. Entry keys/values are ByteStrings."
   [channels ^com.google.protobuf.ByteString prefix-bs]
-  (with-failover channels
+  (with-failover channels read-retryable?
     (fn [^ManagedChannel ch]
       (try
         (let [req  (-> (ScanMessages$ScanRequest/newBuilder)
