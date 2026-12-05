@@ -57,6 +57,22 @@
       {:log-message (str "Waiting for " node " RPC port " port " ...")
        :timeout     60000})))
 
+(defn await-serving!
+  "Blocks until the cluster answers a linearizable read, which needs an elected
+  leader that has committed an entry in its term. Throws after 60 s."
+  [test]
+  (let [channels (grpc/open-all-channels (:endpoints test))]
+    (try
+      (util/await-fn
+        (fn []
+          (let [res (grpc/lget channels 0)]
+            (when-not (= :ok (:type res))
+              (throw (ex-info "cluster not serving yet" res)))
+            res))
+        {:log-message "Waiting for the cluster to serve a linearizable read ..."
+         :timeout     60000})
+      (finally (grpc/close-all-channels channels)))))
+
 (defn lazyfs-for
   "Builds a jepsen.lazyfs map for a node's data directory. The lazyfs binary
   is pre-built into the lazyfs_bin volume (see docker-compose.yml) — node
@@ -169,7 +185,12 @@
              {(:log-file (lazyfs-for node)) "lazyfs.log"})))
 
   db/Primary
-  (setup-primary! [_ test node])
+  (setup-primary! [_ test node]
+    ; Runs once, after setup! on every node. setup! only waits for each node's
+    ; port; client setup (initial values) needs a leader that can commit, or its
+    ; writes fail and every later operation runs against a key that was never
+    ; created.
+    (await-serving! test))
   (primaries [_ test]
     (let [eps (:endpoints test)]
       (->> (:nodes test)
