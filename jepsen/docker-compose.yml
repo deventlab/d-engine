@@ -20,7 +20,6 @@ x-node-base: &node-base
       condition: service_completed_successfully
       required: false
   volumes:
-    - ${SSH_KEYS_PATH:-./sshkeys}:/root/.ssh
     - ${CONFIG_PATH:-./config}:/app/config
     - ${LOGS_PATH:-./output/logs}:/app/logs
     - ${DB_PATH:-./output/db}:/app/db
@@ -54,6 +53,8 @@ services:
     build:
       context: ..
       dockerfile: jepsen/docker/node/Dockerfile
+      additional_contexts:
+        jepsen: .
     networks:
       mynetwork:
         ipv4_address: 192.168.0.11

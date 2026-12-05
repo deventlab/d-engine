@@ -80,6 +80,11 @@ RUN apt-get update && \
 RUN echo 'root:root' | chpasswd && \
     sed -i 's/#PermitRootLogin prohibit-password/PermitRootLogin yes/' /etc/ssh/sshd_config
 
+# Trust the controller's test key (make build generates it). Copied, not mounted: sshd
+# refuses an authorized_keys that root does not own, and a bind mount keeps the host
+# owner, which on a Linux host is the user who ran make.
+COPY --from=jepsen --chown=root:root --chmod=600 sshkeys/id_rsa.pub /root/.ssh/authorized_keys
+
 # Set timezone
 ENV TZ=Asia/Shanghai
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
