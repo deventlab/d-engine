@@ -1,0 +1,219 @@
+(ns jepsen.d_engine.db
+  "Database lifecycle for d-engine Docker nodes.
+  Node containers only run sshd; Jepsen owns every demo process. setup! starts
+  the initial members on an empty data dir, teardown! stops them.
+  kill!/start!/pause!/resume! operate via SSH on the running demo process."
+  (:require [clojure.string :as str]
+            [clojure.tools.logging :refer [info warn]]
+            [jepsen [control :as c]
+                    [db :as db]
+                    [lazyfs :as lazyfs]
+                    [util :as util]]
+            [jepsen.control.util :as cu]
+            [jepsen.d_engine.client :as grpc]
+            [slingshot.slingshot :refer [try+]]))
+
+(def binary  "demo")
+(def logfile "/app/logs/d-engine-jepsen.log")
+
+(defn node-id [node]
+  (case node
+    "node1" 1 "node2" 2 "node3" 3
+    "node4" 4 "node5" 5
+    (throw (ex-info "Unknown node" {:node node}))))
+
+(defn data-dir
+  "Absolute path to a node's raft log/state directory, passed to the demo as
+  DB_PATH by start!; the data dir is not a config key."
+  [node]
+  (str "/app/db/" (node-id node)))
+
+(defn config-path
+  "Config file a node starts with, without the .toml suffix. A five-voter run
+  keeps its configs in their own directory, where every node lists all five
+  nodes as voters; every other run uses /app/config/nN."
+  [test node]
+  (str (if (:five-voters test) "/app/config/five/n" "/app/config/n")
+       (node-id node)))
+
+(defn initial-member?
+  "True when a node is a voter from the start of a test: all five nodes in a
+  five-voter run, otherwise node1-3. node4 and node5 of a membership run join
+  later, started by the membership nemesis."
+  [test node]
+  (or (:five-voters test) (<= (node-id node) 3)))
+
+(defn await-rpc!
+  "Blocks until a node's client RPC port accepts TCP connections, so the workload
+  does not start against a demo that is still opening its ports. Probes from the
+  controller: the node image has no nc, and node4/node5 listen on their own IP,
+  not localhost."
+  [test node]
+  (let [[host port] (str/split (grpc/find-endpoint (:endpoints test) node) #":")]
+    (util/await-fn
+      (fn []
+        (with-open [s (java.net.Socket.)]
+          (.connect s (java.net.InetSocketAddress. ^String host (Integer/parseInt port)) 1000)))
+      {:log-message (str "Waiting for " node " RPC port " port " ...")
+       :timeout     60000})))
+
+(defn await-serving!
+  "Blocks until the cluster answers a linearizable read, which needs an elected
+  leader that has committed an entry in its term. Throws after 60 s."
+  [test]
+  (let [channels (grpc/open-all-channels (:endpoints test))]
+    (try
+      (util/await-fn
+        (fn []
+          (let [res (grpc/lget channels 0)]
+            (when-not (= :ok (:type res))
+              (throw (ex-info "cluster not serving yet" res)))
+            res))
+        {:log-message "Waiting for the cluster to serve a linearizable read ..."
+         :timeout     60000})
+      (finally (grpc/close-all-channels channels)))))
+
+(defn lazyfs-for
+  "Builds a jepsen.lazyfs map for a node's data directory. The lazyfs binary
+  is pre-built into the lazyfs_bin volume (see docker-compose.yml) — node
+  containers have no apt/internet access at runtime, so we skip
+  jepsen.lazyfs/install! and call mount!/umount! directly."
+  [node]
+  (lazyfs/lazyfs {:dir (data-dir node) :cache-size "0.5GB"}))
+
+(defn running?
+  "True when a demo process is running on the current node. Run inside c/on.
+  Only pgrep's own \"no match\" exit status means not running; any other failure
+  (ssh, permissions) propagates, so it can not be mistaken for a stopped node."
+  []
+  (try+ (c/exec :pgrep :-x binary)
+        true
+        (catch [:type :jepsen.control/nonzero-exit :exit 1] _ false)))
+
+(defn await-stopped!
+  "Blocks until no demo process is left on the current node. SIGKILL is
+  asynchronous: a start right after kill! could still see the dying process
+  and wrongly skip the start."
+  ([] (await-stopped! 5000))
+  ([timeout-ms]
+   (let [deadline (+ (System/currentTimeMillis) timeout-ms)]
+     (loop []
+       (cond
+         (not (running?)) :stopped
+         (> (System/currentTimeMillis) deadline)
+         (throw (ex-info "demo still running after SIGKILL" {:timeout-ms timeout-ms}))
+         :else (do (Thread/sleep 100) (recur)))))))
+
+(defn signal!
+  "Sends a signal to the demo process on the current node. Matches the process name
+  exactly (pkill -x), like running?. A full command line match (pgrep -f, used by
+  cu/grepkill!) can catch the pipeline's own forked shell, whose command line holds
+  the pattern too, and kill or stop the very command sending the signal. Only
+  pkill's \"no process matched\" exit status is ignored."
+  [signal]
+  (try+ (c/su (c/exec :pkill (str "-" (name signal)) :-x binary))
+        (catch [:type :jepsen.control/nonzero-exit :exit 1] _ nil)))
+
+(defn kill!
+  "Kills the demo process on the current node via SIGKILL and waits until it is gone."
+  []
+  (signal! :KILL)
+  (await-stopped!))
+
+(defn wipe-data!
+  "Deletes a node's data directory. Run on the node, inside c/on."
+  [node]
+  (c/su (c/exec :rm :-rf (data-dir node))))
+
+(defn start!
+  "Starts the demo binary. config-override optionally replaces the default
+  /app/config/nN path (e.g. \"/app/config/n4-readonly\" for ReadOnly mode).
+  no-fsync? preloads the broken fsync (see the node image's no-fsync.c)."
+  ([node] (start! node nil))
+  ([node config-override] (start! node config-override false))
+  ([node config-override no-fsync?]
+   (let [id    (node-id node)
+         conf  (or config-override (str "/app/config/n" id))
+         log   (str "/app/logs/" id)
+         mport (+ 8080 id)]
+     ; The restart nemesis calls start! on every node, not only the killed ones.
+     ; A second process would fail on the metrics and RPC ports and leave a
+     ; panic in the shared log, so check for a running demo first.
+     (if (running?)
+       (info node "demo already running, not starting a second one")
+       (c/su
+         (cu/start-daemon!
+           {:logfile logfile
+            :pidfile "/app/demo.pid"
+            :chdir   "/app"
+            :env     (cond-> {"CONFIG_PATH"  conf
+                              "LOG_DIR"      log
+                              "METRICS_PORT" (str mport)
+                              "DB_PATH"      (data-dir node)
+                              "RUST_LOG"     "three_nodes_standalone=debug,d_engine=debug,hyper=warn,sled=warn"}
+                       no-fsync? (assoc "LD_PRELOAD" "/usr/local/lib/no-fsync.so"))}
+           "/usr/local/bin/demo"))))))
+
+(defrecord DB []
+  db/DB
+  (setup! [_ test node]
+    ; Jepsen runs teardown! (which stops demo) right before setup!, so start from
+    ; an empty data dir: no node carries another run's history.
+    (wipe-data! node)
+    (when (:lazyfs test)
+      ; Mount before the first start, so every write goes through the FUSE layer
+      ; and the kill nemesis can drop the ones never fsync'd.
+      (info node "mounting lazyfs over" (data-dir node))
+      (lazyfs/mount! (lazyfs-for node)))
+    (if (initial-member? test node)
+      (do (start! node (config-path test node) (:no-fsync test))
+          (await-rpc! test node))
+      (info node "not an initial member; the membership nemesis starts it")))
+
+  (teardown! [_ test node]
+    ; Leaves the data dir in place for inspection; the next setup! wipes it.
+    (kill!)
+    (when (:lazyfs test)
+      (lazyfs/umount! (lazyfs-for node))))
+
+  db/LogFiles
+  (log-files [_ test node]
+    ; Copied into the run's directory under store/, next to its results.
+    (merge {logfile               "d-engine-jepsen.log"
+            (str "/app/logs/" (node-id node) "/d.log") "d.log"}
+           (when (:lazyfs test)
+             {(:log-file (lazyfs-for node)) "lazyfs.log"})))
+
+  db/Primary
+  (setup-primary! [_ test node]
+    ; Runs once, after setup! on every node. setup! only waits for each node's
+    ; port; client setup (initial values) needs a leader that can commit, or its
+    ; writes fail and every later operation runs against a key that was never
+    ; created.
+    (await-serving! test))
+  (primaries [_ test]
+    (let [eps (:endpoints test)]
+      (->> (:nodes test)
+           (pmap (fn [node]
+                   (let [ep (grpc/find-endpoint eps node)
+                         ch (try (grpc/open-channel ep)
+                                 (catch Exception _ nil))]
+                     (when ch
+                       (try
+                         (when (= :ok (:type (grpc/lget [ch] 1)))
+                           node)
+                         (finally (grpc/close-channel ch)))))))
+           (remove nil?))))
+
+  db/Process
+  (start! [_ test node] (start! node (config-path test node) (:no-fsync test)))
+  (kill!  [_ test node]
+    (kill!)
+    (when (:lazyfs test)
+      (lazyfs/lose-unfsynced-writes! (lazyfs-for node))))
+
+  db/Pause
+  (pause!  [_ test node] (signal! :STOP))
+  (resume! [_ test node] (signal! :CONT)))
+
+(defn db [] (DB.))

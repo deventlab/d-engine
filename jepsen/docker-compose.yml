@@ -1,0 +1,139 @@
+# Fixed project name: the Makefile reaches the controller as d-engine-jepsen-jepsen-1,
+# which must not depend on the directory this file sits in.
+name: d-engine-jepsen
+
+# Settings every node shares. Kept outside services so that only node1 carries `build:`.
+x-node-base: &node-base
+  # Built from the d-engine repo this directory sits in.
+  image: d-engine-jepsen-node:local
+  cap_add:
+    - NET_ADMIN # Add the NET_ADMIN capability
+    - SYS_ADMIN # Required for FUSE mounts (lazyfs)
+  devices:
+    - /dev/fuse
+  # Docker's default AppArmor profile on Ubuntu hosts (CI runners) refuses the
+  # FUSE mount lazyfs needs, even with SYS_ADMIN.
+  security_opt:
+    - apparmor:unconfined
+  depends_on:
+    lazyfs-builder:
+      condition: service_completed_successfully
+      required: false
+  # Nodes write nothing to the host: their config is in the image, their data is
+  # wiped by Jepsen at the start of every test, and their logs are copied into the
+  # run's results (db.clj log-files). Root-owned files left in a checkout would make
+  # the next run fail to clean up on a Linux host.
+  volumes:
+    - lazyfs_bin:/opt/jepsen/lazyfs:ro
+
+services:
+  lazyfs-builder:
+    # Opt-in: this always builds locally (apt + git clone + C++ compile,
+    # no published image), which would otherwise force a build on the
+    # default `docker compose up` path README documents as pull-only.
+    # Only activated when the lazyfs profile is enabled (see Makefile's
+    # restart-stack, gated on LAZYFS).
+    profiles: ["lazyfs"]
+    build:
+      context: docker/lazyfs
+    volumes:
+      # Mounted at a different path than the image's own build output
+      # (/opt/jepsen/lazyfs) on purpose: if the volume were mounted at that
+      # same path, Docker's "seed an empty volume from image content" trick
+      # would only ever run once, and rebuilding this image would silently
+      # leave node1-5 on a stale lazyfs binary forever. Copying explicitly
+      # on every run means a rebuild always propagates.
+      - lazyfs_bin:/shared
+    command: ["sh", "-c", "rm -rf /shared/* && cp -a /opt/jepsen/lazyfs/. /shared/"]
+
+  node1:
+    <<: *node-base
+    # The only service that builds the node image; node2..node5 reuse it, so the
+    # same code is never compiled several times in parallel.
+    build:
+      context: ..
+      dockerfile: jepsen/docker/node/Dockerfile
+      additional_contexts:
+        jepsen: .
+    networks:
+      mynetwork:
+        ipv4_address: 192.168.0.11
+    ports:
+      - "2021:22"
+      - "9081:9081"
+
+  node2:
+    <<: *node-base
+    networks:
+      mynetwork:
+        ipv4_address: 192.168.0.12
+    ports:
+      - "2022:22"
+      - "9082:9082"
+
+  node3:
+    <<: *node-base
+    networks:
+      mynetwork:
+        ipv4_address: 192.168.0.13
+    ports:
+      - "2023:22"
+      - "9083:9083"
+
+  # node4 and node5 join the cluster later in the membership workload, or start
+  # as voters in a five-voter run. Like every node, they only run sshd until
+  # Jepsen starts demo (see db.clj setup!).
+  node4:
+    <<: *node-base
+    networks:
+      mynetwork:
+        ipv4_address: 192.168.0.15
+    ports:
+      - "2025:22"
+      - "9085:9085"
+
+  node5:
+    <<: *node-base
+    networks:
+      mynetwork:
+        ipv4_address: 192.168.0.16
+    ports:
+      - "2026:22"
+      - "9086:9086"
+
+  jepsen:
+    image: d-engine-jepsen-controller:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    cap_add:
+      - NET_ADMIN # Add the NET_ADMIN capability
+    environment:
+      N1: 192.168.0.11
+      N2: 192.168.0.12
+      N3: 192.168.0.13
+      ENDPOINTS: http://node3:9083/,http://node2:9082/,http://node1:9081/
+      TIME_LIMIT: 1
+    networks:
+      mynetwork:
+        ipv4_address: 192.168.0.14
+    ports:
+      - "2024:22"
+    volumes:
+      - ${JEP_STORE_PATH:-./jepsen/store}:/app/store
+    depends_on:
+      - node1
+      - node2
+      - node3
+
+volumes:
+  prometheus_data:
+  grafana_data:
+  lazyfs_bin:
+
+networks:
+  mynetwork:
+    ipam:
+      driver: default
+      config:
+        - subnet: 192.168.0.0/24

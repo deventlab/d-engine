@@ -1,0 +1,64 @@
+# Docker Jepsen config for node 5 (learner).
+# Joins the existing cluster (nodes 1-4) as Learner and auto-promotes to Voter.
+# role = 4 (Learner), status = 1 (Promotable) per v0.2.3+ enum values.
+
+[cluster]
+node_id = 5
+listen_address = "192.168.0.16:9086"
+initial_cluster = [
+    { id = 1, address = "192.168.0.11:9081", role = 1, status = 3 },
+    { id = 2, address = "192.168.0.12:9082", role = 1, status = 3 },
+    { id = 3, address = "192.168.0.13:9083", role = 1, status = 3 },
+    { id = 4, address = "192.168.0.15:9085", role = 1, status = 3 },
+    { id = 5, address = "192.168.0.16:9086", role = 4, status = 1 },
+]
+
+[raft]
+general_raft_timeout_duration_in_ms = 100
+cmd_channel_capacity = 1024
+
+[raft.election]
+election_timeout_min = 1000
+election_timeout_max = 2000
+
+[raft.read_consistency]
+default_policy = "LeaseRead"
+lease_duration_ms = 500
+
+[raft.batching]
+max_batch_size = 200
+
+[raft.backpressure]
+max_pending_writes = 1000
+max_pending_reads = 500
+
+[raft.snapshot]
+enable = true
+max_log_entries_before_snapshot = 50
+retained_log_entries = 3
+
+[raft.state_machine.lease]
+cleanup_interval_ms = 1000
+max_cleanup_duration_ms = 1
+
+[network.control]
+request_timeout_in_ms = 100
+max_concurrent_streams = 4096
+connection_window_size = 4_194_304
+initial_stream_window_size = 2_097_152
+tcp_keepalive_in_secs = 60
+http2_keep_alive_interval_in_secs = 15
+http2_keep_alive_timeout_in_secs = 10
+
+[network.data]
+connect_timeout_in_ms = 100
+request_timeout_in_ms = 300
+max_concurrent_streams = 4096
+connection_window_size = 8_388_608
+initial_stream_window_size = 4_194_304
+tcp_keepalive_in_secs = 60
+http2_keep_alive_interval_in_secs = 15
+http2_keep_alive_timeout_in_secs = 10
+
+[storage]
+unified_db = false
