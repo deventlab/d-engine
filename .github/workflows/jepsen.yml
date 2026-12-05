@@ -23,8 +23,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Builds the node and controller images once. Every scenario loads them instead
+  # of compiling d-engine and downloading the Clojure dependencies again.
+  images:
+    name: Build Jepsen images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build images
+        run: make -C jepsen build
+
+      - name: Save images
+        run: docker save d-engine-jepsen-node:local d-engine-jepsen-controller:local | gzip -1 > jepsen-images.tar.gz
+
+      - name: Upload images
+        uses: actions/upload-artifact@v4
+        with:
+          name: jepsen-images
+          path: jepsen-images.tar.gz
+          retention-days: 1
+          # Already gzipped.
+          compression-level: 0
+
   jepsen:
     name: Jepsen (${{ matrix.name }})
+    needs: images
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -63,8 +90,13 @@ jobs:
       - name: Note the start time
         run: echo "JEPSEN_START=$(date +%s)" >> "$GITHUB_ENV"
 
-      - name: Build images
-        run: make -C jepsen build
+      - name: Download images
+        uses: actions/download-artifact@v4
+        with:
+          name: jepsen-images
+
+      - name: Load images
+        run: gunzip -c jepsen-images.tar.gz | docker load
 
       - name: Run Jepsen
         run: |
@@ -104,7 +136,7 @@ jobs:
             echo
             echo "- Commit: \`$commit\`"
             echo "- Ran: \`make ${{ matrix.run }} TIME_LIMIT=${{ matrix.time }}\`"
-            echo "- Took about $minutes min, including the image build"
+            echo "- Took about $minutes min"
             echo "- History and node logs are in the \`jepsen-${{ matrix.name }}\` artifact"
           } >> "$GITHUB_STEP_SUMMARY"
 
