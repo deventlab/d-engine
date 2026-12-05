@@ -2,7 +2,8 @@
   "Native gRPC client for d-engine.
    Replaces shell/sh CLI invocation with direct JVM gRPC calls, enabling
    precise :ok/:info/:fail Jepsen semantics and Jepsen-controlled deadlines."
-  (:require [clojure.string :as str])
+  (:require [clojure.string :as str]
+            [jepsen.util :as util])
   (:import
    [d_engine.client ClientApi$ClientWriteRequest
                     ClientApi$ClientReadRequest
@@ -302,6 +303,22 @@
    true/false}, :info if outcome unknown, :fail on definite error."
   [channels key expected new-val]
   (cas-bytes! channels (encode-u64 key) (encode-u64 expected) (encode-u64 new-val)))
+
+(defn put-initial!
+  "Writes a key's starting value during client setup, retrying until a node
+   confirms it, for up to 30 s. Retrying is safe only here: the value is fixed and
+   nothing else writes yet, so a write that lands twice changes nothing. Right
+   after an election a follower may not know the leader and answers NOT_LEADER
+   without its address, which a workload write must treat as an unknown outcome."
+  [channels key val]
+  (util/await-fn
+    (fn []
+      (let [res (put! channels key val)]
+        (when-not (= :ok (:type res))
+          (throw (ex-info "initial value not confirmed yet" res)))
+        res))
+    {:log-message (str "Writing the initial value of key " key " ...")
+     :timeout     30000}))
 
 (defn put-bytes!
   "Write a raw ByteString key → ByteString value.

@@ -20,10 +20,8 @@
     (assoc this :channels (grpc/open-all-channels endpoints)))
 
   (setup! [this test]
-    ; Every operation assumes this value exists; a run without it means nothing.
-    (let [res (grpc/put! channels set-key 0)]
-      (when-not (= :ok (:type res))
-        (throw (ex-info "could not write the initial value" res)))))
+    ; Every operation assumes this value exists. Throws if no node confirms it.
+    (grpc/put-initial! channels set-key 0))
 
   (invoke! [this test op]
     (case (:f op)
