@@ -1,165 +1,87 @@
-# Jepsen Tests for d-engine
+# Jepsen tests for d-engine
 
-[Jepsen](https://jepsen.io/) tests for validating linearizability of d-engine under network partitions and node failures.
+These are black-box tests. A cluster of d-engine nodes runs in Docker, a
+[Jepsen](https://jepsen.io/) control node sends client requests over gRPC while it
+breaks the network, kills and freezes processes and simulates power loss, and a
+checker then decides whether the history the clients saw is allowed. They are the
+evidence behind [GUARANTEES.md](../GUARANTEES.md).
 
-## Test Coverage
+Jepsen drives real processes over a real network stack, so a run cannot be
+replayed exactly. Failures that need to be replayed belong in the deterministic
+simulation tests.
 
-### Current Scope
+The nodes run `examples/three-nodes-standalone`, built from this checkout.
+This directory is not part of the Cargo workspace.
 
-d-engine-jepsen validates the following correctness properties:
+## Quick start
 
-#### ✅ Tested Scenarios
-
-- **Linearizability**: Single-key read/write operations maintain strict ordering
-- **Network partitions**: Cluster recovers correctly after majority/minority splits
-- **Node failures**: Leader election and log replication after crash/restart
-- **Process suspension**: System handles slow nodes (SIGSTOP/SIGCONT)
-- **Concurrent operations**: Multiple clients writing to independent keys
-- **Snapshot installation**: Lagged followers recover via snapshot after log compaction
-- **Snapshot transfer**: Leader sends snapshot to minority nodes after kill/restart
-- **Write conflict detection**: CAS-based append operations checked for ordering anomalies (Elle)
-- **Dynamic membership**: Learners join and promote to Voters without violating stream invariants
-- **Quorum durability (experimental)**: Whether an entry reported as committed can be lost if the leader and the follower that completed its quorum crash together before syncing to disk — see [`make test-durability`](#durability-campaign-experimental)
-
-### Workloads
-
-| Workload     | Checker                    | Description                              |
-| ------------ | --------------------------- | ---------------------------------------- |
-| `register`   | Linearizable (Knossos)      | Single-key read/write                    |
-| `bank`       | Balance invariant           | Concurrent transfers across accounts     |
-| `set`        | Set membership              | Concurrent add/read                      |
-| `append`     | Elle (strict-serializable)  | List-append with ordering anomaly detection |
-| `watch`      | Custom (order + phantom)    | Watch stream delivers events in commit order |
-| `scan-watch` | Custom (no-gap/no-phantom)  | Scan-then-watch reconnection: no gap or duplicate between snapshot and stream |
-| `membership` | Custom (stream invariants)  | Dynamic node join: node4/5 start as Learners and auto-promote to Voters; `watch_membership` streams verified for monotone committed-index, no member/learner overlap, and non-empty members |
-
-### What This Test Suite Guarantees
-
-See [GUARANTEES.md](./GUARANTEES.md) for the full list of Jepsen-verified correctness properties and soak test results.
-
-## Prerequisites
-
-- Docker & Docker Compose
-
-## Build Docker Images
-
-The node and controller images are built from the d-engine repository this
-directory sits in, so a run always tests the code in your checkout. From
-`jepsen/`:
+You need Docker with Docker Compose. From `jepsen/`:
 
 ```bash
-make build                  # nodes keep the Raft log in raft-engine (default)
-make build ENGINE=rocksdb   # nodes use d-engine's stock RocksDB WAL
+make build                               # builds both images from this checkout
+make run-workload WORKLOAD=register FAULTS=kill
+make test                                # every scenario below, one after another
 ```
 
-## Quick Start
+A run prints `PASS` or `FAIL` at the end. [Running the tests](docs/running.md)
+lists every option, including `ENGINE=rocksdb` to test the RocksDB log store.
 
-```bash
-# Run tests
-make test
+## Scenarios
 
-# View results
-make view
-```
+Each scenario is a make target or a `run-workload` call. The last column names the
+promise in [GUARANTEES.md](../GUARANTEES.md) it is evidence for.
 
-## Architecture
+| Scenario | Voters | Workload | Faults | Promise |
+| --- | --- | --- | --- | --- |
+| `durability` | 3 | append | leader + one node lose unsynced data | C-1 |
+| `register-kill` | 3 | register | kill | C-1, C-2 |
+| `register-kill-5v` | 5 | register | kill | C-1, C-2 |
+| `register-partition-pause-5v` | 5 | register | partition, pause | C-2 |
+| `register-leader-partition-5v` | 5 | register | leader + one follower cut off | C-2 |
+| `register-lease-leader-partition-5v` | 5 | register, lease reads | leader + one follower cut off | C-3 |
+| `register-lease-leader-pause-5v` | 5 | register, lease reads | leader frozen | C-3 |
+| `bank`, `bank-5v` | 3, 5 | bank | partition | C-2 |
+| `set` | 3 | set | partition | C-2 |
+| `append`, `append-5v` | 3, 5 | append | partition | C-2 |
+| `watch` | 3 | watch | partition | C-13 |
+| `scan-watch` | 3 | scan-watch | partition | C-14 |
+| `membership-promotable` | 3 to 5 | membership | partition | C-8, C-9, C-11 |
+| `membership-readonly` | 3 to 5 | membership | partition | C-10 |
+| `membership-single-learner` | 3 to 4 | membership | none | C-12 |
+| `lock` | 3 | lock built on compare-and-swap | partition, kill | none |
 
-```
-┌──────────────────────┐
-│ d-engine-jepsen       │  Control node - runs Jepsen test
-└──────────┬────────────┘
-           │ SSH
-      ┌────┴────┬────────┐
-      ▼         ▼        ▼
-  ┌───────┐ ┌───────┐ ┌───────┐
-  │ node1 │ │ node2 │ │ node3 │  d-engine (Raft cluster)
-  └───────┘ └───────┘ └───────┘
-      │         │        │
-      └────┬────┴────────┘
-           ▼
-     d-engine cluster (Raft)
-```
+`durability` is `make test-durability`; the others are listed in the `Makefile`
+under `three-voter-scenarios` and `five-voter-scenarios`.
 
-## Usage
+## Reading a result
 
-### Run Tests
+- **PASS**: the checker found no violation. This is evidence, not proof.
+- **FAIL**: the checker found a history d-engine promised could not happen.
+- **UNKNOWN**: the checker could not finish, or the run did not do what its name
+  says (for example, no leader was cut off). It is never counted as a pass.
 
-```bash
-# Default (register workload, partition fault, 60s)
-make test
+Every run also checks the node logs for panics and fatal errors, and that all
+nodes ran the same commit. The commit is recorded in the run's `results.edn`
+and printed by CI. Results are under `jepsen/store/latest/`.
 
-# Full parameter example
-make run-workload WORKLOAD=set FAULTS=kill,partition TIME_LIMIT=120 RATE=20
-```
+A pass only means something if the test can fail. Two checks show it can:
+`register-lease` returned stale reads in 5 of 5 runs before #423 fixed them, and
+`make test-durability NO_FSYNC=1` runs the nodes with a disk sync that does
+nothing and must FAIL.
 
-### Test Parameters
+## Findings
 
-| Parameter          | Default      | Options / Description |
-| ------------------ | ------------ | --------------------- |
-| `WORKLOAD`         | `register`   | `register` `bank` `set` `append` `watch` `scan-watch` `membership` — which correctness property to test (see [Workloads](#workloads)) |
-| `FAULTS`           | `partition`  | `partition` `kill` `pause` `all` (comma-separated) — which failure modes to inject |
-| `TIME_LIMIT`       | `60`         | Test duration in seconds. 120 is a reasonable default; use 300+ for soak tests |
-| `RATE`             | `10`         | Target client operations per second. Higher values increase concurrency stress |
-| `NEMESIS_INTERVAL` | `10`         | Seconds between nemesis actions. Lower = faults arrive more frequently |
-| `LAZYFS`           | (unset)      | Set to `1` to mount node data dirs under [lazyfs](https://github.com/dsrhaslab/lazyfs) — makes `kill` also drop writes never fsync'd (simulated power loss). See [Durability campaign](#durability-campaign-experimental) |
+| Finding | Found by | Status |
+| --- | --- | --- |
+| An isolated leader returned stale values under lease reads | `register-lease-leader-partition-5v` | Fixed in #423 |
+| A late heartbeat reply can stretch the read lease by up to one heartbeat interval | Code review | Open, not reproduced |
 
-**`FAULTS` — how to break the cluster:**
+## Not covered
 
-| Value       | What it does |
-| ----------- | ------------ |
-| `partition` | iptables network partition (majority / minority / primaries) |
-| `kill`      | SIGKILL the demo process on a minority of nodes — or, if `LAZYFS=1`, the current leader + one other node (the exact pair a quorum-durability violation requires) |
-| `pause`     | SIGSTOP / SIGCONT (simulates a slow/frozen node) |
-| `all`       | All three combined |
+- Clock faults (#28).
+- All nodes losing power at once.
+- A disk that ignores fsync; faults are simulated on one host with iptables and lazyfs.
+- Snapshot catch-up of a far-behind follower, and membership eviction under faults.
+- More than five voters.
 
-### Convenience Targets
-
-```bash
-make test-scan-watch                              # scan-then-watch reconnection workload
-make test-membership                               # node4/5 join as Learners, promote to Voters
-make test-membership-readonly                      # node4/5 join as ReadOnly, must never promote
-make test-membership-single TIME_LIMIT=420         # single-learner membership mode
-```
-
-### Durability campaign (experimental)
-
-```bash
-make test-durability                       # append/Elle + lazyfs + leader-plus-one kill, rate=200, 300s
-make test-durability RATE=500 TIME_LIMIT=600
-```
-
-Not part of `make test` and not a pass/fail CI gate. Catching a
-quorum-before-durable-persist violation needs sustained write pressure so an
-unflushed backlog actually exists when the kill lands — treat this as a
-statistical campaign (run it repeatedly / for longer), not a single-run
-verdict. Background and rationale in
-`../deventlab-product-design/d-engine/tickets/milestones/v0.2.5/444-445-jepsen-lazyfs-methodology-gap.md`.
-
-### Other Commands
-
-```bash
-make view          # Open linearizability report in browser
-make report        # Print path to latest report
-make clean         # Remove test artifacts
-make restart-stack # Restart Docker containers
-make ssh-setup     # Re-add the SSH key inside the Jepsen controller container
-```
-
-## Output
-
-- Test results: `./store/latest/`
-- Linearizability report: `./store/latest/independent/0/linear/linear.html`
-
-## SSH Keys
-
-Jepsen controls the node containers over SSH with a test-only key pair. `make build` generates it into `sshkeys/` on first run; it is never committed. Delete `sshkeys/` and rebuild to get a new pair.
-
-## Manual Testing
-
-```bash
-docker exec -it d-engine-jepsen-jepsen-1 bash
-eval $(ssh-agent -s) && ssh-add /root/.ssh/id_rsa
-lein run test --node node1 --node node2 --node node3 \
-  --endpoints http://node1:9081,http://node2:9082,http://node3:9083 \
-  --time-limit 60 --workload register --faults kill
-```
+Results of earlier versions are in [docs/results-v0.2.5.md](docs/results-v0.2.5.md).
