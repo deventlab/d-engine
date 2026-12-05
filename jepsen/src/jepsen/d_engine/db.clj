@@ -150,7 +150,7 @@
                               "LOG_DIR"      log
                               "METRICS_PORT" (str mport)
                               "DB_PATH"      (data-dir node)
-                              "RUST_LOG"     "demo=debug,d_engine=debug,hyper=warn,sled=warn"}
+                              "RUST_LOG"     "three_nodes_standalone=debug,d_engine=debug,hyper=warn,sled=warn"}
                        no-fsync? (assoc "LD_PRELOAD" "/usr/local/lib/no-fsync.so"))}
            "/usr/local/bin/demo"))))))
 
