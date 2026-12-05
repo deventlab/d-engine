@@ -56,6 +56,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # The jepsen/ directory is its own build context: the repo's .dockerignore leaves it out.
 COPY --from=jepsen docker/node/no-fsync.c /build/no-fsync.c
 RUN gcc -shared -fPIC -O2 -o /usr/local/lib/no-fsync.so /build/no-fsync.c
+# Keeps direct reads working under lazyfs (see no-direct-io.c).
+COPY --from=jepsen docker/node/no-direct-io.c /build/no-direct-io.c
+RUN gcc -shared -fPIC -O2 -o /usr/local/lib/no-direct-io.so /build/no-direct-io.c -ldl
 
 # ------------------------
 # Runtime Stage (ARM64 Optimized)
@@ -99,6 +102,7 @@ RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
 COPY --from=builder /usr/local/bin/demo /usr/local/bin/demo
 COPY --from=builder /usr/local/lib/no-fsync.so /usr/local/lib/no-fsync.so
+COPY --from=builder /usr/local/lib/no-direct-io.so /usr/local/lib/no-direct-io.so
 
 # Create directories
 # Listed one by one: /bin/sh here is dash, which does not expand {a,b}.
