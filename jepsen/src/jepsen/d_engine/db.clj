@@ -162,7 +162,9 @@
 
   db/LogFiles
   (log-files [_ test node]
-    (merge {logfile "d-engine-jepsen.log"}
+    ; Copied into the run's directory under store/, next to its results.
+    (merge {logfile               "d-engine-jepsen.log"
+            (str "/app/logs/" (node-id node) "/d.log") "d.log"}
            (when (:lazyfs test)
              {(:log-file (lazyfs-for node)) "lazyfs.log"})))
 

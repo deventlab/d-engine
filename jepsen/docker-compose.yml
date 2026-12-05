@@ -19,12 +19,12 @@ x-node-base: &node-base
     lazyfs-builder:
       condition: service_completed_successfully
       required: false
+  # Nodes write nothing to the host: their config is in the image, their data is
+  # wiped by Jepsen at the start of every test, and their logs are copied into the
+  # run's results (db.clj log-files). Root-owned files left in a checkout would make
+  # the next run fail to clean up on a Linux host.
   volumes:
-    - ${CONFIG_PATH:-./config}:/app/config
-    - ${LOGS_PATH:-./output/logs}:/app/logs
-    - ${DB_PATH:-./output/db}:/app/db
     - lazyfs_bin:/opt/jepsen/lazyfs:ro
-    # - ${SNAPSHOTS_PATH:-./output/snapshots}:/app/snapshots
 
 services:
   lazyfs-builder:
