@@ -148,17 +148,17 @@
   {:linearizable ClientApi$ReadConsistencyPolicy/READ_CONSISTENCY_POLICY_LINEARIZABLE_READ
    :lease        ClientApi$ReadConsistencyPolicy/READ_CONSISTENCY_POLICY_LEASE_READ})
 
-(defn- read-with-policy
-  "Read of key under a read consistency policy (a ReadConsistencyPolicy value).
-   Returns {:type :ok :value v} or nil-value on KEY_NOT_EXIST,
-   :info if outcome unknown, :fail on definite error."
-  [channels key ^ClientApi$ReadConsistencyPolicy policy]
+(defn- read-bytes-with-policy
+  "Read of a raw ByteString key under a read consistency policy (a
+   ReadConsistencyPolicy value). Returns {:type :ok :value bs}, with a nil value
+   on KEY_NOT_EXIST, :info if outcome unknown, :fail on definite error."
+  [channels ^ByteString key-bs ^ClientApi$ReadConsistencyPolicy policy]
   (with-failover channels
     (fn [^ManagedChannel ch]
       (try
         (let [req  (-> (ClientApi$ClientReadRequest/newBuilder)
                        (.setClientId client-id)
-                       (.addKeys (encode-u64 key))
+                       (.addKeys key-bs)
                        (.setConsistencyPolicy policy)
                        (.build))
               resp (.handleClientRead (blocking-stub ch) req)
@@ -167,7 +167,7 @@
             (= code Error$ErrorCode/SUCCESS)
             (let [results (-> resp .getReadData .getResultsList)]
               {:type :ok :value (when (seq results)
-                                  (decode-u64 (.getValue (first results))))})
+                                  (.getValue (first results)))})
 
             (= code Error$ErrorCode/KEY_NOT_EXIST)
             {:type :ok :value nil}
@@ -181,6 +181,21 @@
         (catch Exception e
           {:type :info :error (str e)})))))
 
+(defn- read-with-policy
+  "Read of a u64 key under a read consistency policy. Returns {:type :ok :value v},
+   with a nil value on KEY_NOT_EXIST, :info if outcome unknown, :fail on definite error."
+  [channels key policy]
+  (let [res (read-bytes-with-policy channels (encode-u64 key) policy)]
+    (cond-> res
+      (and (= :ok (:type res)) (:value res)) (update :value decode-u64))))
+
+(defn get-bytes
+  "Linearizable read of a raw ByteString key. Returns {:type :ok :value bs}, with a
+   nil value when the key does not exist, :info if the outcome is unknown, :fail on
+   a definite error."
+  [channels key-bs]
+  (read-bytes-with-policy channels key-bs (:linearizable read-policies)))
+
 (defn lget
   "Read of key. The policy is :linearizable (the default) or :lease. A lease read
    is answered by the leader from its own state while its lease is valid, without
@@ -193,17 +208,18 @@
                          (throw (ex-info "unknown read policy"
                                          {:policy policy :known (keys read-policies)}))))))
 
-(defn cas!
-  "Atomic compare-and-swap. Returns {:type :ok :swapped true/false},
-   :info if outcome unknown, :fail on definite error."
-  [channels key expected new-val]
+(defn cas-bytes!
+  "Atomic compare-and-swap on raw ByteStrings. A nil expected-bs means the key must
+   not exist yet. Returns {:type :ok :swapped true/false}, :info if outcome unknown,
+   :fail on definite error."
+  [channels ^ByteString key-bs expected-bs ^ByteString new-bs]
   (with-failover channels
     (fn [^ManagedChannel ch]
       (try
         (let [cas  (-> (ClientApi$WriteCommand$CompareAndSwap/newBuilder)
-                       (.setKey (encode-u64 key))
-                       (.setExpectedValue (encode-u64 expected))
-                       (.setNewValue (encode-u64 new-val))
+                       (.setKey key-bs)
+                       (cond-> expected-bs (.setExpectedValue ^ByteString expected-bs))
+                       (.setNewValue new-bs)
                        (.build))
               cmd  (-> (ClientApi$WriteCommand/newBuilder)
                        (.setCompareAndSwap cas)
@@ -230,6 +246,12 @@
             {:type :info :error (str (.getStatus e))}))
         (catch Exception e
           {:type :info :error (str e)})))))
+
+(defn cas!
+  "Atomic compare-and-swap on u64 keys and values. Returns {:type :ok :swapped
+   true/false}, :info if outcome unknown, :fail on definite error."
+  [channels key expected new-val]
+  (cas-bytes! channels (encode-u64 key) (encode-u64 expected) (encode-u64 new-val)))
 
 (defn put-bytes!
   "Write a raw ByteString key → ByteString value.
