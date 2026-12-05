@@ -120,6 +120,15 @@
   (signal! :KILL)
   (await-stopped!))
 
+(defn preload
+  "Libraries to load into demo for this test. A lazyfs run clears O_DIRECT, which
+  lazyfs cannot serve after a simulated power loss (see no-direct-io.c); a
+  --no-fsync run also breaks fsync on purpose (see no-fsync.c)."
+  [test]
+  (cond-> []
+    (:lazyfs test)   (conj "/usr/local/lib/no-direct-io.so")
+    (:no-fsync test) (conj "/usr/local/lib/no-fsync.so")))
+
 (defn wipe-data!
   "Deletes a node's data directory. Run on the node, inside c/on."
   [node]
@@ -128,10 +137,10 @@
 (defn start!
   "Starts the demo binary. config-override optionally replaces the default
   /app/config/nN path (e.g. \"/app/config/n4-readonly\" for ReadOnly mode).
-  no-fsync? preloads the broken fsync (see the node image's no-fsync.c)."
+  preload lists the libraries to load into demo (see preload)."
   ([node] (start! node nil))
-  ([node config-override] (start! node config-override false))
-  ([node config-override no-fsync?]
+  ([node config-override] (start! node config-override []))
+  ([node config-override preload]
    (let [id    (node-id node)
          conf  (or config-override (str "/app/config/n" id))
          log   (str "/app/logs/" id)
@@ -151,7 +160,7 @@
                               "METRICS_PORT" (str mport)
                               "DB_PATH"      (data-dir node)
                               "RUST_LOG"     "three_nodes_standalone=debug,d_engine=debug,hyper=warn,sled=warn"}
-                       no-fsync? (assoc "LD_PRELOAD" "/usr/local/lib/no-fsync.so"))}
+                       (seq preload) (assoc "LD_PRELOAD" (str/join ":" preload)))}
            "/usr/local/bin/demo"))))))
 
 (defrecord DB []
@@ -166,7 +175,7 @@
       (info node "mounting lazyfs over" (data-dir node))
       (lazyfs/mount! (lazyfs-for node)))
     (if (initial-member? test node)
-      (do (start! node (config-path test node) (:no-fsync test))
+      (do (start! node (config-path test node) (preload test))
           (await-rpc! test node))
       (info node "not an initial member; the membership nemesis starts it")))
 
@@ -206,7 +215,7 @@
            (remove nil?))))
 
   db/Process
-  (start! [_ test node] (start! node (config-path test node) (:no-fsync test)))
+  (start! [_ test node] (start! node (config-path test node) (preload test)))
   (kill!  [_ test node]
     (kill!)
     (when (:lazyfs test)
