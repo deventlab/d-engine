@@ -58,8 +58,6 @@ build: sshkeys/id_rsa
 
 # Restart Docker Compose stack
 restart-stack: sshkeys/id_rsa
-	@echo "Cleaning output directories..."
-	@rm -rf ./output/logs/* ./output/db/*
 	@echo "Restarting Docker Compose stack..."
 	@docker compose -f $(COMPOSE_FILE) down
 	@docker compose -f $(COMPOSE_FILE) $(if $(LAZYFS),--profile lazyfs,) up -d
@@ -419,24 +417,29 @@ ssh-setup:
 		ssh-add /root/.ssh/id_rsa"
 
 # View latest test results
+# Results live in ./jepsen/store, the controller's mounted store directory.
+STORE ?= ./jepsen/store
+
 view:
-	@latest=$$(readlink ./store/latest); \
+	@latest=$$(readlink $(STORE)/latest); \
 	if [ -z "$$latest" ]; then \
 		echo "No test results found"; \
 		exit 1; \
 	fi; \
-	open "$$(pwd)/store/$$latest/index.html" 2>/dev/null || \
-	echo "Open manually: file://$$(pwd)/$$latest/index.html"
+	open "$$(pwd)/$(STORE)/$$latest/index.html" 2>/dev/null || \
+	echo "Open manually: file://$$(pwd)/$(STORE)/$$latest/index.html"
 
 # Show path to latest report
 report:
-	@latest=$$(readlink ./store/latest); \
+	@latest=$$(readlink $(STORE)/latest); \
 	if [ -z "$$latest" ]; then \
 		echo "No test results available"; \
 		exit 1; \
 	fi; \
-	echo "Latest report: $$(pwd)/store/$$latest"
+	echo "Latest report: $$(pwd)/$(STORE)/$$latest"
 
 # Clean test artifacts
+# The controller writes results as root; deleting them from inside a container works
+# on a Linux host too, where the files are not the user's.
 clean:
-	rm -rf ./store/*
+	docker run --rm -v "$(CURDIR)/jepsen/store:/store" --entrypoint sh d-engine-jepsen-controller:local -c 'rm -rf /store/*'

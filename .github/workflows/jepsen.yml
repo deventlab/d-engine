@@ -113,9 +113,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: jepsen-${{ matrix.name }}
-          path: |
-            jepsen/jepsen/store/
-            jepsen/output/logs/
+          path: jepsen/jepsen/store/
           if-no-files-found: ignore
 
       - name: Stop the cluster

@@ -90,6 +90,9 @@ RUN echo 'root:root' | chpasswd && \
 # owner, which on a Linux host is the user who ran make.
 COPY --from=jepsen --chown=root:root --chmod=600 sshkeys/id_rsa.pub /root/.ssh/authorized_keys
 
+# Node configs. Changing one needs `make build`; the image then records the exact config.
+COPY --from=jepsen config /app/config
+
 # Set timezone
 ENV TZ=Asia/Shanghai
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
@@ -98,7 +101,8 @@ COPY --from=builder /usr/local/bin/demo /usr/local/bin/demo
 COPY --from=builder /usr/local/lib/no-fsync.so /usr/local/lib/no-fsync.so
 
 # Create directories
-RUN mkdir -p /app/{logs,db,snapshots}
+# Listed one by one: /bin/sh here is dash, which does not expand {a,b}.
+RUN mkdir -p /app/logs /app/db /app/snapshots
 
 # Which source this binary was built from; read by the Jepsen log scan.
 ARG GIT_SHA=unknown
