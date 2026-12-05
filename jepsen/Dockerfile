@@ -33,14 +33,17 @@ RUN chmod 600 /root/.ssh/id_rsa && \
 RUN ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
     echo "Asia/Shanghai" > /etc/timezone
 
-# Copy project files
+# Download dependencies before copying the code: this layer then stays cached
+# until project.clj changes, instead of downloading every jar again whenever a
+# test file changes.
 WORKDIR /app
-COPY java-src java-src
-COPY src src
 COPY project.clj project.clj
+RUN lein deps
 
-# Install Clojure dependencies and compile Java stubs
-RUN lein deps && lein javac
+# Compile the Java gRPC stubs, then add the Clojure sources.
+COPY java-src java-src
+RUN lein javac
+COPY src src
 
 EXPOSE 22
 CMD ["/bin/sh", "-c", "/usr/sbin/sshd -D && eval $(ssh-agent -s) && ssh-add /root/.ssh/id_rsa"]
