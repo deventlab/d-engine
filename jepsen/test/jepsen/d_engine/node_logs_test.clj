@@ -121,17 +121,18 @@
     (is (= :inner (:value op)))
     (is (= [:start-partition] @calls))))
 
-(deftest with-log-scan-scans-every-node-and-the-shared-log-once
+(deftest with-log-scan-scans-every-node
+  ;; Each node has its own logs, so a panic on node3 is only in node3's logs.
   (let [calls (atom [])
         n     (node-logs/with-log-scan (recording-nemesis calls))
         test  {:nodes ["node1" "node2" "node3"]}]
     (with-redefs [c/on-nodes        (fn [t f] (into {} (map (fn [node] [node (f t node)]) (:nodes t))))
-                  node-logs/scan-node (fn [node shared?] {:node node :shared? shared?})]
+                  node-logs/scan-node (fn [node] {:node node})]
       (let [op (nemesis/invoke! n test node-logs/scan-op)]
         (is (= [] @calls) "the wrapped nemesis never sees the scan")
-        (is (= {"node1" {:node "node1" :shared? true}
-                "node2" {:node "node2" :shared? false}
-                "node3" {:node "node3" :shared? false}}
+        (is (= {"node1" {:node "node1"}
+                "node2" {:node "node2"}
+                "node3" {:node "node3"}}
                (:value op)))))))
 
 ;; ---- unreadable logs ----
@@ -148,35 +149,56 @@
         :error    (throw+ {:type :jepsen.control/nonzero-exit :exit 2})
         answer))))
 
+(defn- started
+  "Answers the started check with \"started\" and every other command with rule."
+  [rule]
+  (fn [command] (if (re-find #"then echo started" command) "started\n" (rule command))))
+
 (deftest scan-node-treats-no-match-as-a-clean-log
-  (with-redefs [c/exec (fake-exec (constantly :no-match))]
-    (let [r (node-logs/scan-node "node1" true)]
+  (with-redefs [c/exec (fake-exec (started (constantly :no-match)))]
+    (let [r (node-logs/scan-node "node1")]
       (is (= [] (:fatal r)))
       (is (= [] (:panics r)))
       (is (= "unknown" (:commit r)))
       (is (false? (:inconclusive? r))))))
 
 (deftest scan-node-keeps-what-grep-found
-  (with-redefs [c/exec (fake-exec #(cond
-                                     (re-find #"/d.log" %)  "Fatal error from RaftLog\n"
-                                     (re-find #"panicked" %) "thread 'x' panicked at a.rs:1:1:\nboom\n"
-                                     :else                   "v0.2.5\n"))]
-    (let [r (node-logs/scan-node "node1" true)]
+  (with-redefs [c/exec (fake-exec (started #(cond
+                                              (re-find #"/d.log" %)  "Fatal error from RaftLog\n"
+                                              (re-find #"panicked" %) "thread 'x' panicked at a.rs:1:1:\nboom\n"
+                                              :else                   "v0.2.5\n")))]
+    (let [r (node-logs/scan-node "node1")]
       (is (= ["Fatal error from RaftLog"] (:fatal r)))
       (is (= ["thread 'x' panicked at a.rs:1:1: | boom"] (:panics r)))
       (is (= "v0.2.5" (:commit r)))
       (is (false? (:inconclusive? r))))))
 
 (deftest scan-node-flags-an-unreadable-node-log
-  (with-redefs [c/exec (fake-exec #(if (re-find #"/d.log" %) :error :no-match))]
-    (let [r (node-logs/scan-node "node1" false)]
+  (with-redefs [c/exec (fake-exec (started #(if (re-find #"/d.log" %) :error :no-match)))]
+    (let [r (node-logs/scan-node "node1")]
       (is (true? (:inconclusive? r)))
       (is (= [] (:fatal r))))))
 
-(deftest scan-node-flags-an-unreadable-shared-log-only-where-it-is-scanned
-  (with-redefs [c/exec (fake-exec #(if (re-find #"panicked" %) :error :no-match))]
-    (is (true? (:inconclusive? (node-logs/scan-node "node1" true))))
-    (is (false? (:inconclusive? (node-logs/scan-node "node2" false))))))
+(deftest scan-node-flags-an-unreadable-shared-log-on-every-node-that-ran-demo
+  (with-redefs [c/exec (fake-exec (started #(if (re-find #"panicked" %) :error :no-match)))]
+    (is (true? (:inconclusive? (node-logs/scan-node "node1"))))
+    (is (true? (:inconclusive? (node-logs/scan-node "node2"))))))
+
+(deftest scan-node-skips-a-node-that-never-ran-demo
+  ;; node5 of a single-learner run: no shared log, so no logs at all. Its logs are
+  ;; not even grepped, and the run is not made unknown by their absence.
+  (let [commands (atom [])]
+    (with-redefs [c/exec (fake-exec (fn [command]
+                                      (swap! commands conj command)
+                                      (if (re-find #"then echo started" command) "" :error)))]
+      (let [r (node-logs/scan-node "node5")]
+        (is (false? (:started? r)))
+        (is (false? (:inconclusive? r)))
+        (is (not-any? #(re-find #"grep" %) @commands))))))
+
+(deftest scan-node-is-inconclusive-when-it-cannot-tell-whether-demo-ran
+  (with-redefs [c/exec (fake-exec #(if (re-find #"then echo started" %) :error :no-match))]
+    (is (true? (:inconclusive? (node-logs/scan-node "node1"))))))
 
 (deftest checker-is-unknown-when-a-log-could-not-be-read
   (let [result (check (scan-history {"node1" {:fatal [] :panics [] :inconclusive? false}

@@ -22,8 +22,9 @@
   "Fatal error from|Fatal error in [a-z_]+, shutting down|\\(fatal\\)|storage is poisoned")
 
 (def shared-log
-  "stdout/stderr of every demo process. /app/logs is one volume shared by all
-  nodes, so this is the same file everywhere and is scanned once."
+  "stdout/stderr of every demo process Jepsen started on a node. Each node has
+  its own: Jepsen creates it with the node's first start, so a node without it
+  never ran demo in this test."
   "/app/logs/d-engine-jepsen.log")
 
 (defn node-log
@@ -81,17 +82,20 @@
 
 (defn scan-node
   "What the logs of the current node say, and which commit it runs. Run inside
-  c/on. The shared log is only scanned when scan-shared? is true. :inconclusive?
-  is true when a log that had to be scanned could not be read."
-  [node scan-shared?]
-  (let [fatal  (grep (str "grep -aE -m " max-lines " '" fatal-pattern "' " (node-log node)))
-        shared (when scan-shared?
-                 (grep (str "grep -a -m " max-lines " -A1 'panicked at' " shared-log)))]
-    {:fatal         (or fatal [])
-     :panics        (if scan-shared? (panic-blocks (or shared [])) [])
-     :commit        (node-commit)
-     :inconclusive? (boolean (or (nil? fatal)
-                                 (and scan-shared? (nil? shared))))}))
+  c/on. A node where demo never started (node5 in a single-learner run) has no
+  logs and nothing to scan. :inconclusive? is true when the node ran demo but a
+  log could not be read, or when it could not be told whether demo ran."
+  [node]
+  (let [started (grep (str "if [ -e " shared-log " ]; then echo started; fi"))]
+    (if (= [] started)
+      {:fatal [] :panics [] :commit (node-commit) :started? false :inconclusive? false}
+      (let [fatal  (grep (str "grep -aE -m " max-lines " '" fatal-pattern "' " (node-log node)))
+            shared (grep (str "grep -a -m " max-lines " -A1 'panicked at' " shared-log))]
+        {:fatal         (or fatal [])
+         :panics        (panic-blocks (or shared []))
+         :commit        (node-commit)
+         :started?      (some? started)
+         :inconclusive? (boolean (or (nil? started) (nil? fatal) (nil? shared)))}))))
 
 (defn with-log-scan
   "Wraps a nemesis: an operation with :f :scan-logs scans every node and returns
@@ -102,10 +106,7 @@
       (with-log-scan (nemesis/setup! inner test)))
     (invoke! [_ test op]
       (if (= :scan-logs (:f op))
-        (let [first-node (first (:nodes test))]
-          (assoc op :value
-                 (c/on-nodes test
-                             (fn [_ node] (scan-node node (= node first-node))))))
+        (assoc op :value (c/on-nodes test (fn [_ node] (scan-node node))))
         (nemesis/invoke! inner test op)))
     (teardown! [_ test]
       (nemesis/teardown! inner test))))

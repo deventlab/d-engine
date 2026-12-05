@@ -29,7 +29,10 @@
     (assoc this :channels (grpc/open-all-channels endpoints)))
 
   (setup! [this test]
-    (grpc/put! channels bank-key init-packed))
+    ; Every operation assumes this value exists; a run without it means nothing.
+    (let [res (grpc/put! channels bank-key init-packed)]
+      (when-not (= :ok (:type res))
+        (throw (ex-info "could not write the initial value" res)))))
 
   (invoke! [this test op]
     (case (:f op)
