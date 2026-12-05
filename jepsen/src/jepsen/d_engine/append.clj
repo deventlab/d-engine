@@ -1,95 +1,142 @@
 (ns jepsen.d_engine.append
-  "Append workload: checks list-append histories for anomalies using Elle.
-   Encodes an ordered sequence as a packed u64 (8 bits x 7 slots, values 1-255).
-   Uses CAS-based atomic append; Elle detects ordering anomalies (G-single, etc.)."
-  (:require [jepsen [client :as client]
+  "Append workload: clients append unique integers to lists and read them back;
+   Elle checks that the histories are strict serializable.
+
+   A list is stored as the value of one d-engine key: each element is 8 bytes,
+   concatenated, so a list can grow without a fixed limit. An append reads the
+   list and writes it back longer with compare-and-swap, retrying when another
+   client got there first. Keys rotate (see `gen-opts`), so a run can keep
+   writing for as long as it lasts."
+  (:require [jepsen [checker :as checker]
+                    [client :as client]
                     [generator :as gen]]
             [jepsen.tests.cycle.append :as append]
-            [jepsen.d_engine.client :as grpc]))
+            [jepsen.d_engine.client :as grpc])
+  (:import (com.google.protobuf ByteString)
+           (java.nio ByteBuffer)))
 
-(def n-keys    3)
-(def n-slots   7)   ; 7 slots x 8 bits = 56 bits, safe within signed long
-(def slot-bits 8)
+(def gen-opts
+  "Elle's list-append generator. Ten keys are live at a time, so concurrent
+   clients often meet on one key and race their compare-and-swaps. A key takes at
+   most 64 appends, then a fresh key replaces it: lists stay small (512 bytes) and
+   the run never runs out of keys to write. d-engine has no multi-key transaction,
+   so each operation touches one key."
+  {:key-count          10
+   :max-writes-per-key 64
+   :min-txn-length     1
+   :max-txn-length     1})
 
-;; Global counter ensures each appended value is unique per key across the run.
-(def next-val (atom 0))
+(def max-cas-attempts
+  "Appends that lose this many compare-and-swap races in a row give up. Every lost
+   race is a definite no-op, so giving up is a definite :fail."
+  50)
 
-(defn decode [packed]
-  (->> (range n-slots)
-       (map #(bit-and (bit-shift-right (long packed) (* % slot-bits)) 0xFF))
-       (take-while pos?)
-       vec))
+(defn key-bytes ^ByteString [k]
+  (grpc/encode-u64 k))
 
-(defn slot-count [packed]
-  (count (decode packed)))
+(defn encode-list ^ByteString [xs]
+  (let [buf (ByteBuffer/allocate (* 8 (count xs)))]
+    (doseq [x xs] (.putLong buf (long x)))
+    (ByteString/copyFrom (.array buf))))
 
-(defn encode-append [packed slot v]
-  (bit-or (long packed) (bit-shift-left (long v) (* slot slot-bits))))
+(defn decode-list [^ByteString bs]
+  (if (nil? bs)
+    []
+    (let [buf (ByteBuffer/wrap (.toByteArray bs))]
+      (vec (repeatedly (quot (.remaining buf) 8) #(.getLong buf))))))
 
-(defrecord AppendClient [endpoints channels]
+(defn- read-list
+  "Reads key k. Returns {:type :ok :bytes bs :list xs}, where a missing key has a
+   nil bs and an empty list, or the client's :info / :fail result."
+  [channels k]
+  (let [res (grpc/get-bytes channels (key-bytes k))]
+    (if (= :ok (:type res))
+      {:type :ok :bytes (:value res) :list (decode-list (:value res))}
+      res)))
+
+(defn- append!
+  "Appends v to the list at key k with compare-and-swap, retrying lost races."
+  [channels k v]
+  (loop [attempt 1]
+    (let [cur (read-list channels k)]
+      (if (not= :ok (:type cur))
+        cur
+        (let [res (grpc/cas-bytes! channels (key-bytes k) (:bytes cur)
+                                   (encode-list (conj (:list cur) v)))]
+          (cond
+            (not= :ok (:type res)) res
+            (:swapped res)         {:type :ok}
+            (< attempt max-cas-attempts) (recur (inc attempt))
+            :else                  {:type :fail :error :too-many-cas-races}))))))
+
+(defrecord AppendClient [endpoints channels touched]
   client/Client
 
   (open! [this test node]
     (assoc this :channels (grpc/open-all-channels endpoints)))
 
-  (setup! [this test]
-    (doseq [k (range n-keys)]
-      (grpc/put! channels k 0)))
+  (setup! [this test])
 
   (invoke! [this test op]
-    (let [[mop-type k v] (first (:value op))]
-      (case mop-type
-        :r
-        (let [res (grpc/lget channels k)]
-          (case (:type res)
-            :ok   (assoc op :type :ok :value [[:r k (decode (or (:value res) 0))]])
-            :info (assoc op :type :info :error (:error res))
-            :fail (assoc op :type :fail :error (:error res))))
-
-        :append
-        (loop [attempts 0]
-          (if (> attempts 50)
-            (assoc op :type :fail :error :too-many-retries)
-            (let [res (grpc/lget channels k)]
-              (case (:type res)
-                :info (assoc op :type :info :error (:error res))
-                :fail (assoc op :type :fail :error (:error res))
-                :ok
-                (let [packed (or (:value res) 0)
-                      slots  (slot-count packed)]
-                  (if (>= slots n-slots)
-                    (assoc op :type :fail :error :list-full)
-                    (let [new-packed (encode-append packed slots v)
-                          cas-res    (grpc/cas! channels k packed new-packed)]
-                      (case (:type cas-res)
-                        :ok   (if (:swapped cas-res)
-                                (assoc op :type :ok)
-                                (recur (inc attempts)))
-                        :info (assoc op :type :info :error (:error cas-res))
-                        :fail (assoc op :type :fail :error (:error cas-res)))))))))))))
+    (let [[f k v] (first (:value op))]
+      (swap! touched conj k)
+      (case f
+        :r      (let [res (read-list channels k)]
+                  (if (= :ok (:type res))
+                    (assoc op :type :ok :value [[:r k (:list res)]])
+                    (assoc op :type (:type res) :error (:error res))))
+        :append (let [res (append! channels k v)]
+                  (assoc op :type (:type res) :error (:error res))))))
 
   (teardown! [this test])
 
   (close! [this test]
     (when channels (grpc/close-all-channels channels))))
 
-; slot-bits=8 → valid values 1-255. When exhausted, fall back to reads so
-; values never overflow the encoding and remain globally unique for Elle.
-(def max-val (dec (bit-shift-left 1 slot-bits)))  ; 255
+(def final-read-limit
+  "Seconds the whole final phase may take. One limit for all keys, not one per
+  key: a run touches over a hundred keys, and a cluster that never serves again
+  must not keep the run going for an hour."
+  120)
 
-(defn append-op [_ _]
-  (let [v (swap! next-val inc)]
-    {:type :invoke :f :txn
-     :value (if (<= v max-val)
-              [[:append (rand-int n-keys) v]]
-              [[:r (rand-int n-keys) nil]])}))
+(defn final-read
+  "Reads key k after the cluster has healed, retrying every 200 ms until a read
+  succeeds. The op carries :final? so final-reads-checker can find it."
+  [k]
+  (->> {:type :invoke :f :txn :value [[:r k nil]] :final? true}
+       gen/repeat
+       (gen/delay 0.2)
+       gen/until-ok))
 
-(defn read-op [_ _]
-  {:type :invoke :f :txn
-   :value [[:r (rand-int n-keys) nil]]})
+(defn final-reads-checker
+  "Fails the run unless every key the run touched was read back after the cluster
+  healed. A write lost to a fault only shows up when something reads that key
+  again: if the cluster never serves another read, the history holds no evidence
+  of the loss and Elle has nothing to flag."
+  []
+  (reify checker/Checker
+    (check [_ test history opts]
+      (let [touched   (->> history
+                           (filter #(= :invoke (:type %)))
+                           (remove :final?)
+                           (map #(second (first (:value %))))
+                           set)
+            read-back (->> history
+                           (filter #(and (= :ok (:type %)) (:final? %)))
+                           (map #(second (first (:value %))))
+                           set)
+            missing   (sort (remove read-back touched))]
+        {:valid?        (empty? missing)
+         :keys-touched  (count touched)
+         :keys-not-read (vec missing)}))))
 
 (defn workload [opts]
-  {:client    (AppendClient. (:endpoints opts) nil) ; channels populated in open!
-   :checker   (append/checker {:consistency-models [:strict-serializable]
-                               :anomalies          [:G-single]})
-   :generator (gen/mix [append-op read-op])})
+  (let [touched (atom (sorted-set))]
+    {:client          (AppendClient. (:endpoints opts) nil touched)
+     :checker         (checker/compose
+                        {:elle        (append/checker {:consistency-models [:strict-serializable]
+                                                       :anomalies          [:G-single]})
+                         :final-reads (final-reads-checker)})
+     :generator       (append/gen gen-opts)
+     ;; Built when the final phase starts, from the keys the run actually touched.
+     :final-generator (delay (gen/time-limit final-read-limit (map final-read @touched)))}))
