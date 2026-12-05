@@ -52,6 +52,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     # the node by that name.
     cp target/release/three-nodes-standalone /usr/local/bin/demo
 
+# The broken fsync used to check that Jepsen can catch lost writes (see no-fsync.c).
+# The jepsen/ directory is its own build context: the repo's .dockerignore leaves it out.
+COPY --from=jepsen docker/node/no-fsync.c /build/no-fsync.c
+RUN gcc -shared -fPIC -O2 -o /usr/local/lib/no-fsync.so /build/no-fsync.c
+
 # ------------------------
 # Runtime Stage (ARM64 Optimized)
 # ------------------------
@@ -90,6 +95,7 @@ ENV TZ=Asia/Shanghai
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
 COPY --from=builder /usr/local/bin/demo /usr/local/bin/demo
+COPY --from=builder /usr/local/lib/no-fsync.so /usr/local/lib/no-fsync.so
 
 # Create directories
 RUN mkdir -p /app/{logs,db,snapshots}

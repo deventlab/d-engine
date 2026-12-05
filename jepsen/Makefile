@@ -8,6 +8,7 @@ FAULTS           ?= partition
 RATE             ?= 10
 NEMESIS_INTERVAL ?= 10
 LAZYFS           ?=
+NO_FSYNC         ?=
 NODE1            ?= node1
 NODE2            ?= node2
 NODE3            ?= node3
@@ -180,7 +181,8 @@ run-workload: restart-stack
 		    --faults '"${FAULTS}"' \
 		    --rate '"${RATE}"' \
 		    --nemesis-interval '"${NEMESIS_INTERVAL}"' \
-		    '"$(if $(LAZYFS),--lazyfs,)"''
+		    '"$(if $(LAZYFS),--lazyfs,)"' \
+		    '"$(if $(NO_FSYNC),--no-fsync,)"''
 	@echo "Jepsen test finished, checking result..."
 	docker exec $(JEPSEN_CONTAINER) bash -c '\
 		lein trampoline run -m clojure.main -e "\
@@ -227,7 +229,7 @@ test-durability: restart-stack
 		    --faults kill \
 		    --rate '"${RATE}"' \
 		    --nemesis-interval '"${NEMESIS_INTERVAL}"' \
-		    --lazyfs'
+		    --lazyfs '"$(if $(NO_FSYNC),--no-fsync,)"''
 	@echo "Durability campaign finished, checking result..."
 	docker exec $(JEPSEN_CONTAINER) bash -c '\
 		lein trampoline run -m clojure.main -e "\

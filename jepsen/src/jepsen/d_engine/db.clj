@@ -111,9 +111,11 @@
 
 (defn start!
   "Starts the demo binary. config-override optionally replaces the default
-  /app/config/nN path (e.g. \"/app/config/n4-readonly\" for ReadOnly mode)."
+  /app/config/nN path (e.g. \"/app/config/n4-readonly\" for ReadOnly mode).
+  no-fsync? preloads the broken fsync (see the node image's no-fsync.c)."
   ([node] (start! node nil))
-  ([node config-override]
+  ([node config-override] (start! node config-override false))
+  ([node config-override no-fsync?]
    (let [id    (node-id node)
          conf  (or config-override (str "/app/config/n" id))
          log   (str "/app/logs/" id)
@@ -128,11 +130,12 @@
            {:logfile logfile
             :pidfile "/app/demo.pid"
             :chdir   "/app"
-            :env     {"CONFIG_PATH"  conf
-                      "LOG_DIR"      log
-                      "METRICS_PORT" (str mport)
-                      "DB_PATH"      (data-dir node)
-                      "RUST_LOG"     "demo=debug,d_engine=debug,hyper=warn,sled=warn"}}
+            :env     (cond-> {"CONFIG_PATH"  conf
+                              "LOG_DIR"      log
+                              "METRICS_PORT" (str mport)
+                              "DB_PATH"      (data-dir node)
+                              "RUST_LOG"     "demo=debug,d_engine=debug,hyper=warn,sled=warn"}
+                       no-fsync? (assoc "LD_PRELOAD" "/usr/local/lib/no-fsync.so"))}
            "/usr/local/bin/demo"))))))
 
 (defrecord DB []
@@ -147,7 +150,7 @@
       (info node "mounting lazyfs over" (data-dir node))
       (lazyfs/mount! (lazyfs-for node)))
     (if (initial-member? test node)
-      (do (start! node (config-path test node))
+      (do (start! node (config-path test node) (:no-fsync test))
           (await-rpc! test node))
       (info node "not an initial member; the membership nemesis starts it")))
 
@@ -180,7 +183,7 @@
            (remove nil?))))
 
   db/Process
-  (start! [_ test node] (start! node (config-path test node)))
+  (start! [_ test node] (start! node (config-path test node) (:no-fsync test)))
   (kill!  [_ test node]
     (kill!)
     (when (:lazyfs test)
