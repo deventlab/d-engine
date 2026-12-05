@@ -31,27 +31,30 @@ jobs:
     strategy:
       # One failing scenario must not hide the result of the others.
       fail-fast: false
+      # The scenarios of jepsen/README.md, by the same names. durability-no-fsync is
+      # the control: its nodes run a disk sync that does nothing, and the job only
+      # passes if Jepsen catches the lost writes.
       matrix:
         include:
-          - name: register-partition
-            target: run-workload
-            args: WORKLOAD=register FAULTS=partition
-          - name: register-kill
-            target: run-workload
-            args: WORKLOAD=register FAULTS=kill
-          - name: register-pause
-            target: run-workload
-            args: WORKLOAD=register FAULTS=pause
-          - name: register-five-voters
-            target: run-workload
-            args: WORKLOAD=register FAULTS=partition FIVE=1
-          - name: membership
-            target: test-membership
-            args: ""
-          # Needs FUSE inside the node containers (simulated power loss).
-          - name: register-power-loss
-            target: run-workload
-            args: WORKLOAD=register FAULTS=kill LAZYFS=1
+          - { name: register-kill, run: "run-workload WORKLOAD=register FAULTS=kill", time: 120 }
+          - { name: bank, run: "run-workload WORKLOAD=bank", time: 120 }
+          - { name: set, run: "run-workload WORKLOAD=set", time: 120 }
+          - { name: append, run: "run-workload WORKLOAD=append", time: 120 }
+          - { name: watch, run: "run-workload WORKLOAD=watch", time: 120 }
+          - { name: scan-watch, run: "test-scan-watch", time: 120 }
+          - { name: membership-promotable, run: "test-membership", time: 120 }
+          - { name: membership-readonly, run: "test-membership-readonly", time: 120 }
+          - { name: membership-single-learner, run: "test-membership-single", time: 420 }
+          - { name: lock, run: "run-workload WORKLOAD=lock FAULTS=partition,kill", time: 120 }
+          - { name: register-partition-pause-5v, run: "run-workload FIVE=1 WORKLOAD=register FAULTS=partition,pause", time: 120 }
+          - { name: register-kill-5v, run: "run-workload FIVE=1 WORKLOAD=register FAULTS=kill", time: 120 }
+          - { name: bank-5v, run: "run-workload FIVE=1 WORKLOAD=bank", time: 120 }
+          - { name: append-5v, run: "run-workload FIVE=1 WORKLOAD=append", time: 120 }
+          - { name: register-leader-partition-5v, run: "run-workload FIVE=1 WORKLOAD=register FAULTS=leader-partition", time: 120 }
+          - { name: register-lease-leader-partition-5v, run: "run-workload FIVE=1 WORKLOAD=register-lease FAULTS=leader-partition", time: 120 }
+          - { name: register-lease-leader-pause-5v, run: "run-workload FIVE=1 WORKLOAD=register-lease FAULTS=leader-pause", time: 120 }
+          - { name: durability, run: "test-durability", time: 300 }
+          - { name: durability-no-fsync, run: "test-durability NO_FSYNC=1", time: 300, expect-fail: true }
 
     steps:
       - name: Checkout code
@@ -65,8 +68,17 @@ jobs:
 
       - name: Run Jepsen
         run: |
-          set -o pipefail
-          make -C jepsen ${{ matrix.target }} ${{ matrix.args }} TIME_LIMIT=120 2>&1 | tee jepsen-run.log
+          set +e
+          make -C jepsen ${{ matrix.run }} TIME_LIMIT=${{ matrix.time }} 2>&1 | tee jepsen-run.log
+          status=${PIPESTATUS[0]}
+          if [ "${{ matrix.expect-fail }}" = "true" ]; then
+            # A crash or a harness error must not count as "caught": only a checker
+            # verdict of invalid does.
+            if grep -qs 'Analysis invalid' jepsen-run.log; then exit 0; fi
+            echo "::error::Jepsen did not catch the writes lost to the broken fsync"
+            exit 1
+          fi
+          exit "$status"
 
       # One short block per scenario on the run's Summary page, so the result can be
       # read without opening the logs.
@@ -75,6 +87,8 @@ jobs:
         run: |
           if grep -qs 'Everything looks good' jepsen-run.log; then
             verdict="PASS"
+          elif grep -qs 'Analysis invalid' jepsen-run.log && [ "${{ matrix.expect-fail }}" = "true" ]; then
+            verdict="PASS: Jepsen caught the writes lost to the broken fsync, as it must"
           elif grep -qs 'Analysis invalid' jepsen-run.log; then
             verdict="FAIL: Jepsen found a violation"
           elif grep -qs 'Errors occurred during analysis' jepsen-run.log; then
@@ -89,7 +103,7 @@ jobs:
             echo "### ${{ matrix.name }}: $verdict"
             echo
             echo "- Commit: \`$commit\`"
-            echo "- Ran: \`make ${{ matrix.target }} ${{ matrix.args }} TIME_LIMIT=120\`"
+            echo "- Ran: \`make ${{ matrix.run }} TIME_LIMIT=${{ matrix.time }}\`"
             echo "- Took about $minutes min, including the image build"
             echo "- History and node logs are in the \`jepsen-${{ matrix.name }}\` artifact"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -110,6 +110,13 @@
       (throw (ex-info "--five-voters needs exactly five --node arguments"
                       {:nodes (:nodes opts)})))))
 
+(defn check-no-fsync!
+  "--no-fsync only shows when node data can be lost, which needs lazyfs: without
+  it the page cache survives a kill and a missing fsync changes nothing."
+  [opts]
+  (when (and (:no-fsync opts) (not (:lazyfs opts)))
+    (throw (ex-info "--no-fsync needs --lazyfs" {}))))
+
 (defn check-faults!
   "Fails fast on fault combinations that install the same operations twice, or
   that need more nodes than the run has."
@@ -126,6 +133,7 @@
 (defn test-spec [opts]
   (check-five-voters! opts)
   (check-faults! opts)
+  (check-no-fsync! opts)
   (let [wl  (workload opts)
         db  (db-module/db)
         nem (d-nemesis/nemesis-package
@@ -181,6 +189,7 @@
            opts
            {:name      (str "d-engine-" (:workload opts "register")
                             (when (:lazyfs opts) "-lazyfs")
+                            (when (:no-fsync opts) "-no-fsync")
                             (when (:five-voters opts) "-five"))
             :ssh       {:private-key-path        "/root/.ssh/id_rsa"
                         :strict-host-key-checking false}
@@ -242,6 +251,9 @@
     :validate [pos? "recovery-bound-ms must be positive"]]
 
    [nil "--lazyfs" "Mount each node's data dir under lazyfs, and make the kill nemesis lose unfsynced writes (simulated power loss)"
+    :default false]
+
+   [nil "--no-fsync" "Run every node with a broken fsync that syncs nothing (needs --lazyfs). The run is expected to FAIL; it checks that the durability scenarios can catch lost writes"
     :default false]
 
    [nil "--five-voters"
