@@ -9,6 +9,7 @@ RATE             ?= 10
 NEMESIS_INTERVAL ?= 10
 LAZYFS           ?=
 NO_FSYNC         ?=
+LIVENESS_CONTROL ?=
 NODE1            ?= node1
 NODE2            ?= node2
 NODE3            ?= node3
@@ -186,7 +187,8 @@ run-workload: restart-stack
 		    --rate '"${RATE}"' \
 		    --nemesis-interval '"${NEMESIS_INTERVAL}"' \
 		    '"$(if $(LAZYFS),--lazyfs,)"' \
-		    '"$(if $(NO_FSYNC),--no-fsync,)"''
+		    '"$(if $(NO_FSYNC),--no-fsync,)"' \
+		    '"$(if $(LIVENESS_CONTROL),--liveness-control,)"''
 	@echo "Jepsen test finished, checking result..."
 	docker exec $(JEPSEN_CONTAINER) bash -c '\
 		lein trampoline run -m clojure.main -e "\

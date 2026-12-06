@@ -58,9 +58,10 @@ jobs:
     strategy:
       # One failing scenario must not hide the result of the others.
       fail-fast: false
-      # The scenarios of jepsen/README.md, by the same names. durability-no-fsync is
-      # the control: its nodes run a disk sync that does nothing, and the job only
-      # passes if Jepsen catches the lost writes.
+      # The scenarios of jepsen/README.md, by the same names. The two controls break
+      # something on purpose and pass only if Jepsen catches it: durability-no-fsync
+      # gives the nodes a disk sync that does nothing; liveness-control stops every
+      # node after the faults are healed.
       matrix:
         include:
           - { name: register-kill, run: "run-workload WORKLOAD=register FAULTS=kill", time: 120 }
@@ -79,6 +80,7 @@ jobs:
           - { name: register-lease-leader-pause-5v, run: "run-workload FIVE=1 WORKLOAD=register-lease FAULTS=leader-pause", time: 120 }
           - { name: durability, run: "test-durability", time: 300 }
           - { name: durability-no-fsync, run: "test-durability NO_FSYNC=1", time: 300, expect-fail: true }
+          - { name: liveness-control, run: "run-workload WORKLOAD=register FAULTS=partition LIVENESS_CONTROL=1", time: 60, expect-fail: true }
 
     steps:
       - name: Checkout code
@@ -104,7 +106,7 @@ jobs:
             # A crash or a harness error must not count as "caught": only a checker
             # verdict of invalid does.
             if grep -qs 'Analysis invalid' jepsen-run.log; then exit 0; fi
-            echo "::error::Jepsen did not catch the writes lost to the broken fsync"
+            echo "::error::Jepsen did not catch what this control breaks on purpose"
             exit 1
           fi
           exit "$status"
@@ -117,7 +119,7 @@ jobs:
           if grep -qs 'Everything looks good' jepsen-run.log; then
             verdict="PASS"
           elif grep -qs 'Analysis invalid' jepsen-run.log && [ "${{ matrix.expect-fail }}" = "true" ]; then
-            verdict="PASS: Jepsen caught the writes lost to the broken fsync, as it must"
+            verdict="PASS: Jepsen caught what this control breaks on purpose, as it must"
           elif grep -qs 'Analysis invalid' jepsen-run.log; then
             verdict="FAIL: Jepsen found a violation"
           elif grep -qs 'Errors occurred during analysis' jepsen-run.log; then

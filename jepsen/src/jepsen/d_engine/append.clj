@@ -94,10 +94,11 @@
     (when channels (grpc/close-all-channels channels))))
 
 (def final-read-limit
-  "Seconds the whole final phase may take. One limit for all keys, not one per
-  key: a run touches over a hundred keys, and a cluster that never serves again
-  must not keep the run going for an hour."
-  120)
+  "Seconds the whole final phase may take: 10 election timeouts, the same limit as
+  the liveness probe. One limit for all keys, not one per key: a run touches over
+  a hundred keys, and a cluster that never serves again must not keep the run
+  going for an hour."
+  20)
 
 (defn final-read
   "Reads key k after the cluster has healed, retrying every 200 ms until a read
