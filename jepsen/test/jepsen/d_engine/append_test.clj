@@ -33,3 +33,29 @@
   ;; Only keys the workload wrote or read before the final phase must be read back.
   (is (:valid? (check [(invoke 0) (final-ok 0)
                        (merge (invoke 7) {:final? true})]))))
+
+;; ---- RPO=0 ----
+
+(defn- acked [k v] {:type :ok :f :txn :value [[:append k v]]})
+(defn- unknown [k v] {:type :info :f :txn :value [[:append k v]]})
+(defn- final-read [k xs] {:type :ok :f :txn :value [[:r k xs]] :final? true})
+
+(defn- rpo [history]
+  (checker/check (append/rpo-checker) {} history {}))
+
+(deftest every-acknowledged-append-in-the-final-read-passes
+  (let [r (rpo [(acked 0 1) (acked 0 2) (acked 1 3) (final-read 0 [1 2]) (final-read 1 [3])])]
+    (is (:valid? r))
+    (is (= 3 (:acknowledged r)))))
+
+(deftest an-acknowledged-append-missing-from-the-final-read-fails
+  ;; The client was told 2 was appended to key 0; after the faults it is gone.
+  (let [r (rpo [(acked 0 1) (acked 0 2) (final-read 0 [1])])]
+    (is (false? (:valid? r)))
+    (is (= [[0 2]] (:lost r)))))
+
+(deftest an-append-with-an-unknown-outcome-may-be-missing
+  (is (:valid? (rpo [(acked 0 1) (unknown 0 2) (final-read 0 [1])]))))
+
+(deftest a-key-without-a-final-read-is-left-to-the-final-reads-check
+  (is (:valid? (rpo [(acked 0 1)]))))

@@ -130,11 +130,40 @@
          :keys-touched  (count touched)
          :keys-not-read (vec missing)}))))
 
+(defn rpo-checker
+  "RPO=0: every append a client was told succeeded is in the final read of its
+  key. Checked on its own rather than left to Elle: a lost write must fail the run
+  even when no other read contradicts it. Appends with an unknown outcome may or
+  may not be there. A key with no final read is reported by final-reads-checker."
+  []
+  (reify checker/Checker
+    (check [_ test history opts]
+      (let [acked (->> history
+                       (filter #(and (= :ok (:type %)) (not (:final? %))))
+                       (keep (fn [op]
+                               (let [[f k v] (first (:value op))]
+                                 (when (= :append f) [k v])))))
+            final (->> history
+                       (filter #(and (= :ok (:type %)) (:final? %)))
+                       (reduce (fn [m op]
+                                 (let [[_ k xs] (first (:value op))]
+                                   (assoc m k (set xs))))
+                               {}))
+            lost  (filter (fn [[k v]]
+                            (when-let [xs (get final k)]
+                              (not (contains? xs v))))
+                          acked)]
+        {:valid?       (empty? lost)
+         :acknowledged (count acked)
+         :lost-count   (count lost)
+         :lost         (vec (take 20 lost))}))))
+
 (defn workload [opts]
   (let [touched (atom (sorted-set))]
     {:client          (AppendClient. (:endpoints opts) nil touched)
      :checker         (checker/compose
-                        {:elle        (append/checker {:consistency-models [:strict-serializable]
+                        {:rpo         (rpo-checker)
+                         :elle        (append/checker {:consistency-models [:strict-serializable]
                                                        :anomalies          [:G-single]})
                          :final-reads (final-reads-checker)})
      :generator       (append/gen gen-opts)
