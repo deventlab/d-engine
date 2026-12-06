@@ -1,5 +1,8 @@
 **/target/
 .git/
+jepsen/
+.clj-kondo/
+.lsp/
 examples/*
 !examples/three-nodes-standalone
-!examples/client-usage-standalone
+!examples/raft-engine-log

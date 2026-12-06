@@ -1,0 +1,152 @@
+name: Jepsen
+
+permissions:
+  contents: read
+
+# Jepsen builds two images and runs a five-container cluster, so it does not run
+# on every pull request. It runs on a schedule against main and on demand.
+on:
+  # Daily at 18:00 UTC.
+  schedule:
+    - cron: "0 18 * * *"
+
+  workflow_dispatch:
+
+  # TEMPORARY: lets this workflow be tried on its own branch before it reaches
+  # main. Remove before merging #490.
+  push:
+    branches:
+      - feat/490-jepsen-in-repo
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Builds the node and controller images once. Every scenario loads them instead
+  # of compiling d-engine and downloading the Clojure dependencies again.
+  images:
+    name: Build Jepsen images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build images
+        run: make -C jepsen build
+
+      - name: Save images
+        run: docker save d-engine-jepsen-node:local d-engine-jepsen-controller:local | gzip -1 > jepsen-images.tar.gz
+
+      - name: Upload images
+        uses: actions/upload-artifact@v4
+        with:
+          name: jepsen-images
+          path: jepsen-images.tar.gz
+          retention-days: 1
+          # Already gzipped.
+          compression-level: 0
+
+  jepsen:
+    name: Jepsen (${{ matrix.name }})
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    strategy:
+      # One failing scenario must not hide the result of the others.
+      fail-fast: false
+      # The scenarios of jepsen/README.md, by the same names. The two controls break
+      # something on purpose and pass only if Jepsen catches it: durability-no-fsync
+      # gives the nodes a disk sync that does nothing; liveness-control stops every
+      # node after the faults are healed.
+      matrix:
+        include:
+          - { name: register-kill, run: "run-workload WORKLOAD=register FAULTS=kill", time: 120 }
+          - { name: set, run: "run-workload WORKLOAD=set", time: 120 }
+          - { name: append, run: "run-workload WORKLOAD=append", time: 120 }
+          - { name: watch, run: "run-workload WORKLOAD=watch", time: 120 }
+          - { name: scan-watch, run: "test-scan-watch", time: 120 }
+          - { name: membership-promotable, run: "test-membership", time: 120 }
+          - { name: membership-readonly, run: "test-membership-readonly", time: 120 }
+          - { name: membership-single-learner, run: "test-membership-single", time: 420 }
+          - { name: register-partition-pause-5v, run: "run-workload FIVE=1 WORKLOAD=register FAULTS=partition,pause", time: 120 }
+          - { name: register-kill-5v, run: "run-workload FIVE=1 WORKLOAD=register FAULTS=kill", time: 120 }
+          - { name: append-5v, run: "run-workload FIVE=1 WORKLOAD=append", time: 120 }
+          - { name: register-leader-partition-5v, run: "run-workload FIVE=1 WORKLOAD=register FAULTS=leader-partition", time: 120 }
+          - { name: register-lease-leader-partition-5v, run: "run-workload FIVE=1 WORKLOAD=register-lease FAULTS=leader-partition", time: 120 }
+          - { name: register-lease-leader-pause-5v, run: "run-workload FIVE=1 WORKLOAD=register-lease FAULTS=leader-pause", time: 120 }
+          - { name: durability, run: "test-durability", time: 300 }
+          - { name: durability-no-fsync, run: "test-durability NO_FSYNC=1", time: 300, expect-fail: true }
+          - { name: liveness-control, run: "run-workload WORKLOAD=register FAULTS=partition LIVENESS_CONTROL=1", time: 60, expect-fail: true }
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Note the start time
+        run: echo "JEPSEN_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Download images
+        uses: actions/download-artifact@v4
+        with:
+          name: jepsen-images
+
+      - name: Load images
+        run: gunzip -c jepsen-images.tar.gz | docker load
+
+      - name: Run Jepsen
+        run: |
+          set +e
+          make -C jepsen ${{ matrix.run }} TIME_LIMIT=${{ matrix.time }} 2>&1 | tee jepsen-run.log
+          status=${PIPESTATUS[0]}
+          if [ "${{ matrix.expect-fail }}" = "true" ]; then
+            # A crash or a harness error must not count as "caught": only a checker
+            # verdict of invalid does.
+            if grep -qs 'Analysis invalid' jepsen-run.log; then exit 0; fi
+            echo "::error::Jepsen did not catch what this control breaks on purpose"
+            exit 1
+          fi
+          exit "$status"
+
+      # One short block per scenario on the run's Summary page, so the result can be
+      # read without opening the logs.
+      - name: Write the summary
+        if: always()
+        run: |
+          if grep -qs 'Everything looks good' jepsen-run.log; then
+            verdict="PASS"
+          elif grep -qs 'Analysis invalid' jepsen-run.log && [ "${{ matrix.expect-fail }}" = "true" ]; then
+            verdict="PASS: Jepsen caught what this control breaks on purpose, as it must"
+          elif grep -qs 'Analysis invalid' jepsen-run.log; then
+            verdict="FAIL: Jepsen found a violation"
+          elif grep -qs 'Errors occurred during analysis' jepsen-run.log; then
+            verdict="UNKNOWN: Jepsen could not check everything"
+          else
+            verdict="NO RESULT: the build, Docker or the harness failed before Jepsen finished"
+          fi
+          commit=$(docker exec d-engine-jepsen-node1-1 cat /etc/d-engine-commit 2>/dev/null \
+            || echo "${GITHUB_SHA::12} (image not built)")
+          minutes=$(( ($(date +%s) - JEPSEN_START) / 60 ))
+          {
+            echo "### ${{ matrix.name }}: $verdict"
+            echo
+            echo "- Commit: \`$commit\`"
+            echo "- Ran: \`make ${{ matrix.run }} TIME_LIMIT=${{ matrix.time }}\`"
+            echo "- Took about $minutes min"
+            echo "- History and node logs are in the \`jepsen-${{ matrix.name }}\` artifact"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jepsen-${{ matrix.name }}
+          path: jepsen/jepsen/store/
+          if-no-files-found: ignore
+
+      - name: Stop the cluster
+        if: always()
+        run: docker compose -f jepsen/docker-compose.yml down -v || true
