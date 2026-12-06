@@ -6,56 +6,7 @@
 
 use crate::check::Check;
 use crate::checks::CommittedImmutable;
-use crate::snapshot::{ClusterSnapshot, LogEntryView, NodeView};
-
-fn entry(
-    index: u64,
-    term: u64,
-    payload_digest: u64,
-) -> LogEntryView {
-    LogEntryView {
-        index,
-        term,
-        payload_digest,
-    }
-}
-
-/// A node holding `log`, with everything up to `commit_index` committed. Nothing is applied: an
-/// entry is fixed once committed, applied or not, so a check that waits for apply fails every
-/// `_fails` test below.
-fn node(
-    node_id: u32,
-    log: Vec<LogEntryView>,
-    commit_index: u64,
-) -> NodeView {
-    NodeView {
-        node_id,
-        incarnation: 0,
-        is_leader: false,
-        current_term: log.last().map_or(0, |e| e.term),
-        voted_for: None,
-        durable_log: log.clone(),
-        log,
-        commit_index,
-        applied_index: 0,
-        sm_digest: 0,
-    }
-}
-
-fn snapshot(
-    step: u64,
-    nodes: Vec<NodeView>,
-) -> ClusterSnapshot {
-    ClusterSnapshot { step, nodes }
-}
-
-/// Entries 1..=`last` in `term`; the digest is derived from index and term.
-fn log(
-    last: u64,
-    term: u64,
-) -> Vec<LogEntryView> {
-    (1..=last).map(|i| entry(i, term, i * 1000 + term)).collect()
-}
+use crate::checks::test_utils::{NodeViewExt, entry, log, node, snapshot};
 
 /// Nothing changes between two steps.
 #[test]
@@ -64,18 +15,18 @@ fn test_committed_immutable_unchanged_log_passes() {
     let snap = snapshot(
         1,
         vec![
-            node(1, log(5, 1), 5),
-            node(2, log(5, 1), 5),
-            node(3, log(5, 1), 5),
+            node(1, log(5, 1)).committed(5),
+            node(2, log(5, 1)).committed(5),
+            node(3, log(5, 1)).committed(5),
         ],
     );
     assert!(check.check(&snap).is_ok());
     let snap = snapshot(
         2,
         vec![
-            node(1, log(5, 1), 5),
-            node(2, log(5, 1), 5),
-            node(3, log(5, 1), 5),
+            node(1, log(5, 1)).committed(5),
+            node(2, log(5, 1)).committed(5),
+            node(3, log(5, 1)).committed(5),
         ],
     );
     assert!(check.check(&snap).is_ok());
@@ -92,9 +43,9 @@ fn test_committed_immutable_uncommitted_entry_replaced_passes() {
     let snap = snapshot(
         1,
         vec![
-            node(1, log(5, 1), 5),
-            node(2, tail_old, 5),
-            node(3, log(5, 1), 5),
+            node(1, log(5, 1)).committed(5),
+            node(2, tail_old).committed(5),
+            node(3, log(5, 1)).committed(5),
         ],
     );
     assert!(check.check(&snap).is_ok());
@@ -104,9 +55,9 @@ fn test_committed_immutable_uncommitted_entry_replaced_passes() {
     let snap = snapshot(
         2,
         vec![
-            node(1, tail_new.clone(), 5),
-            node(2, tail_new, 5),
-            node(3, log(5, 1), 5),
+            node(1, tail_new.clone()).committed(5),
+            node(2, tail_new).committed(5),
+            node(3, log(5, 1)).committed(5),
         ],
     );
     assert!(check.check(&snap).is_ok());
@@ -120,9 +71,9 @@ fn test_committed_immutable_same_term_other_content_fails() {
     let snap = snapshot(
         1,
         vec![
-            node(1, log(5, 1), 5),
-            node(2, log(5, 1), 5),
-            node(3, log(5, 1), 5),
+            node(1, log(5, 1)).committed(5),
+            node(2, log(5, 1)).committed(5),
+            node(3, log(5, 1)).committed(5),
         ],
     );
     assert!(check.check(&snap).is_ok());
@@ -132,9 +83,9 @@ fn test_committed_immutable_same_term_other_content_fails() {
     let snap = snapshot(
         2,
         vec![
-            node(1, log(5, 1), 5),
-            node(2, changed, 5),
-            node(3, log(5, 1), 5),
+            node(1, log(5, 1)).committed(5),
+            node(2, changed).committed(5),
+            node(3, log(5, 1)).committed(5),
         ],
     );
     let err = check.check(&snap).unwrap_err();
@@ -150,9 +101,9 @@ fn test_committed_immutable_lagging_follower_passes() {
     let snap = snapshot(
         1,
         vec![
-            node(1, log(2, 1), 2),
-            node(2, log(5, 1), 5),
-            node(3, log(6, 1), 3),
+            node(1, log(2, 1)).committed(2),
+            node(2, log(5, 1)).committed(5),
+            node(3, log(6, 1)).committed(3),
         ],
     );
     assert!(check.check(&snap).is_ok());
@@ -170,9 +121,9 @@ fn test_committed_immutable_stale_uncommitted_copy_passes() {
     let snap = snapshot(
         1,
         vec![
-            node(1, diff_term_logs, 1),
-            node(2, log(2, 1), 2),
-            node(3, log(2, 1), 2),
+            node(1, diff_term_logs).committed(1),
+            node(2, log(2, 1)).committed(2),
+            node(3, log(2, 1)).committed(2),
         ],
     );
     assert!(check.check(&snap).is_ok());
@@ -188,9 +139,9 @@ fn test_committed_immutable_all_nodes_change_together_fails() {
     let snap = snapshot(
         1,
         vec![
-            node(1, log(5, 1), 5),
-            node(2, log(5, 1), 5),
-            node(3, log(5, 1), 5),
+            node(1, log(5, 1)).committed(5),
+            node(2, log(5, 1)).committed(5),
+            node(3, log(5, 1)).committed(5),
         ],
     );
     assert!(check.check(&snap).is_ok());
@@ -200,9 +151,9 @@ fn test_committed_immutable_all_nodes_change_together_fails() {
     let snap = snapshot(
         2,
         vec![
-            node(1, changed.clone(), 5),
-            node(2, changed.clone(), 5),
-            node(3, changed, 5),
+            node(1, changed.clone()).committed(5),
+            node(2, changed.clone()).committed(5),
+            node(3, changed).committed(5),
         ],
     );
     let err = check.check(&snap).unwrap_err();
@@ -234,9 +185,9 @@ fn test_committed_immutable_old_term_entry_committed_by_counting_then_overwritte
     let snap = snapshot(
         1,
         vec![
-            node(1, log(3, 1), 3),
-            node(2, log(3, 1), 0),
-            node(3, step1_node3_logs, 0),
+            node(1, log(3, 1)).committed(3),
+            node(2, log(3, 1)).committed(0),
+            node(3, step1_node3_logs).committed(0),
         ],
     );
     assert!(check.check(&snap).is_ok());
@@ -247,9 +198,9 @@ fn test_committed_immutable_old_term_entry_committed_by_counting_then_overwritte
     let snap = snapshot(
         2,
         vec![
-            node(1, log(3, 1), 3),
-            node(2, step2_node2_changed.clone(), 4),
-            node(3, step2_node2_changed, 4),
+            node(1, log(3, 1)).committed(3),
+            node(2, step2_node2_changed.clone()).committed(4),
+            node(3, step2_node2_changed).committed(4),
         ],
     );
     let err = check.check(&snap).unwrap_err();

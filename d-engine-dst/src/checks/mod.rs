@@ -2,9 +2,11 @@
 
 mod committed_immutable;
 mod committed_on_quorum;
+mod leader_completeness;
 mod log_matching;
 pub use committed_immutable::CommittedImmutable;
 pub use committed_on_quorum::CommittedOnQuorum;
+pub use leader_completeness::LeaderCompleteness;
 pub use log_matching::LogMatching;
 
 #[cfg(test)]
@@ -12,4 +14,8 @@ mod committed_immutable_test;
 #[cfg(test)]
 mod committed_on_quorum_test;
 #[cfg(test)]
+mod leader_completeness_test;
+#[cfg(test)]
 mod log_matching_test;
+#[cfg(test)]
+mod test_utils;
