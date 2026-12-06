@@ -402,6 +402,21 @@ public final class ClientApi {
      */
     d_engine.client.ClientApi.WriteCommand.CompareAndSwapOrBuilder getCompareAndSwapOrBuilder();
 
+    /**
+     * <code>.d_engine.client.WriteCommand.Batch batch = 4;</code>
+     * @return Whether the batch field is set.
+     */
+    boolean hasBatch();
+    /**
+     * <code>.d_engine.client.WriteCommand.Batch batch = 4;</code>
+     * @return The batch.
+     */
+    d_engine.client.ClientApi.WriteCommand.Batch getBatch();
+    /**
+     * <code>.d_engine.client.WriteCommand.Batch batch = 4;</code>
+     */
+    d_engine.client.ClientApi.WriteCommand.BatchOrBuilder getBatchOrBuilder();
+
     d_engine.client.ClientApi.WriteCommand.OperationCase getOperationCase();
   }
   /**
@@ -458,17 +473,6 @@ public final class ClientApi {
        * @return The value.
        */
       com.google.protobuf.ByteString getValue();
-
-      /**
-       * <pre>
-       * Time-to-live in seconds. 0 means no expiration (default).
-       * Non-zero values specify expiration time in seconds from insertion.
-       * </pre>
-       *
-       * <code>uint64 ttl_secs = 3;</code>
-       * @return The ttlSecs.
-       */
-      long getTtlSecs();
     }
     /**
      * Protobuf type {@code d_engine.client.WriteCommand.Insert}
@@ -529,22 +533,6 @@ public final class ClientApi {
         return value_;
       }
 
-      public static final int TTL_SECS_FIELD_NUMBER = 3;
-      private long ttlSecs_ = 0L;
-      /**
-       * <pre>
-       * Time-to-live in seconds. 0 means no expiration (default).
-       * Non-zero values specify expiration time in seconds from insertion.
-       * </pre>
-       *
-       * <code>uint64 ttl_secs = 3;</code>
-       * @return The ttlSecs.
-       */
-      @java.lang.Override
-      public long getTtlSecs() {
-        return ttlSecs_;
-      }
-
       private byte memoizedIsInitialized = -1;
       @java.lang.Override
       public final boolean isInitialized() {
@@ -565,9 +553,6 @@ public final class ClientApi {
         if (!value_.isEmpty()) {
           output.writeBytes(2, value_);
         }
-        if (ttlSecs_ != 0L) {
-          output.writeUInt64(3, ttlSecs_);
-        }
         getUnknownFields().writeTo(output);
       }
 
@@ -584,10 +569,6 @@ public final class ClientApi {
         if (!value_.isEmpty()) {
           size += com.google.protobuf.CodedOutputStream
             .computeBytesSize(2, value_);
-        }
-        if (ttlSecs_ != 0L) {
-          size += com.google.protobuf.CodedOutputStream
-            .computeUInt64Size(3, ttlSecs_);
         }
         size += getUnknownFields().getSerializedSize();
         memoizedSize = size;
@@ -608,8 +589,6 @@ public final class ClientApi {
             .equals(other.getKey())) return false;
         if (!getValue()
             .equals(other.getValue())) return false;
-        if (getTtlSecs()
-            != other.getTtlSecs()) return false;
         if (!getUnknownFields().equals(other.getUnknownFields())) return false;
         return true;
       }
@@ -625,9 +604,6 @@ public final class ClientApi {
         hash = (53 * hash) + getKey().hashCode();
         hash = (37 * hash) + VALUE_FIELD_NUMBER;
         hash = (53 * hash) + getValue().hashCode();
-        hash = (37 * hash) + TTL_SECS_FIELD_NUMBER;
-        hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
-            getTtlSecs());
         hash = (29 * hash) + getUnknownFields().hashCode();
         memoizedHashCode = hash;
         return hash;
@@ -761,7 +737,6 @@ public final class ClientApi {
           bitField0_ = 0;
           key_ = com.google.protobuf.ByteString.EMPTY;
           value_ = com.google.protobuf.ByteString.EMPTY;
-          ttlSecs_ = 0L;
           return this;
         }
 
@@ -800,9 +775,6 @@ public final class ClientApi {
           }
           if (((from_bitField0_ & 0x00000002) != 0)) {
             result.value_ = value_;
-          }
-          if (((from_bitField0_ & 0x00000004) != 0)) {
-            result.ttlSecs_ = ttlSecs_;
           }
         }
 
@@ -856,9 +828,6 @@ public final class ClientApi {
           if (other.getValue() != com.google.protobuf.ByteString.EMPTY) {
             setValue(other.getValue());
           }
-          if (other.getTtlSecs() != 0L) {
-            setTtlSecs(other.getTtlSecs());
-          }
           this.mergeUnknownFields(other.getUnknownFields());
           onChanged();
           return this;
@@ -895,11 +864,6 @@ public final class ClientApi {
                   bitField0_ |= 0x00000002;
                   break;
                 } // case 18
-                case 24: {
-                  ttlSecs_ = input.readUInt64();
-                  bitField0_ |= 0x00000004;
-                  break;
-                } // case 24
                 default: {
                   if (!super.parseUnknownField(input, extensionRegistry, tag)) {
                     done = true; // was an endgroup tag
@@ -977,53 +941,6 @@ public final class ClientApi {
         public Builder clearValue() {
           bitField0_ = (bitField0_ & ~0x00000002);
           value_ = getDefaultInstance().getValue();
-          onChanged();
-          return this;
-        }
-
-        private long ttlSecs_ ;
-        /**
-         * <pre>
-         * Time-to-live in seconds. 0 means no expiration (default).
-         * Non-zero values specify expiration time in seconds from insertion.
-         * </pre>
-         *
-         * <code>uint64 ttl_secs = 3;</code>
-         * @return The ttlSecs.
-         */
-        @java.lang.Override
-        public long getTtlSecs() {
-          return ttlSecs_;
-        }
-        /**
-         * <pre>
-         * Time-to-live in seconds. 0 means no expiration (default).
-         * Non-zero values specify expiration time in seconds from insertion.
-         * </pre>
-         *
-         * <code>uint64 ttl_secs = 3;</code>
-         * @param value The ttlSecs to set.
-         * @return This builder for chaining.
-         */
-        public Builder setTtlSecs(long value) {
-
-          ttlSecs_ = value;
-          bitField0_ |= 0x00000004;
-          onChanged();
-          return this;
-        }
-        /**
-         * <pre>
-         * Time-to-live in seconds. 0 means no expiration (default).
-         * Non-zero values specify expiration time in seconds from insertion.
-         * </pre>
-         *
-         * <code>uint64 ttl_secs = 3;</code>
-         * @return This builder for chaining.
-         */
-        public Builder clearTtlSecs() {
-          bitField0_ = (bitField0_ & ~0x00000004);
-          ttlSecs_ = 0L;
           onChanged();
           return this;
         }
@@ -2273,6 +2190,1715 @@ public final class ClientApi {
 
     }
 
+    public interface BatchOpOrBuilder extends
+        // @@protoc_insertion_point(interface_extends:d_engine.client.WriteCommand.BatchOp)
+        com.google.protobuf.MessageOrBuilder {
+
+      /**
+       * <code>.d_engine.client.WriteCommand.Insert insert = 1;</code>
+       * @return Whether the insert field is set.
+       */
+      boolean hasInsert();
+      /**
+       * <code>.d_engine.client.WriteCommand.Insert insert = 1;</code>
+       * @return The insert.
+       */
+      d_engine.client.ClientApi.WriteCommand.Insert getInsert();
+      /**
+       * <code>.d_engine.client.WriteCommand.Insert insert = 1;</code>
+       */
+      d_engine.client.ClientApi.WriteCommand.InsertOrBuilder getInsertOrBuilder();
+
+      /**
+       * <code>.d_engine.client.WriteCommand.Delete delete = 2;</code>
+       * @return Whether the delete field is set.
+       */
+      boolean hasDelete();
+      /**
+       * <code>.d_engine.client.WriteCommand.Delete delete = 2;</code>
+       * @return The delete.
+       */
+      d_engine.client.ClientApi.WriteCommand.Delete getDelete();
+      /**
+       * <code>.d_engine.client.WriteCommand.Delete delete = 2;</code>
+       */
+      d_engine.client.ClientApi.WriteCommand.DeleteOrBuilder getDeleteOrBuilder();
+
+      d_engine.client.ClientApi.WriteCommand.BatchOp.OpCase getOpCase();
+    }
+    /**
+     * Protobuf type {@code d_engine.client.WriteCommand.BatchOp}
+     */
+    public static final class BatchOp extends
+        com.google.protobuf.GeneratedMessageV3 implements
+        // @@protoc_insertion_point(message_implements:d_engine.client.WriteCommand.BatchOp)
+        BatchOpOrBuilder {
+    private static final long serialVersionUID = 0L;
+      // Use BatchOp.newBuilder() to construct.
+      private BatchOp(com.google.protobuf.GeneratedMessageV3.Builder<?> builder) {
+        super(builder);
+      }
+      private BatchOp() {
+      }
+
+      @java.lang.Override
+      @SuppressWarnings({"unused"})
+      protected java.lang.Object newInstance(
+          UnusedPrivateParameter unused) {
+        return new BatchOp();
+      }
+
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return d_engine.client.ClientApi.internal_static_d_engine_client_WriteCommand_BatchOp_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return d_engine.client.ClientApi.internal_static_d_engine_client_WriteCommand_BatchOp_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                d_engine.client.ClientApi.WriteCommand.BatchOp.class, d_engine.client.ClientApi.WriteCommand.BatchOp.Builder.class);
+      }
+
+      private int opCase_ = 0;
+      @SuppressWarnings("serial")
+      private java.lang.Object op_;
+      public enum OpCase
+          implements com.google.protobuf.Internal.EnumLite,
+              com.google.protobuf.AbstractMessage.InternalOneOfEnum {
+        INSERT(1),
+        DELETE(2),
+        OP_NOT_SET(0);
+        private final int value;
+        private OpCase(int value) {
+          this.value = value;
+        }
+        /**
+         * @param value The number of the enum to look for.
+         * @return The enum associated with the given number.
+         * @deprecated Use {@link #forNumber(int)} instead.
+         */
+        @java.lang.Deprecated
+        public static OpCase valueOf(int value) {
+          return forNumber(value);
+        }
+
+        public static OpCase forNumber(int value) {
+          switch (value) {
+            case 1: return INSERT;
+            case 2: return DELETE;
+            case 0: return OP_NOT_SET;
+            default: return null;
+          }
+        }
+        public int getNumber() {
+          return this.value;
+        }
+      };
+
+      public OpCase
+      getOpCase() {
+        return OpCase.forNumber(
+            opCase_);
+      }
+
+      public static final int INSERT_FIELD_NUMBER = 1;
+      /**
+       * <code>.d_engine.client.WriteCommand.Insert insert = 1;</code>
+       * @return Whether the insert field is set.
+       */
+      @java.lang.Override
+      public boolean hasInsert() {
+        return opCase_ == 1;
+      }
+      /**
+       * <code>.d_engine.client.WriteCommand.Insert insert = 1;</code>
+       * @return The insert.
+       */
+      @java.lang.Override
+      public d_engine.client.ClientApi.WriteCommand.Insert getInsert() {
+        if (opCase_ == 1) {
+           return (d_engine.client.ClientApi.WriteCommand.Insert) op_;
+        }
+        return d_engine.client.ClientApi.WriteCommand.Insert.getDefaultInstance();
+      }
+      /**
+       * <code>.d_engine.client.WriteCommand.Insert insert = 1;</code>
+       */
+      @java.lang.Override
+      public d_engine.client.ClientApi.WriteCommand.InsertOrBuilder getInsertOrBuilder() {
+        if (opCase_ == 1) {
+           return (d_engine.client.ClientApi.WriteCommand.Insert) op_;
+        }
+        return d_engine.client.ClientApi.WriteCommand.Insert.getDefaultInstance();
+      }
+
+      public static final int DELETE_FIELD_NUMBER = 2;
+      /**
+       * <code>.d_engine.client.WriteCommand.Delete delete = 2;</code>
+       * @return Whether the delete field is set.
+       */
+      @java.lang.Override
+      public boolean hasDelete() {
+        return opCase_ == 2;
+      }
+      /**
+       * <code>.d_engine.client.WriteCommand.Delete delete = 2;</code>
+       * @return The delete.
+       */
+      @java.lang.Override
+      public d_engine.client.ClientApi.WriteCommand.Delete getDelete() {
+        if (opCase_ == 2) {
+           return (d_engine.client.ClientApi.WriteCommand.Delete) op_;
+        }
+        return d_engine.client.ClientApi.WriteCommand.Delete.getDefaultInstance();
+      }
+      /**
+       * <code>.d_engine.client.WriteCommand.Delete delete = 2;</code>
+       */
+      @java.lang.Override
+      public d_engine.client.ClientApi.WriteCommand.DeleteOrBuilder getDeleteOrBuilder() {
+        if (opCase_ == 2) {
+           return (d_engine.client.ClientApi.WriteCommand.Delete) op_;
+        }
+        return d_engine.client.ClientApi.WriteCommand.Delete.getDefaultInstance();
+      }
+
+      private byte memoizedIsInitialized = -1;
+      @java.lang.Override
+      public final boolean isInitialized() {
+        byte isInitialized = memoizedIsInitialized;
+        if (isInitialized == 1) return true;
+        if (isInitialized == 0) return false;
+
+        memoizedIsInitialized = 1;
+        return true;
+      }
+
+      @java.lang.Override
+      public void writeTo(com.google.protobuf.CodedOutputStream output)
+                          throws java.io.IOException {
+        if (opCase_ == 1) {
+          output.writeMessage(1, (d_engine.client.ClientApi.WriteCommand.Insert) op_);
+        }
+        if (opCase_ == 2) {
+          output.writeMessage(2, (d_engine.client.ClientApi.WriteCommand.Delete) op_);
+        }
+        getUnknownFields().writeTo(output);
+      }
+
+      @java.lang.Override
+      public int getSerializedSize() {
+        int size = memoizedSize;
+        if (size != -1) return size;
+
+        size = 0;
+        if (opCase_ == 1) {
+          size += com.google.protobuf.CodedOutputStream
+            .computeMessageSize(1, (d_engine.client.ClientApi.WriteCommand.Insert) op_);
+        }
+        if (opCase_ == 2) {
+          size += com.google.protobuf.CodedOutputStream
+            .computeMessageSize(2, (d_engine.client.ClientApi.WriteCommand.Delete) op_);
+        }
+        size += getUnknownFields().getSerializedSize();
+        memoizedSize = size;
+        return size;
+      }
+
+      @java.lang.Override
+      public boolean equals(final java.lang.Object obj) {
+        if (obj == this) {
+         return true;
+        }
+        if (!(obj instanceof d_engine.client.ClientApi.WriteCommand.BatchOp)) {
+          return super.equals(obj);
+        }
+        d_engine.client.ClientApi.WriteCommand.BatchOp other = (d_engine.client.ClientApi.WriteCommand.BatchOp) obj;
+
+        if (!getOpCase().equals(other.getOpCase())) return false;
+        switch (opCase_) {
+          case 1:
+            if (!getInsert()
+                .equals(other.getInsert())) return false;
+            break;
+          case 2:
+            if (!getDelete()
+                .equals(other.getDelete())) return false;
+            break;
+          case 0:
+          default:
+        }
+        if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+        return true;
+      }
+
+      @java.lang.Override
+      public int hashCode() {
+        if (memoizedHashCode != 0) {
+          return memoizedHashCode;
+        }
+        int hash = 41;
+        hash = (19 * hash) + getDescriptor().hashCode();
+        switch (opCase_) {
+          case 1:
+            hash = (37 * hash) + INSERT_FIELD_NUMBER;
+            hash = (53 * hash) + getInsert().hashCode();
+            break;
+          case 2:
+            hash = (37 * hash) + DELETE_FIELD_NUMBER;
+            hash = (53 * hash) + getDelete().hashCode();
+            break;
+          case 0:
+          default:
+        }
+        hash = (29 * hash) + getUnknownFields().hashCode();
+        memoizedHashCode = hash;
+        return hash;
+      }
+
+      public static d_engine.client.ClientApi.WriteCommand.BatchOp parseFrom(
+          java.nio.ByteBuffer data)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.BatchOp parseFrom(
+          java.nio.ByteBuffer data,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data, extensionRegistry);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.BatchOp parseFrom(
+          com.google.protobuf.ByteString data)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.BatchOp parseFrom(
+          com.google.protobuf.ByteString data,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data, extensionRegistry);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.BatchOp parseFrom(byte[] data)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.BatchOp parseFrom(
+          byte[] data,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data, extensionRegistry);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.BatchOp parseFrom(java.io.InputStream input)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessageV3
+            .parseWithIOException(PARSER, input);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.BatchOp parseFrom(
+          java.io.InputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessageV3
+            .parseWithIOException(PARSER, input, extensionRegistry);
+      }
+
+      public static d_engine.client.ClientApi.WriteCommand.BatchOp parseDelimitedFrom(java.io.InputStream input)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessageV3
+            .parseDelimitedWithIOException(PARSER, input);
+      }
+
+      public static d_engine.client.ClientApi.WriteCommand.BatchOp parseDelimitedFrom(
+          java.io.InputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessageV3
+            .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.BatchOp parseFrom(
+          com.google.protobuf.CodedInputStream input)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessageV3
+            .parseWithIOException(PARSER, input);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.BatchOp parseFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessageV3
+            .parseWithIOException(PARSER, input, extensionRegistry);
+      }
+
+      @java.lang.Override
+      public Builder newBuilderForType() { return newBuilder(); }
+      public static Builder newBuilder() {
+        return DEFAULT_INSTANCE.toBuilder();
+      }
+      public static Builder newBuilder(d_engine.client.ClientApi.WriteCommand.BatchOp prototype) {
+        return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+      }
+      @java.lang.Override
+      public Builder toBuilder() {
+        return this == DEFAULT_INSTANCE
+            ? new Builder() : new Builder().mergeFrom(this);
+      }
+
+      @java.lang.Override
+      protected Builder newBuilderForType(
+          com.google.protobuf.GeneratedMessageV3.BuilderParent parent) {
+        Builder builder = new Builder(parent);
+        return builder;
+      }
+      /**
+       * Protobuf type {@code d_engine.client.WriteCommand.BatchOp}
+       */
+      public static final class Builder extends
+          com.google.protobuf.GeneratedMessageV3.Builder<Builder> implements
+          // @@protoc_insertion_point(builder_implements:d_engine.client.WriteCommand.BatchOp)
+          d_engine.client.ClientApi.WriteCommand.BatchOpOrBuilder {
+        public static final com.google.protobuf.Descriptors.Descriptor
+            getDescriptor() {
+          return d_engine.client.ClientApi.internal_static_d_engine_client_WriteCommand_BatchOp_descriptor;
+        }
+
+        @java.lang.Override
+        protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+            internalGetFieldAccessorTable() {
+          return d_engine.client.ClientApi.internal_static_d_engine_client_WriteCommand_BatchOp_fieldAccessorTable
+              .ensureFieldAccessorsInitialized(
+                  d_engine.client.ClientApi.WriteCommand.BatchOp.class, d_engine.client.ClientApi.WriteCommand.BatchOp.Builder.class);
+        }
+
+        // Construct using d_engine.client.ClientApi.WriteCommand.BatchOp.newBuilder()
+        private Builder() {
+
+        }
+
+        private Builder(
+            com.google.protobuf.GeneratedMessageV3.BuilderParent parent) {
+          super(parent);
+
+        }
+        @java.lang.Override
+        public Builder clear() {
+          super.clear();
+          bitField0_ = 0;
+          if (insertBuilder_ != null) {
+            insertBuilder_.clear();
+          }
+          if (deleteBuilder_ != null) {
+            deleteBuilder_.clear();
+          }
+          opCase_ = 0;
+          op_ = null;
+          return this;
+        }
+
+        @java.lang.Override
+        public com.google.protobuf.Descriptors.Descriptor
+            getDescriptorForType() {
+          return d_engine.client.ClientApi.internal_static_d_engine_client_WriteCommand_BatchOp_descriptor;
+        }
+
+        @java.lang.Override
+        public d_engine.client.ClientApi.WriteCommand.BatchOp getDefaultInstanceForType() {
+          return d_engine.client.ClientApi.WriteCommand.BatchOp.getDefaultInstance();
+        }
+
+        @java.lang.Override
+        public d_engine.client.ClientApi.WriteCommand.BatchOp build() {
+          d_engine.client.ClientApi.WriteCommand.BatchOp result = buildPartial();
+          if (!result.isInitialized()) {
+            throw newUninitializedMessageException(result);
+          }
+          return result;
+        }
+
+        @java.lang.Override
+        public d_engine.client.ClientApi.WriteCommand.BatchOp buildPartial() {
+          d_engine.client.ClientApi.WriteCommand.BatchOp result = new d_engine.client.ClientApi.WriteCommand.BatchOp(this);
+          if (bitField0_ != 0) { buildPartial0(result); }
+          buildPartialOneofs(result);
+          onBuilt();
+          return result;
+        }
+
+        private void buildPartial0(d_engine.client.ClientApi.WriteCommand.BatchOp result) {
+          int from_bitField0_ = bitField0_;
+        }
+
+        private void buildPartialOneofs(d_engine.client.ClientApi.WriteCommand.BatchOp result) {
+          result.opCase_ = opCase_;
+          result.op_ = this.op_;
+          if (opCase_ == 1 &&
+              insertBuilder_ != null) {
+            result.op_ = insertBuilder_.build();
+          }
+          if (opCase_ == 2 &&
+              deleteBuilder_ != null) {
+            result.op_ = deleteBuilder_.build();
+          }
+        }
+
+        @java.lang.Override
+        public Builder clone() {
+          return super.clone();
+        }
+        @java.lang.Override
+        public Builder setField(
+            com.google.protobuf.Descriptors.FieldDescriptor field,
+            java.lang.Object value) {
+          return super.setField(field, value);
+        }
+        @java.lang.Override
+        public Builder clearField(
+            com.google.protobuf.Descriptors.FieldDescriptor field) {
+          return super.clearField(field);
+        }
+        @java.lang.Override
+        public Builder clearOneof(
+            com.google.protobuf.Descriptors.OneofDescriptor oneof) {
+          return super.clearOneof(oneof);
+        }
+        @java.lang.Override
+        public Builder setRepeatedField(
+            com.google.protobuf.Descriptors.FieldDescriptor field,
+            int index, java.lang.Object value) {
+          return super.setRepeatedField(field, index, value);
+        }
+        @java.lang.Override
+        public Builder addRepeatedField(
+            com.google.protobuf.Descriptors.FieldDescriptor field,
+            java.lang.Object value) {
+          return super.addRepeatedField(field, value);
+        }
+        @java.lang.Override
+        public Builder mergeFrom(com.google.protobuf.Message other) {
+          if (other instanceof d_engine.client.ClientApi.WriteCommand.BatchOp) {
+            return mergeFrom((d_engine.client.ClientApi.WriteCommand.BatchOp)other);
+          } else {
+            super.mergeFrom(other);
+            return this;
+          }
+        }
+
+        public Builder mergeFrom(d_engine.client.ClientApi.WriteCommand.BatchOp other) {
+          if (other == d_engine.client.ClientApi.WriteCommand.BatchOp.getDefaultInstance()) return this;
+          switch (other.getOpCase()) {
+            case INSERT: {
+              mergeInsert(other.getInsert());
+              break;
+            }
+            case DELETE: {
+              mergeDelete(other.getDelete());
+              break;
+            }
+            case OP_NOT_SET: {
+              break;
+            }
+          }
+          this.mergeUnknownFields(other.getUnknownFields());
+          onChanged();
+          return this;
+        }
+
+        @java.lang.Override
+        public final boolean isInitialized() {
+          return true;
+        }
+
+        @java.lang.Override
+        public Builder mergeFrom(
+            com.google.protobuf.CodedInputStream input,
+            com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+            throws java.io.IOException {
+          if (extensionRegistry == null) {
+            throw new java.lang.NullPointerException();
+          }
+          try {
+            boolean done = false;
+            while (!done) {
+              int tag = input.readTag();
+              switch (tag) {
+                case 0:
+                  done = true;
+                  break;
+                case 10: {
+                  input.readMessage(
+                      getInsertFieldBuilder().getBuilder(),
+                      extensionRegistry);
+                  opCase_ = 1;
+                  break;
+                } // case 10
+                case 18: {
+                  input.readMessage(
+                      getDeleteFieldBuilder().getBuilder(),
+                      extensionRegistry);
+                  opCase_ = 2;
+                  break;
+                } // case 18
+                default: {
+                  if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                    done = true; // was an endgroup tag
+                  }
+                  break;
+                } // default:
+              } // switch (tag)
+            } // while (!done)
+          } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+            throw e.unwrapIOException();
+          } finally {
+            onChanged();
+          } // finally
+          return this;
+        }
+        private int opCase_ = 0;
+        private java.lang.Object op_;
+        public OpCase
+            getOpCase() {
+          return OpCase.forNumber(
+              opCase_);
+        }
+
+        public Builder clearOp() {
+          opCase_ = 0;
+          op_ = null;
+          onChanged();
+          return this;
+        }
+
+        private int bitField0_;
+
+        private com.google.protobuf.SingleFieldBuilderV3<
+            d_engine.client.ClientApi.WriteCommand.Insert, d_engine.client.ClientApi.WriteCommand.Insert.Builder, d_engine.client.ClientApi.WriteCommand.InsertOrBuilder> insertBuilder_;
+        /**
+         * <code>.d_engine.client.WriteCommand.Insert insert = 1;</code>
+         * @return Whether the insert field is set.
+         */
+        @java.lang.Override
+        public boolean hasInsert() {
+          return opCase_ == 1;
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Insert insert = 1;</code>
+         * @return The insert.
+         */
+        @java.lang.Override
+        public d_engine.client.ClientApi.WriteCommand.Insert getInsert() {
+          if (insertBuilder_ == null) {
+            if (opCase_ == 1) {
+              return (d_engine.client.ClientApi.WriteCommand.Insert) op_;
+            }
+            return d_engine.client.ClientApi.WriteCommand.Insert.getDefaultInstance();
+          } else {
+            if (opCase_ == 1) {
+              return insertBuilder_.getMessage();
+            }
+            return d_engine.client.ClientApi.WriteCommand.Insert.getDefaultInstance();
+          }
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Insert insert = 1;</code>
+         */
+        public Builder setInsert(d_engine.client.ClientApi.WriteCommand.Insert value) {
+          if (insertBuilder_ == null) {
+            if (value == null) {
+              throw new NullPointerException();
+            }
+            op_ = value;
+            onChanged();
+          } else {
+            insertBuilder_.setMessage(value);
+          }
+          opCase_ = 1;
+          return this;
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Insert insert = 1;</code>
+         */
+        public Builder setInsert(
+            d_engine.client.ClientApi.WriteCommand.Insert.Builder builderForValue) {
+          if (insertBuilder_ == null) {
+            op_ = builderForValue.build();
+            onChanged();
+          } else {
+            insertBuilder_.setMessage(builderForValue.build());
+          }
+          opCase_ = 1;
+          return this;
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Insert insert = 1;</code>
+         */
+        public Builder mergeInsert(d_engine.client.ClientApi.WriteCommand.Insert value) {
+          if (insertBuilder_ == null) {
+            if (opCase_ == 1 &&
+                op_ != d_engine.client.ClientApi.WriteCommand.Insert.getDefaultInstance()) {
+              op_ = d_engine.client.ClientApi.WriteCommand.Insert.newBuilder((d_engine.client.ClientApi.WriteCommand.Insert) op_)
+                  .mergeFrom(value).buildPartial();
+            } else {
+              op_ = value;
+            }
+            onChanged();
+          } else {
+            if (opCase_ == 1) {
+              insertBuilder_.mergeFrom(value);
+            } else {
+              insertBuilder_.setMessage(value);
+            }
+          }
+          opCase_ = 1;
+          return this;
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Insert insert = 1;</code>
+         */
+        public Builder clearInsert() {
+          if (insertBuilder_ == null) {
+            if (opCase_ == 1) {
+              opCase_ = 0;
+              op_ = null;
+              onChanged();
+            }
+          } else {
+            if (opCase_ == 1) {
+              opCase_ = 0;
+              op_ = null;
+            }
+            insertBuilder_.clear();
+          }
+          return this;
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Insert insert = 1;</code>
+         */
+        public d_engine.client.ClientApi.WriteCommand.Insert.Builder getInsertBuilder() {
+          return getInsertFieldBuilder().getBuilder();
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Insert insert = 1;</code>
+         */
+        @java.lang.Override
+        public d_engine.client.ClientApi.WriteCommand.InsertOrBuilder getInsertOrBuilder() {
+          if ((opCase_ == 1) && (insertBuilder_ != null)) {
+            return insertBuilder_.getMessageOrBuilder();
+          } else {
+            if (opCase_ == 1) {
+              return (d_engine.client.ClientApi.WriteCommand.Insert) op_;
+            }
+            return d_engine.client.ClientApi.WriteCommand.Insert.getDefaultInstance();
+          }
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Insert insert = 1;</code>
+         */
+        private com.google.protobuf.SingleFieldBuilderV3<
+            d_engine.client.ClientApi.WriteCommand.Insert, d_engine.client.ClientApi.WriteCommand.Insert.Builder, d_engine.client.ClientApi.WriteCommand.InsertOrBuilder> 
+            getInsertFieldBuilder() {
+          if (insertBuilder_ == null) {
+            if (!(opCase_ == 1)) {
+              op_ = d_engine.client.ClientApi.WriteCommand.Insert.getDefaultInstance();
+            }
+            insertBuilder_ = new com.google.protobuf.SingleFieldBuilderV3<
+                d_engine.client.ClientApi.WriteCommand.Insert, d_engine.client.ClientApi.WriteCommand.Insert.Builder, d_engine.client.ClientApi.WriteCommand.InsertOrBuilder>(
+                    (d_engine.client.ClientApi.WriteCommand.Insert) op_,
+                    getParentForChildren(),
+                    isClean());
+            op_ = null;
+          }
+          opCase_ = 1;
+          onChanged();
+          return insertBuilder_;
+        }
+
+        private com.google.protobuf.SingleFieldBuilderV3<
+            d_engine.client.ClientApi.WriteCommand.Delete, d_engine.client.ClientApi.WriteCommand.Delete.Builder, d_engine.client.ClientApi.WriteCommand.DeleteOrBuilder> deleteBuilder_;
+        /**
+         * <code>.d_engine.client.WriteCommand.Delete delete = 2;</code>
+         * @return Whether the delete field is set.
+         */
+        @java.lang.Override
+        public boolean hasDelete() {
+          return opCase_ == 2;
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Delete delete = 2;</code>
+         * @return The delete.
+         */
+        @java.lang.Override
+        public d_engine.client.ClientApi.WriteCommand.Delete getDelete() {
+          if (deleteBuilder_ == null) {
+            if (opCase_ == 2) {
+              return (d_engine.client.ClientApi.WriteCommand.Delete) op_;
+            }
+            return d_engine.client.ClientApi.WriteCommand.Delete.getDefaultInstance();
+          } else {
+            if (opCase_ == 2) {
+              return deleteBuilder_.getMessage();
+            }
+            return d_engine.client.ClientApi.WriteCommand.Delete.getDefaultInstance();
+          }
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Delete delete = 2;</code>
+         */
+        public Builder setDelete(d_engine.client.ClientApi.WriteCommand.Delete value) {
+          if (deleteBuilder_ == null) {
+            if (value == null) {
+              throw new NullPointerException();
+            }
+            op_ = value;
+            onChanged();
+          } else {
+            deleteBuilder_.setMessage(value);
+          }
+          opCase_ = 2;
+          return this;
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Delete delete = 2;</code>
+         */
+        public Builder setDelete(
+            d_engine.client.ClientApi.WriteCommand.Delete.Builder builderForValue) {
+          if (deleteBuilder_ == null) {
+            op_ = builderForValue.build();
+            onChanged();
+          } else {
+            deleteBuilder_.setMessage(builderForValue.build());
+          }
+          opCase_ = 2;
+          return this;
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Delete delete = 2;</code>
+         */
+        public Builder mergeDelete(d_engine.client.ClientApi.WriteCommand.Delete value) {
+          if (deleteBuilder_ == null) {
+            if (opCase_ == 2 &&
+                op_ != d_engine.client.ClientApi.WriteCommand.Delete.getDefaultInstance()) {
+              op_ = d_engine.client.ClientApi.WriteCommand.Delete.newBuilder((d_engine.client.ClientApi.WriteCommand.Delete) op_)
+                  .mergeFrom(value).buildPartial();
+            } else {
+              op_ = value;
+            }
+            onChanged();
+          } else {
+            if (opCase_ == 2) {
+              deleteBuilder_.mergeFrom(value);
+            } else {
+              deleteBuilder_.setMessage(value);
+            }
+          }
+          opCase_ = 2;
+          return this;
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Delete delete = 2;</code>
+         */
+        public Builder clearDelete() {
+          if (deleteBuilder_ == null) {
+            if (opCase_ == 2) {
+              opCase_ = 0;
+              op_ = null;
+              onChanged();
+            }
+          } else {
+            if (opCase_ == 2) {
+              opCase_ = 0;
+              op_ = null;
+            }
+            deleteBuilder_.clear();
+          }
+          return this;
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Delete delete = 2;</code>
+         */
+        public d_engine.client.ClientApi.WriteCommand.Delete.Builder getDeleteBuilder() {
+          return getDeleteFieldBuilder().getBuilder();
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Delete delete = 2;</code>
+         */
+        @java.lang.Override
+        public d_engine.client.ClientApi.WriteCommand.DeleteOrBuilder getDeleteOrBuilder() {
+          if ((opCase_ == 2) && (deleteBuilder_ != null)) {
+            return deleteBuilder_.getMessageOrBuilder();
+          } else {
+            if (opCase_ == 2) {
+              return (d_engine.client.ClientApi.WriteCommand.Delete) op_;
+            }
+            return d_engine.client.ClientApi.WriteCommand.Delete.getDefaultInstance();
+          }
+        }
+        /**
+         * <code>.d_engine.client.WriteCommand.Delete delete = 2;</code>
+         */
+        private com.google.protobuf.SingleFieldBuilderV3<
+            d_engine.client.ClientApi.WriteCommand.Delete, d_engine.client.ClientApi.WriteCommand.Delete.Builder, d_engine.client.ClientApi.WriteCommand.DeleteOrBuilder> 
+            getDeleteFieldBuilder() {
+          if (deleteBuilder_ == null) {
+            if (!(opCase_ == 2)) {
+              op_ = d_engine.client.ClientApi.WriteCommand.Delete.getDefaultInstance();
+            }
+            deleteBuilder_ = new com.google.protobuf.SingleFieldBuilderV3<
+                d_engine.client.ClientApi.WriteCommand.Delete, d_engine.client.ClientApi.WriteCommand.Delete.Builder, d_engine.client.ClientApi.WriteCommand.DeleteOrBuilder>(
+                    (d_engine.client.ClientApi.WriteCommand.Delete) op_,
+                    getParentForChildren(),
+                    isClean());
+            op_ = null;
+          }
+          opCase_ = 2;
+          onChanged();
+          return deleteBuilder_;
+        }
+        @java.lang.Override
+        public final Builder setUnknownFields(
+            final com.google.protobuf.UnknownFieldSet unknownFields) {
+          return super.setUnknownFields(unknownFields);
+        }
+
+        @java.lang.Override
+        public final Builder mergeUnknownFields(
+            final com.google.protobuf.UnknownFieldSet unknownFields) {
+          return super.mergeUnknownFields(unknownFields);
+        }
+
+
+        // @@protoc_insertion_point(builder_scope:d_engine.client.WriteCommand.BatchOp)
+      }
+
+      // @@protoc_insertion_point(class_scope:d_engine.client.WriteCommand.BatchOp)
+      private static final d_engine.client.ClientApi.WriteCommand.BatchOp DEFAULT_INSTANCE;
+      static {
+        DEFAULT_INSTANCE = new d_engine.client.ClientApi.WriteCommand.BatchOp();
+      }
+
+      public static d_engine.client.ClientApi.WriteCommand.BatchOp getDefaultInstance() {
+        return DEFAULT_INSTANCE;
+      }
+
+      private static final com.google.protobuf.Parser<BatchOp>
+          PARSER = new com.google.protobuf.AbstractParser<BatchOp>() {
+        @java.lang.Override
+        public BatchOp parsePartialFrom(
+            com.google.protobuf.CodedInputStream input,
+            com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+            throws com.google.protobuf.InvalidProtocolBufferException {
+          Builder builder = newBuilder();
+          try {
+            builder.mergeFrom(input, extensionRegistry);
+          } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+            throw e.setUnfinishedMessage(builder.buildPartial());
+          } catch (com.google.protobuf.UninitializedMessageException e) {
+            throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+          } catch (java.io.IOException e) {
+            throw new com.google.protobuf.InvalidProtocolBufferException(e)
+                .setUnfinishedMessage(builder.buildPartial());
+          }
+          return builder.buildPartial();
+        }
+      };
+
+      public static com.google.protobuf.Parser<BatchOp> parser() {
+        return PARSER;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Parser<BatchOp> getParserForType() {
+        return PARSER;
+      }
+
+      @java.lang.Override
+      public d_engine.client.ClientApi.WriteCommand.BatchOp getDefaultInstanceForType() {
+        return DEFAULT_INSTANCE;
+      }
+
+    }
+
+    public interface BatchOrBuilder extends
+        // @@protoc_insertion_point(interface_extends:d_engine.client.WriteCommand.Batch)
+        com.google.protobuf.MessageOrBuilder {
+
+      /**
+       * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+       */
+      java.util.List<d_engine.client.ClientApi.WriteCommand.BatchOp> 
+          getOpsList();
+      /**
+       * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+       */
+      d_engine.client.ClientApi.WriteCommand.BatchOp getOps(int index);
+      /**
+       * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+       */
+      int getOpsCount();
+      /**
+       * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+       */
+      java.util.List<? extends d_engine.client.ClientApi.WriteCommand.BatchOpOrBuilder> 
+          getOpsOrBuilderList();
+      /**
+       * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+       */
+      d_engine.client.ClientApi.WriteCommand.BatchOpOrBuilder getOpsOrBuilder(
+          int index);
+    }
+    /**
+     * Protobuf type {@code d_engine.client.WriteCommand.Batch}
+     */
+    public static final class Batch extends
+        com.google.protobuf.GeneratedMessageV3 implements
+        // @@protoc_insertion_point(message_implements:d_engine.client.WriteCommand.Batch)
+        BatchOrBuilder {
+    private static final long serialVersionUID = 0L;
+      // Use Batch.newBuilder() to construct.
+      private Batch(com.google.protobuf.GeneratedMessageV3.Builder<?> builder) {
+        super(builder);
+      }
+      private Batch() {
+        ops_ = java.util.Collections.emptyList();
+      }
+
+      @java.lang.Override
+      @SuppressWarnings({"unused"})
+      protected java.lang.Object newInstance(
+          UnusedPrivateParameter unused) {
+        return new Batch();
+      }
+
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return d_engine.client.ClientApi.internal_static_d_engine_client_WriteCommand_Batch_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return d_engine.client.ClientApi.internal_static_d_engine_client_WriteCommand_Batch_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                d_engine.client.ClientApi.WriteCommand.Batch.class, d_engine.client.ClientApi.WriteCommand.Batch.Builder.class);
+      }
+
+      public static final int OPS_FIELD_NUMBER = 1;
+      @SuppressWarnings("serial")
+      private java.util.List<d_engine.client.ClientApi.WriteCommand.BatchOp> ops_;
+      /**
+       * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+       */
+      @java.lang.Override
+      public java.util.List<d_engine.client.ClientApi.WriteCommand.BatchOp> getOpsList() {
+        return ops_;
+      }
+      /**
+       * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+       */
+      @java.lang.Override
+      public java.util.List<? extends d_engine.client.ClientApi.WriteCommand.BatchOpOrBuilder> 
+          getOpsOrBuilderList() {
+        return ops_;
+      }
+      /**
+       * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+       */
+      @java.lang.Override
+      public int getOpsCount() {
+        return ops_.size();
+      }
+      /**
+       * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+       */
+      @java.lang.Override
+      public d_engine.client.ClientApi.WriteCommand.BatchOp getOps(int index) {
+        return ops_.get(index);
+      }
+      /**
+       * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+       */
+      @java.lang.Override
+      public d_engine.client.ClientApi.WriteCommand.BatchOpOrBuilder getOpsOrBuilder(
+          int index) {
+        return ops_.get(index);
+      }
+
+      private byte memoizedIsInitialized = -1;
+      @java.lang.Override
+      public final boolean isInitialized() {
+        byte isInitialized = memoizedIsInitialized;
+        if (isInitialized == 1) return true;
+        if (isInitialized == 0) return false;
+
+        memoizedIsInitialized = 1;
+        return true;
+      }
+
+      @java.lang.Override
+      public void writeTo(com.google.protobuf.CodedOutputStream output)
+                          throws java.io.IOException {
+        for (int i = 0; i < ops_.size(); i++) {
+          output.writeMessage(1, ops_.get(i));
+        }
+        getUnknownFields().writeTo(output);
+      }
+
+      @java.lang.Override
+      public int getSerializedSize() {
+        int size = memoizedSize;
+        if (size != -1) return size;
+
+        size = 0;
+        for (int i = 0; i < ops_.size(); i++) {
+          size += com.google.protobuf.CodedOutputStream
+            .computeMessageSize(1, ops_.get(i));
+        }
+        size += getUnknownFields().getSerializedSize();
+        memoizedSize = size;
+        return size;
+      }
+
+      @java.lang.Override
+      public boolean equals(final java.lang.Object obj) {
+        if (obj == this) {
+         return true;
+        }
+        if (!(obj instanceof d_engine.client.ClientApi.WriteCommand.Batch)) {
+          return super.equals(obj);
+        }
+        d_engine.client.ClientApi.WriteCommand.Batch other = (d_engine.client.ClientApi.WriteCommand.Batch) obj;
+
+        if (!getOpsList()
+            .equals(other.getOpsList())) return false;
+        if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+        return true;
+      }
+
+      @java.lang.Override
+      public int hashCode() {
+        if (memoizedHashCode != 0) {
+          return memoizedHashCode;
+        }
+        int hash = 41;
+        hash = (19 * hash) + getDescriptor().hashCode();
+        if (getOpsCount() > 0) {
+          hash = (37 * hash) + OPS_FIELD_NUMBER;
+          hash = (53 * hash) + getOpsList().hashCode();
+        }
+        hash = (29 * hash) + getUnknownFields().hashCode();
+        memoizedHashCode = hash;
+        return hash;
+      }
+
+      public static d_engine.client.ClientApi.WriteCommand.Batch parseFrom(
+          java.nio.ByteBuffer data)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.Batch parseFrom(
+          java.nio.ByteBuffer data,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data, extensionRegistry);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.Batch parseFrom(
+          com.google.protobuf.ByteString data)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.Batch parseFrom(
+          com.google.protobuf.ByteString data,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data, extensionRegistry);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.Batch parseFrom(byte[] data)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.Batch parseFrom(
+          byte[] data,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data, extensionRegistry);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.Batch parseFrom(java.io.InputStream input)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessageV3
+            .parseWithIOException(PARSER, input);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.Batch parseFrom(
+          java.io.InputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessageV3
+            .parseWithIOException(PARSER, input, extensionRegistry);
+      }
+
+      public static d_engine.client.ClientApi.WriteCommand.Batch parseDelimitedFrom(java.io.InputStream input)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessageV3
+            .parseDelimitedWithIOException(PARSER, input);
+      }
+
+      public static d_engine.client.ClientApi.WriteCommand.Batch parseDelimitedFrom(
+          java.io.InputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessageV3
+            .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.Batch parseFrom(
+          com.google.protobuf.CodedInputStream input)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessageV3
+            .parseWithIOException(PARSER, input);
+      }
+      public static d_engine.client.ClientApi.WriteCommand.Batch parseFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessageV3
+            .parseWithIOException(PARSER, input, extensionRegistry);
+      }
+
+      @java.lang.Override
+      public Builder newBuilderForType() { return newBuilder(); }
+      public static Builder newBuilder() {
+        return DEFAULT_INSTANCE.toBuilder();
+      }
+      public static Builder newBuilder(d_engine.client.ClientApi.WriteCommand.Batch prototype) {
+        return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+      }
+      @java.lang.Override
+      public Builder toBuilder() {
+        return this == DEFAULT_INSTANCE
+            ? new Builder() : new Builder().mergeFrom(this);
+      }
+
+      @java.lang.Override
+      protected Builder newBuilderForType(
+          com.google.protobuf.GeneratedMessageV3.BuilderParent parent) {
+        Builder builder = new Builder(parent);
+        return builder;
+      }
+      /**
+       * Protobuf type {@code d_engine.client.WriteCommand.Batch}
+       */
+      public static final class Builder extends
+          com.google.protobuf.GeneratedMessageV3.Builder<Builder> implements
+          // @@protoc_insertion_point(builder_implements:d_engine.client.WriteCommand.Batch)
+          d_engine.client.ClientApi.WriteCommand.BatchOrBuilder {
+        public static final com.google.protobuf.Descriptors.Descriptor
+            getDescriptor() {
+          return d_engine.client.ClientApi.internal_static_d_engine_client_WriteCommand_Batch_descriptor;
+        }
+
+        @java.lang.Override
+        protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+            internalGetFieldAccessorTable() {
+          return d_engine.client.ClientApi.internal_static_d_engine_client_WriteCommand_Batch_fieldAccessorTable
+              .ensureFieldAccessorsInitialized(
+                  d_engine.client.ClientApi.WriteCommand.Batch.class, d_engine.client.ClientApi.WriteCommand.Batch.Builder.class);
+        }
+
+        // Construct using d_engine.client.ClientApi.WriteCommand.Batch.newBuilder()
+        private Builder() {
+
+        }
+
+        private Builder(
+            com.google.protobuf.GeneratedMessageV3.BuilderParent parent) {
+          super(parent);
+
+        }
+        @java.lang.Override
+        public Builder clear() {
+          super.clear();
+          bitField0_ = 0;
+          if (opsBuilder_ == null) {
+            ops_ = java.util.Collections.emptyList();
+          } else {
+            ops_ = null;
+            opsBuilder_.clear();
+          }
+          bitField0_ = (bitField0_ & ~0x00000001);
+          return this;
+        }
+
+        @java.lang.Override
+        public com.google.protobuf.Descriptors.Descriptor
+            getDescriptorForType() {
+          return d_engine.client.ClientApi.internal_static_d_engine_client_WriteCommand_Batch_descriptor;
+        }
+
+        @java.lang.Override
+        public d_engine.client.ClientApi.WriteCommand.Batch getDefaultInstanceForType() {
+          return d_engine.client.ClientApi.WriteCommand.Batch.getDefaultInstance();
+        }
+
+        @java.lang.Override
+        public d_engine.client.ClientApi.WriteCommand.Batch build() {
+          d_engine.client.ClientApi.WriteCommand.Batch result = buildPartial();
+          if (!result.isInitialized()) {
+            throw newUninitializedMessageException(result);
+          }
+          return result;
+        }
+
+        @java.lang.Override
+        public d_engine.client.ClientApi.WriteCommand.Batch buildPartial() {
+          d_engine.client.ClientApi.WriteCommand.Batch result = new d_engine.client.ClientApi.WriteCommand.Batch(this);
+          buildPartialRepeatedFields(result);
+          if (bitField0_ != 0) { buildPartial0(result); }
+          onBuilt();
+          return result;
+        }
+
+        private void buildPartialRepeatedFields(d_engine.client.ClientApi.WriteCommand.Batch result) {
+          if (opsBuilder_ == null) {
+            if (((bitField0_ & 0x00000001) != 0)) {
+              ops_ = java.util.Collections.unmodifiableList(ops_);
+              bitField0_ = (bitField0_ & ~0x00000001);
+            }
+            result.ops_ = ops_;
+          } else {
+            result.ops_ = opsBuilder_.build();
+          }
+        }
+
+        private void buildPartial0(d_engine.client.ClientApi.WriteCommand.Batch result) {
+          int from_bitField0_ = bitField0_;
+        }
+
+        @java.lang.Override
+        public Builder clone() {
+          return super.clone();
+        }
+        @java.lang.Override
+        public Builder setField(
+            com.google.protobuf.Descriptors.FieldDescriptor field,
+            java.lang.Object value) {
+          return super.setField(field, value);
+        }
+        @java.lang.Override
+        public Builder clearField(
+            com.google.protobuf.Descriptors.FieldDescriptor field) {
+          return super.clearField(field);
+        }
+        @java.lang.Override
+        public Builder clearOneof(
+            com.google.protobuf.Descriptors.OneofDescriptor oneof) {
+          return super.clearOneof(oneof);
+        }
+        @java.lang.Override
+        public Builder setRepeatedField(
+            com.google.protobuf.Descriptors.FieldDescriptor field,
+            int index, java.lang.Object value) {
+          return super.setRepeatedField(field, index, value);
+        }
+        @java.lang.Override
+        public Builder addRepeatedField(
+            com.google.protobuf.Descriptors.FieldDescriptor field,
+            java.lang.Object value) {
+          return super.addRepeatedField(field, value);
+        }
+        @java.lang.Override
+        public Builder mergeFrom(com.google.protobuf.Message other) {
+          if (other instanceof d_engine.client.ClientApi.WriteCommand.Batch) {
+            return mergeFrom((d_engine.client.ClientApi.WriteCommand.Batch)other);
+          } else {
+            super.mergeFrom(other);
+            return this;
+          }
+        }
+
+        public Builder mergeFrom(d_engine.client.ClientApi.WriteCommand.Batch other) {
+          if (other == d_engine.client.ClientApi.WriteCommand.Batch.getDefaultInstance()) return this;
+          if (opsBuilder_ == null) {
+            if (!other.ops_.isEmpty()) {
+              if (ops_.isEmpty()) {
+                ops_ = other.ops_;
+                bitField0_ = (bitField0_ & ~0x00000001);
+              } else {
+                ensureOpsIsMutable();
+                ops_.addAll(other.ops_);
+              }
+              onChanged();
+            }
+          } else {
+            if (!other.ops_.isEmpty()) {
+              if (opsBuilder_.isEmpty()) {
+                opsBuilder_.dispose();
+                opsBuilder_ = null;
+                ops_ = other.ops_;
+                bitField0_ = (bitField0_ & ~0x00000001);
+                opsBuilder_ = 
+                  com.google.protobuf.GeneratedMessageV3.alwaysUseFieldBuilders ?
+                     getOpsFieldBuilder() : null;
+              } else {
+                opsBuilder_.addAllMessages(other.ops_);
+              }
+            }
+          }
+          this.mergeUnknownFields(other.getUnknownFields());
+          onChanged();
+          return this;
+        }
+
+        @java.lang.Override
+        public final boolean isInitialized() {
+          return true;
+        }
+
+        @java.lang.Override
+        public Builder mergeFrom(
+            com.google.protobuf.CodedInputStream input,
+            com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+            throws java.io.IOException {
+          if (extensionRegistry == null) {
+            throw new java.lang.NullPointerException();
+          }
+          try {
+            boolean done = false;
+            while (!done) {
+              int tag = input.readTag();
+              switch (tag) {
+                case 0:
+                  done = true;
+                  break;
+                case 10: {
+                  d_engine.client.ClientApi.WriteCommand.BatchOp m =
+                      input.readMessage(
+                          d_engine.client.ClientApi.WriteCommand.BatchOp.parser(),
+                          extensionRegistry);
+                  if (opsBuilder_ == null) {
+                    ensureOpsIsMutable();
+                    ops_.add(m);
+                  } else {
+                    opsBuilder_.addMessage(m);
+                  }
+                  break;
+                } // case 10
+                default: {
+                  if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                    done = true; // was an endgroup tag
+                  }
+                  break;
+                } // default:
+              } // switch (tag)
+            } // while (!done)
+          } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+            throw e.unwrapIOException();
+          } finally {
+            onChanged();
+          } // finally
+          return this;
+        }
+        private int bitField0_;
+
+        private java.util.List<d_engine.client.ClientApi.WriteCommand.BatchOp> ops_ =
+          java.util.Collections.emptyList();
+        private void ensureOpsIsMutable() {
+          if (!((bitField0_ & 0x00000001) != 0)) {
+            ops_ = new java.util.ArrayList<d_engine.client.ClientApi.WriteCommand.BatchOp>(ops_);
+            bitField0_ |= 0x00000001;
+           }
+        }
+
+        private com.google.protobuf.RepeatedFieldBuilderV3<
+            d_engine.client.ClientApi.WriteCommand.BatchOp, d_engine.client.ClientApi.WriteCommand.BatchOp.Builder, d_engine.client.ClientApi.WriteCommand.BatchOpOrBuilder> opsBuilder_;
+
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public java.util.List<d_engine.client.ClientApi.WriteCommand.BatchOp> getOpsList() {
+          if (opsBuilder_ == null) {
+            return java.util.Collections.unmodifiableList(ops_);
+          } else {
+            return opsBuilder_.getMessageList();
+          }
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public int getOpsCount() {
+          if (opsBuilder_ == null) {
+            return ops_.size();
+          } else {
+            return opsBuilder_.getCount();
+          }
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public d_engine.client.ClientApi.WriteCommand.BatchOp getOps(int index) {
+          if (opsBuilder_ == null) {
+            return ops_.get(index);
+          } else {
+            return opsBuilder_.getMessage(index);
+          }
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public Builder setOps(
+            int index, d_engine.client.ClientApi.WriteCommand.BatchOp value) {
+          if (opsBuilder_ == null) {
+            if (value == null) {
+              throw new NullPointerException();
+            }
+            ensureOpsIsMutable();
+            ops_.set(index, value);
+            onChanged();
+          } else {
+            opsBuilder_.setMessage(index, value);
+          }
+          return this;
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public Builder setOps(
+            int index, d_engine.client.ClientApi.WriteCommand.BatchOp.Builder builderForValue) {
+          if (opsBuilder_ == null) {
+            ensureOpsIsMutable();
+            ops_.set(index, builderForValue.build());
+            onChanged();
+          } else {
+            opsBuilder_.setMessage(index, builderForValue.build());
+          }
+          return this;
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public Builder addOps(d_engine.client.ClientApi.WriteCommand.BatchOp value) {
+          if (opsBuilder_ == null) {
+            if (value == null) {
+              throw new NullPointerException();
+            }
+            ensureOpsIsMutable();
+            ops_.add(value);
+            onChanged();
+          } else {
+            opsBuilder_.addMessage(value);
+          }
+          return this;
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public Builder addOps(
+            int index, d_engine.client.ClientApi.WriteCommand.BatchOp value) {
+          if (opsBuilder_ == null) {
+            if (value == null) {
+              throw new NullPointerException();
+            }
+            ensureOpsIsMutable();
+            ops_.add(index, value);
+            onChanged();
+          } else {
+            opsBuilder_.addMessage(index, value);
+          }
+          return this;
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public Builder addOps(
+            d_engine.client.ClientApi.WriteCommand.BatchOp.Builder builderForValue) {
+          if (opsBuilder_ == null) {
+            ensureOpsIsMutable();
+            ops_.add(builderForValue.build());
+            onChanged();
+          } else {
+            opsBuilder_.addMessage(builderForValue.build());
+          }
+          return this;
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public Builder addOps(
+            int index, d_engine.client.ClientApi.WriteCommand.BatchOp.Builder builderForValue) {
+          if (opsBuilder_ == null) {
+            ensureOpsIsMutable();
+            ops_.add(index, builderForValue.build());
+            onChanged();
+          } else {
+            opsBuilder_.addMessage(index, builderForValue.build());
+          }
+          return this;
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public Builder addAllOps(
+            java.lang.Iterable<? extends d_engine.client.ClientApi.WriteCommand.BatchOp> values) {
+          if (opsBuilder_ == null) {
+            ensureOpsIsMutable();
+            com.google.protobuf.AbstractMessageLite.Builder.addAll(
+                values, ops_);
+            onChanged();
+          } else {
+            opsBuilder_.addAllMessages(values);
+          }
+          return this;
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public Builder clearOps() {
+          if (opsBuilder_ == null) {
+            ops_ = java.util.Collections.emptyList();
+            bitField0_ = (bitField0_ & ~0x00000001);
+            onChanged();
+          } else {
+            opsBuilder_.clear();
+          }
+          return this;
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public Builder removeOps(int index) {
+          if (opsBuilder_ == null) {
+            ensureOpsIsMutable();
+            ops_.remove(index);
+            onChanged();
+          } else {
+            opsBuilder_.remove(index);
+          }
+          return this;
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public d_engine.client.ClientApi.WriteCommand.BatchOp.Builder getOpsBuilder(
+            int index) {
+          return getOpsFieldBuilder().getBuilder(index);
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public d_engine.client.ClientApi.WriteCommand.BatchOpOrBuilder getOpsOrBuilder(
+            int index) {
+          if (opsBuilder_ == null) {
+            return ops_.get(index);  } else {
+            return opsBuilder_.getMessageOrBuilder(index);
+          }
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public java.util.List<? extends d_engine.client.ClientApi.WriteCommand.BatchOpOrBuilder> 
+             getOpsOrBuilderList() {
+          if (opsBuilder_ != null) {
+            return opsBuilder_.getMessageOrBuilderList();
+          } else {
+            return java.util.Collections.unmodifiableList(ops_);
+          }
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public d_engine.client.ClientApi.WriteCommand.BatchOp.Builder addOpsBuilder() {
+          return getOpsFieldBuilder().addBuilder(
+              d_engine.client.ClientApi.WriteCommand.BatchOp.getDefaultInstance());
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public d_engine.client.ClientApi.WriteCommand.BatchOp.Builder addOpsBuilder(
+            int index) {
+          return getOpsFieldBuilder().addBuilder(
+              index, d_engine.client.ClientApi.WriteCommand.BatchOp.getDefaultInstance());
+        }
+        /**
+         * <code>repeated .d_engine.client.WriteCommand.BatchOp ops = 1;</code>
+         */
+        public java.util.List<d_engine.client.ClientApi.WriteCommand.BatchOp.Builder> 
+             getOpsBuilderList() {
+          return getOpsFieldBuilder().getBuilderList();
+        }
+        private com.google.protobuf.RepeatedFieldBuilderV3<
+            d_engine.client.ClientApi.WriteCommand.BatchOp, d_engine.client.ClientApi.WriteCommand.BatchOp.Builder, d_engine.client.ClientApi.WriteCommand.BatchOpOrBuilder> 
+            getOpsFieldBuilder() {
+          if (opsBuilder_ == null) {
+            opsBuilder_ = new com.google.protobuf.RepeatedFieldBuilderV3<
+                d_engine.client.ClientApi.WriteCommand.BatchOp, d_engine.client.ClientApi.WriteCommand.BatchOp.Builder, d_engine.client.ClientApi.WriteCommand.BatchOpOrBuilder>(
+                    ops_,
+                    ((bitField0_ & 0x00000001) != 0),
+                    getParentForChildren(),
+                    isClean());
+            ops_ = null;
+          }
+          return opsBuilder_;
+        }
+        @java.lang.Override
+        public final Builder setUnknownFields(
+            final com.google.protobuf.UnknownFieldSet unknownFields) {
+          return super.setUnknownFields(unknownFields);
+        }
+
+        @java.lang.Override
+        public final Builder mergeUnknownFields(
+            final com.google.protobuf.UnknownFieldSet unknownFields) {
+          return super.mergeUnknownFields(unknownFields);
+        }
+
+
+        // @@protoc_insertion_point(builder_scope:d_engine.client.WriteCommand.Batch)
+      }
+
+      // @@protoc_insertion_point(class_scope:d_engine.client.WriteCommand.Batch)
+      private static final d_engine.client.ClientApi.WriteCommand.Batch DEFAULT_INSTANCE;
+      static {
+        DEFAULT_INSTANCE = new d_engine.client.ClientApi.WriteCommand.Batch();
+      }
+
+      public static d_engine.client.ClientApi.WriteCommand.Batch getDefaultInstance() {
+        return DEFAULT_INSTANCE;
+      }
+
+      private static final com.google.protobuf.Parser<Batch>
+          PARSER = new com.google.protobuf.AbstractParser<Batch>() {
+        @java.lang.Override
+        public Batch parsePartialFrom(
+            com.google.protobuf.CodedInputStream input,
+            com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+            throws com.google.protobuf.InvalidProtocolBufferException {
+          Builder builder = newBuilder();
+          try {
+            builder.mergeFrom(input, extensionRegistry);
+          } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+            throw e.setUnfinishedMessage(builder.buildPartial());
+          } catch (com.google.protobuf.UninitializedMessageException e) {
+            throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+          } catch (java.io.IOException e) {
+            throw new com.google.protobuf.InvalidProtocolBufferException(e)
+                .setUnfinishedMessage(builder.buildPartial());
+          }
+          return builder.buildPartial();
+        }
+      };
+
+      public static com.google.protobuf.Parser<Batch> parser() {
+        return PARSER;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Parser<Batch> getParserForType() {
+        return PARSER;
+      }
+
+      @java.lang.Override
+      public d_engine.client.ClientApi.WriteCommand.Batch getDefaultInstanceForType() {
+        return DEFAULT_INSTANCE;
+      }
+
+    }
+
     private int operationCase_ = 0;
     @SuppressWarnings("serial")
     private java.lang.Object operation_;
@@ -2282,6 +3908,7 @@ public final class ClientApi {
       INSERT(1),
       DELETE(2),
       COMPARE_AND_SWAP(3),
+      BATCH(4),
       OPERATION_NOT_SET(0);
       private final int value;
       private OperationCase(int value) {
@@ -2302,6 +3929,7 @@ public final class ClientApi {
           case 1: return INSERT;
           case 2: return DELETE;
           case 3: return COMPARE_AND_SWAP;
+          case 4: return BATCH;
           case 0: return OPERATION_NOT_SET;
           default: return null;
         }
@@ -2410,6 +4038,37 @@ public final class ClientApi {
       return d_engine.client.ClientApi.WriteCommand.CompareAndSwap.getDefaultInstance();
     }
 
+    public static final int BATCH_FIELD_NUMBER = 4;
+    /**
+     * <code>.d_engine.client.WriteCommand.Batch batch = 4;</code>
+     * @return Whether the batch field is set.
+     */
+    @java.lang.Override
+    public boolean hasBatch() {
+      return operationCase_ == 4;
+    }
+    /**
+     * <code>.d_engine.client.WriteCommand.Batch batch = 4;</code>
+     * @return The batch.
+     */
+    @java.lang.Override
+    public d_engine.client.ClientApi.WriteCommand.Batch getBatch() {
+      if (operationCase_ == 4) {
+         return (d_engine.client.ClientApi.WriteCommand.Batch) operation_;
+      }
+      return d_engine.client.ClientApi.WriteCommand.Batch.getDefaultInstance();
+    }
+    /**
+     * <code>.d_engine.client.WriteCommand.Batch batch = 4;</code>
+     */
+    @java.lang.Override
+    public d_engine.client.ClientApi.WriteCommand.BatchOrBuilder getBatchOrBuilder() {
+      if (operationCase_ == 4) {
+         return (d_engine.client.ClientApi.WriteCommand.Batch) operation_;
+      }
+      return d_engine.client.ClientApi.WriteCommand.Batch.getDefaultInstance();
+    }
+
     private byte memoizedIsInitialized = -1;
     @java.lang.Override
     public final boolean isInitialized() {
@@ -2433,6 +4092,9 @@ public final class ClientApi {
       if (operationCase_ == 3) {
         output.writeMessage(3, (d_engine.client.ClientApi.WriteCommand.CompareAndSwap) operation_);
       }
+      if (operationCase_ == 4) {
+        output.writeMessage(4, (d_engine.client.ClientApi.WriteCommand.Batch) operation_);
+      }
       getUnknownFields().writeTo(output);
     }
 
@@ -2453,6 +4115,10 @@ public final class ClientApi {
       if (operationCase_ == 3) {
         size += com.google.protobuf.CodedOutputStream
           .computeMessageSize(3, (d_engine.client.ClientApi.WriteCommand.CompareAndSwap) operation_);
+      }
+      if (operationCase_ == 4) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(4, (d_engine.client.ClientApi.WriteCommand.Batch) operation_);
       }
       size += getUnknownFields().getSerializedSize();
       memoizedSize = size;
@@ -2483,6 +4149,10 @@ public final class ClientApi {
           if (!getCompareAndSwap()
               .equals(other.getCompareAndSwap())) return false;
           break;
+        case 4:
+          if (!getBatch()
+              .equals(other.getBatch())) return false;
+          break;
         case 0:
         default:
       }
@@ -2509,6 +4179,10 @@ public final class ClientApi {
         case 3:
           hash = (37 * hash) + COMPARE_AND_SWAP_FIELD_NUMBER;
           hash = (53 * hash) + getCompareAndSwap().hashCode();
+          break;
+        case 4:
+          hash = (37 * hash) + BATCH_FIELD_NUMBER;
+          hash = (53 * hash) + getBatch().hashCode();
           break;
         case 0:
         default:
@@ -2657,6 +4331,9 @@ public final class ClientApi {
         if (compareAndSwapBuilder_ != null) {
           compareAndSwapBuilder_.clear();
         }
+        if (batchBuilder_ != null) {
+          batchBuilder_.clear();
+        }
         operationCase_ = 0;
         operation_ = null;
         return this;
@@ -2709,6 +4386,10 @@ public final class ClientApi {
         if (operationCase_ == 3 &&
             compareAndSwapBuilder_ != null) {
           result.operation_ = compareAndSwapBuilder_.build();
+        }
+        if (operationCase_ == 4 &&
+            batchBuilder_ != null) {
+          result.operation_ = batchBuilder_.build();
         }
       }
 
@@ -2769,6 +4450,10 @@ public final class ClientApi {
             mergeCompareAndSwap(other.getCompareAndSwap());
             break;
           }
+          case BATCH: {
+            mergeBatch(other.getBatch());
+            break;
+          }
           case OPERATION_NOT_SET: {
             break;
           }
@@ -2820,6 +4505,13 @@ public final class ClientApi {
                 operationCase_ = 3;
                 break;
               } // case 26
+              case 34: {
+                input.readMessage(
+                    getBatchFieldBuilder().getBuilder(),
+                    extensionRegistry);
+                operationCase_ = 4;
+                break;
+              } // case 34
               default: {
                 if (!super.parseUnknownField(input, extensionRegistry, tag)) {
                   done = true; // was an endgroup tag
@@ -3276,6 +4968,148 @@ public final class ClientApi {
         operationCase_ = 3;
         onChanged();
         return compareAndSwapBuilder_;
+      }
+
+      private com.google.protobuf.SingleFieldBuilderV3<
+          d_engine.client.ClientApi.WriteCommand.Batch, d_engine.client.ClientApi.WriteCommand.Batch.Builder, d_engine.client.ClientApi.WriteCommand.BatchOrBuilder> batchBuilder_;
+      /**
+       * <code>.d_engine.client.WriteCommand.Batch batch = 4;</code>
+       * @return Whether the batch field is set.
+       */
+      @java.lang.Override
+      public boolean hasBatch() {
+        return operationCase_ == 4;
+      }
+      /**
+       * <code>.d_engine.client.WriteCommand.Batch batch = 4;</code>
+       * @return The batch.
+       */
+      @java.lang.Override
+      public d_engine.client.ClientApi.WriteCommand.Batch getBatch() {
+        if (batchBuilder_ == null) {
+          if (operationCase_ == 4) {
+            return (d_engine.client.ClientApi.WriteCommand.Batch) operation_;
+          }
+          return d_engine.client.ClientApi.WriteCommand.Batch.getDefaultInstance();
+        } else {
+          if (operationCase_ == 4) {
+            return batchBuilder_.getMessage();
+          }
+          return d_engine.client.ClientApi.WriteCommand.Batch.getDefaultInstance();
+        }
+      }
+      /**
+       * <code>.d_engine.client.WriteCommand.Batch batch = 4;</code>
+       */
+      public Builder setBatch(d_engine.client.ClientApi.WriteCommand.Batch value) {
+        if (batchBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          operation_ = value;
+          onChanged();
+        } else {
+          batchBuilder_.setMessage(value);
+        }
+        operationCase_ = 4;
+        return this;
+      }
+      /**
+       * <code>.d_engine.client.WriteCommand.Batch batch = 4;</code>
+       */
+      public Builder setBatch(
+          d_engine.client.ClientApi.WriteCommand.Batch.Builder builderForValue) {
+        if (batchBuilder_ == null) {
+          operation_ = builderForValue.build();
+          onChanged();
+        } else {
+          batchBuilder_.setMessage(builderForValue.build());
+        }
+        operationCase_ = 4;
+        return this;
+      }
+      /**
+       * <code>.d_engine.client.WriteCommand.Batch batch = 4;</code>
+       */
+      public Builder mergeBatch(d_engine.client.ClientApi.WriteCommand.Batch value) {
+        if (batchBuilder_ == null) {
+          if (operationCase_ == 4 &&
+              operation_ != d_engine.client.ClientApi.WriteCommand.Batch.getDefaultInstance()) {
+            operation_ = d_engine.client.ClientApi.WriteCommand.Batch.newBuilder((d_engine.client.ClientApi.WriteCommand.Batch) operation_)
+                .mergeFrom(value).buildPartial();
+          } else {
+            operation_ = value;
+          }
+          onChanged();
+        } else {
+          if (operationCase_ == 4) {
+            batchBuilder_.mergeFrom(value);
+          } else {
+            batchBuilder_.setMessage(value);
+          }
+        }
+        operationCase_ = 4;
+        return this;
+      }
+      /**
+       * <code>.d_engine.client.WriteCommand.Batch batch = 4;</code>
+       */
+      public Builder clearBatch() {
+        if (batchBuilder_ == null) {
+          if (operationCase_ == 4) {
+            operationCase_ = 0;
+            operation_ = null;
+            onChanged();
+          }
+        } else {
+          if (operationCase_ == 4) {
+            operationCase_ = 0;
+            operation_ = null;
+          }
+          batchBuilder_.clear();
+        }
+        return this;
+      }
+      /**
+       * <code>.d_engine.client.WriteCommand.Batch batch = 4;</code>
+       */
+      public d_engine.client.ClientApi.WriteCommand.Batch.Builder getBatchBuilder() {
+        return getBatchFieldBuilder().getBuilder();
+      }
+      /**
+       * <code>.d_engine.client.WriteCommand.Batch batch = 4;</code>
+       */
+      @java.lang.Override
+      public d_engine.client.ClientApi.WriteCommand.BatchOrBuilder getBatchOrBuilder() {
+        if ((operationCase_ == 4) && (batchBuilder_ != null)) {
+          return batchBuilder_.getMessageOrBuilder();
+        } else {
+          if (operationCase_ == 4) {
+            return (d_engine.client.ClientApi.WriteCommand.Batch) operation_;
+          }
+          return d_engine.client.ClientApi.WriteCommand.Batch.getDefaultInstance();
+        }
+      }
+      /**
+       * <code>.d_engine.client.WriteCommand.Batch batch = 4;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilderV3<
+          d_engine.client.ClientApi.WriteCommand.Batch, d_engine.client.ClientApi.WriteCommand.Batch.Builder, d_engine.client.ClientApi.WriteCommand.BatchOrBuilder> 
+          getBatchFieldBuilder() {
+        if (batchBuilder_ == null) {
+          if (!(operationCase_ == 4)) {
+            operation_ = d_engine.client.ClientApi.WriteCommand.Batch.getDefaultInstance();
+          }
+          batchBuilder_ = new com.google.protobuf.SingleFieldBuilderV3<
+              d_engine.client.ClientApi.WriteCommand.Batch, d_engine.client.ClientApi.WriteCommand.Batch.Builder, d_engine.client.ClientApi.WriteCommand.BatchOrBuilder>(
+                  (d_engine.client.ClientApi.WriteCommand.Batch) operation_,
+                  getParentForChildren(),
+                  isClean());
+          operation_ = null;
+        }
+        operationCase_ = 4;
+        onChanged();
+        return batchBuilder_;
       }
       @java.lang.Override
       public final Builder setUnknownFields(
@@ -5557,17 +7391,32 @@ public final class ClientApi {
     d_engine.client.ClientApi.ReadResultsOrBuilder getReadDataOrBuilder();
 
     /**
-     * <code>.d_engine.error.ErrorMetadata metadata = 4;</code>
+     * <code>.d_engine.client.ScanResults scan_data = 4;</code>
+     * @return Whether the scanData field is set.
+     */
+    boolean hasScanData();
+    /**
+     * <code>.d_engine.client.ScanResults scan_data = 4;</code>
+     * @return The scanData.
+     */
+    d_engine.client.ClientApi.ScanResults getScanData();
+    /**
+     * <code>.d_engine.client.ScanResults scan_data = 4;</code>
+     */
+    d_engine.client.ClientApi.ScanResultsOrBuilder getScanDataOrBuilder();
+
+    /**
+     * <code>.d_engine.error.ErrorMetadata metadata = 5;</code>
      * @return Whether the metadata field is set.
      */
     boolean hasMetadata();
     /**
-     * <code>.d_engine.error.ErrorMetadata metadata = 4;</code>
+     * <code>.d_engine.error.ErrorMetadata metadata = 5;</code>
      * @return The metadata.
      */
     d_engine.error.Error.ErrorMetadata getMetadata();
     /**
-     * <code>.d_engine.error.ErrorMetadata metadata = 4;</code>
+     * <code>.d_engine.error.ErrorMetadata metadata = 5;</code>
      */
     d_engine.error.Error.ErrorMetadataOrBuilder getMetadataOrBuilder();
 
@@ -5618,6 +7467,7 @@ public final class ClientApi {
             com.google.protobuf.AbstractMessage.InternalOneOfEnum {
       WRITE_RESULT(2),
       READ_DATA(3),
+      SCAN_DATA(4),
       SUCCESSRESULT_NOT_SET(0);
       private final int value;
       private SuccessResultCase(int value) {
@@ -5637,6 +7487,7 @@ public final class ClientApi {
         switch (value) {
           case 2: return WRITE_RESULT;
           case 3: return READ_DATA;
+          case 4: return SCAN_DATA;
           case 0: return SUCCESSRESULT_NOT_SET;
           default: return null;
         }
@@ -5732,10 +7583,41 @@ public final class ClientApi {
       return d_engine.client.ClientApi.ReadResults.getDefaultInstance();
     }
 
-    public static final int METADATA_FIELD_NUMBER = 4;
+    public static final int SCAN_DATA_FIELD_NUMBER = 4;
+    /**
+     * <code>.d_engine.client.ScanResults scan_data = 4;</code>
+     * @return Whether the scanData field is set.
+     */
+    @java.lang.Override
+    public boolean hasScanData() {
+      return successResultCase_ == 4;
+    }
+    /**
+     * <code>.d_engine.client.ScanResults scan_data = 4;</code>
+     * @return The scanData.
+     */
+    @java.lang.Override
+    public d_engine.client.ClientApi.ScanResults getScanData() {
+      if (successResultCase_ == 4) {
+         return (d_engine.client.ClientApi.ScanResults) successResult_;
+      }
+      return d_engine.client.ClientApi.ScanResults.getDefaultInstance();
+    }
+    /**
+     * <code>.d_engine.client.ScanResults scan_data = 4;</code>
+     */
+    @java.lang.Override
+    public d_engine.client.ClientApi.ScanResultsOrBuilder getScanDataOrBuilder() {
+      if (successResultCase_ == 4) {
+         return (d_engine.client.ClientApi.ScanResults) successResult_;
+      }
+      return d_engine.client.ClientApi.ScanResults.getDefaultInstance();
+    }
+
+    public static final int METADATA_FIELD_NUMBER = 5;
     private d_engine.error.Error.ErrorMetadata metadata_;
     /**
-     * <code>.d_engine.error.ErrorMetadata metadata = 4;</code>
+     * <code>.d_engine.error.ErrorMetadata metadata = 5;</code>
      * @return Whether the metadata field is set.
      */
     @java.lang.Override
@@ -5743,7 +7625,7 @@ public final class ClientApi {
       return ((bitField0_ & 0x00000001) != 0);
     }
     /**
-     * <code>.d_engine.error.ErrorMetadata metadata = 4;</code>
+     * <code>.d_engine.error.ErrorMetadata metadata = 5;</code>
      * @return The metadata.
      */
     @java.lang.Override
@@ -5751,7 +7633,7 @@ public final class ClientApi {
       return metadata_ == null ? d_engine.error.Error.ErrorMetadata.getDefaultInstance() : metadata_;
     }
     /**
-     * <code>.d_engine.error.ErrorMetadata metadata = 4;</code>
+     * <code>.d_engine.error.ErrorMetadata metadata = 5;</code>
      */
     @java.lang.Override
     public d_engine.error.Error.ErrorMetadataOrBuilder getMetadataOrBuilder() {
@@ -5781,8 +7663,11 @@ public final class ClientApi {
       if (successResultCase_ == 3) {
         output.writeMessage(3, (d_engine.client.ClientApi.ReadResults) successResult_);
       }
+      if (successResultCase_ == 4) {
+        output.writeMessage(4, (d_engine.client.ClientApi.ScanResults) successResult_);
+      }
       if (((bitField0_ & 0x00000001) != 0)) {
-        output.writeMessage(4, getMetadata());
+        output.writeMessage(5, getMetadata());
       }
       getUnknownFields().writeTo(output);
     }
@@ -5805,9 +7690,13 @@ public final class ClientApi {
         size += com.google.protobuf.CodedOutputStream
           .computeMessageSize(3, (d_engine.client.ClientApi.ReadResults) successResult_);
       }
+      if (successResultCase_ == 4) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(4, (d_engine.client.ClientApi.ScanResults) successResult_);
+      }
       if (((bitField0_ & 0x00000001) != 0)) {
         size += com.google.protobuf.CodedOutputStream
-          .computeMessageSize(4, getMetadata());
+          .computeMessageSize(5, getMetadata());
       }
       size += getUnknownFields().getSerializedSize();
       memoizedSize = size;
@@ -5840,6 +7729,10 @@ public final class ClientApi {
           if (!getReadData()
               .equals(other.getReadData())) return false;
           break;
+        case 4:
+          if (!getScanData()
+              .equals(other.getScanData())) return false;
+          break;
         case 0:
         default:
       }
@@ -5868,6 +7761,10 @@ public final class ClientApi {
         case 3:
           hash = (37 * hash) + READ_DATA_FIELD_NUMBER;
           hash = (53 * hash) + getReadData().hashCode();
+          break;
+        case 4:
+          hash = (37 * hash) + SCAN_DATA_FIELD_NUMBER;
+          hash = (53 * hash) + getScanData().hashCode();
           break;
         case 0:
         default:
@@ -6016,6 +7913,9 @@ public final class ClientApi {
         if (readDataBuilder_ != null) {
           readDataBuilder_.clear();
         }
+        if (scanDataBuilder_ != null) {
+          scanDataBuilder_.clear();
+        }
         metadata_ = null;
         if (metadataBuilder_ != null) {
           metadataBuilder_.dispose();
@@ -6061,7 +7961,7 @@ public final class ClientApi {
           result.error_ = error_;
         }
         int to_bitField0_ = 0;
-        if (((from_bitField0_ & 0x00000008) != 0)) {
+        if (((from_bitField0_ & 0x00000010) != 0)) {
           result.metadata_ = metadataBuilder_ == null
               ? metadata_
               : metadataBuilder_.build();
@@ -6080,6 +7980,10 @@ public final class ClientApi {
         if (successResultCase_ == 3 &&
             readDataBuilder_ != null) {
           result.successResult_ = readDataBuilder_.build();
+        }
+        if (successResultCase_ == 4 &&
+            scanDataBuilder_ != null) {
+          result.successResult_ = scanDataBuilder_.build();
         }
       }
 
@@ -6142,6 +8046,10 @@ public final class ClientApi {
             mergeReadData(other.getReadData());
             break;
           }
+          case SCAN_DATA: {
+            mergeScanData(other.getScanData());
+            break;
+          }
           case SUCCESSRESULT_NOT_SET: {
             break;
           }
@@ -6193,11 +8101,18 @@ public final class ClientApi {
               } // case 26
               case 34: {
                 input.readMessage(
-                    getMetadataFieldBuilder().getBuilder(),
+                    getScanDataFieldBuilder().getBuilder(),
                     extensionRegistry);
-                bitField0_ |= 0x00000008;
+                successResultCase_ = 4;
                 break;
               } // case 34
+              case 42: {
+                input.readMessage(
+                    getMetadataFieldBuilder().getBuilder(),
+                    extensionRegistry);
+                bitField0_ |= 0x00000010;
+                break;
+              } // case 42
               default: {
                 if (!super.parseUnknownField(input, extensionRegistry, tag)) {
                   done = true; // was an endgroup tag
@@ -6567,18 +8482,160 @@ public final class ClientApi {
         return readDataBuilder_;
       }
 
+      private com.google.protobuf.SingleFieldBuilderV3<
+          d_engine.client.ClientApi.ScanResults, d_engine.client.ClientApi.ScanResults.Builder, d_engine.client.ClientApi.ScanResultsOrBuilder> scanDataBuilder_;
+      /**
+       * <code>.d_engine.client.ScanResults scan_data = 4;</code>
+       * @return Whether the scanData field is set.
+       */
+      @java.lang.Override
+      public boolean hasScanData() {
+        return successResultCase_ == 4;
+      }
+      /**
+       * <code>.d_engine.client.ScanResults scan_data = 4;</code>
+       * @return The scanData.
+       */
+      @java.lang.Override
+      public d_engine.client.ClientApi.ScanResults getScanData() {
+        if (scanDataBuilder_ == null) {
+          if (successResultCase_ == 4) {
+            return (d_engine.client.ClientApi.ScanResults) successResult_;
+          }
+          return d_engine.client.ClientApi.ScanResults.getDefaultInstance();
+        } else {
+          if (successResultCase_ == 4) {
+            return scanDataBuilder_.getMessage();
+          }
+          return d_engine.client.ClientApi.ScanResults.getDefaultInstance();
+        }
+      }
+      /**
+       * <code>.d_engine.client.ScanResults scan_data = 4;</code>
+       */
+      public Builder setScanData(d_engine.client.ClientApi.ScanResults value) {
+        if (scanDataBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          successResult_ = value;
+          onChanged();
+        } else {
+          scanDataBuilder_.setMessage(value);
+        }
+        successResultCase_ = 4;
+        return this;
+      }
+      /**
+       * <code>.d_engine.client.ScanResults scan_data = 4;</code>
+       */
+      public Builder setScanData(
+          d_engine.client.ClientApi.ScanResults.Builder builderForValue) {
+        if (scanDataBuilder_ == null) {
+          successResult_ = builderForValue.build();
+          onChanged();
+        } else {
+          scanDataBuilder_.setMessage(builderForValue.build());
+        }
+        successResultCase_ = 4;
+        return this;
+      }
+      /**
+       * <code>.d_engine.client.ScanResults scan_data = 4;</code>
+       */
+      public Builder mergeScanData(d_engine.client.ClientApi.ScanResults value) {
+        if (scanDataBuilder_ == null) {
+          if (successResultCase_ == 4 &&
+              successResult_ != d_engine.client.ClientApi.ScanResults.getDefaultInstance()) {
+            successResult_ = d_engine.client.ClientApi.ScanResults.newBuilder((d_engine.client.ClientApi.ScanResults) successResult_)
+                .mergeFrom(value).buildPartial();
+          } else {
+            successResult_ = value;
+          }
+          onChanged();
+        } else {
+          if (successResultCase_ == 4) {
+            scanDataBuilder_.mergeFrom(value);
+          } else {
+            scanDataBuilder_.setMessage(value);
+          }
+        }
+        successResultCase_ = 4;
+        return this;
+      }
+      /**
+       * <code>.d_engine.client.ScanResults scan_data = 4;</code>
+       */
+      public Builder clearScanData() {
+        if (scanDataBuilder_ == null) {
+          if (successResultCase_ == 4) {
+            successResultCase_ = 0;
+            successResult_ = null;
+            onChanged();
+          }
+        } else {
+          if (successResultCase_ == 4) {
+            successResultCase_ = 0;
+            successResult_ = null;
+          }
+          scanDataBuilder_.clear();
+        }
+        return this;
+      }
+      /**
+       * <code>.d_engine.client.ScanResults scan_data = 4;</code>
+       */
+      public d_engine.client.ClientApi.ScanResults.Builder getScanDataBuilder() {
+        return getScanDataFieldBuilder().getBuilder();
+      }
+      /**
+       * <code>.d_engine.client.ScanResults scan_data = 4;</code>
+       */
+      @java.lang.Override
+      public d_engine.client.ClientApi.ScanResultsOrBuilder getScanDataOrBuilder() {
+        if ((successResultCase_ == 4) && (scanDataBuilder_ != null)) {
+          return scanDataBuilder_.getMessageOrBuilder();
+        } else {
+          if (successResultCase_ == 4) {
+            return (d_engine.client.ClientApi.ScanResults) successResult_;
+          }
+          return d_engine.client.ClientApi.ScanResults.getDefaultInstance();
+        }
+      }
+      /**
+       * <code>.d_engine.client.ScanResults scan_data = 4;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilderV3<
+          d_engine.client.ClientApi.ScanResults, d_engine.client.ClientApi.ScanResults.Builder, d_engine.client.ClientApi.ScanResultsOrBuilder> 
+          getScanDataFieldBuilder() {
+        if (scanDataBuilder_ == null) {
+          if (!(successResultCase_ == 4)) {
+            successResult_ = d_engine.client.ClientApi.ScanResults.getDefaultInstance();
+          }
+          scanDataBuilder_ = new com.google.protobuf.SingleFieldBuilderV3<
+              d_engine.client.ClientApi.ScanResults, d_engine.client.ClientApi.ScanResults.Builder, d_engine.client.ClientApi.ScanResultsOrBuilder>(
+                  (d_engine.client.ClientApi.ScanResults) successResult_,
+                  getParentForChildren(),
+                  isClean());
+          successResult_ = null;
+        }
+        successResultCase_ = 4;
+        onChanged();
+        return scanDataBuilder_;
+      }
+
       private d_engine.error.Error.ErrorMetadata metadata_;
       private com.google.protobuf.SingleFieldBuilderV3<
           d_engine.error.Error.ErrorMetadata, d_engine.error.Error.ErrorMetadata.Builder, d_engine.error.Error.ErrorMetadataOrBuilder> metadataBuilder_;
       /**
-       * <code>.d_engine.error.ErrorMetadata metadata = 4;</code>
+       * <code>.d_engine.error.ErrorMetadata metadata = 5;</code>
        * @return Whether the metadata field is set.
        */
       public boolean hasMetadata() {
-        return ((bitField0_ & 0x00000008) != 0);
+        return ((bitField0_ & 0x00000010) != 0);
       }
       /**
-       * <code>.d_engine.error.ErrorMetadata metadata = 4;</code>
+       * <code>.d_engine.error.ErrorMetadata metadata = 5;</code>
        * @return The metadata.
        */
       public d_engine.error.Error.ErrorMetadata getMetadata() {
@@ -6589,7 +8646,7 @@ public final class ClientApi {
         }
       }
       /**
-       * <code>.d_engine.error.ErrorMetadata metadata = 4;</code>
+       * <code>.d_engine.error.ErrorMetadata metadata = 5;</code>
        */
       public Builder setMetadata(d_engine.error.Error.ErrorMetadata value) {
         if (metadataBuilder_ == null) {
@@ -6600,12 +8657,12 @@ public final class ClientApi {
         } else {
           metadataBuilder_.setMessage(value);
         }
-        bitField0_ |= 0x00000008;
+        bitField0_ |= 0x00000010;
         onChanged();
         return this;
       }
       /**
-       * <code>.d_engine.error.ErrorMetadata metadata = 4;</code>
+       * <code>.d_engine.error.ErrorMetadata metadata = 5;</code>
        */
       public Builder setMetadata(
           d_engine.error.Error.ErrorMetadata.Builder builderForValue) {
@@ -6614,16 +8671,16 @@ public final class ClientApi {
         } else {
           metadataBuilder_.setMessage(builderForValue.build());
         }
-        bitField0_ |= 0x00000008;
+        bitField0_ |= 0x00000010;
         onChanged();
         return this;
       }
       /**
-       * <code>.d_engine.error.ErrorMetadata metadata = 4;</code>
+       * <code>.d_engine.error.ErrorMetadata metadata = 5;</code>
        */
       public Builder mergeMetadata(d_engine.error.Error.ErrorMetadata value) {
         if (metadataBuilder_ == null) {
-          if (((bitField0_ & 0x00000008) != 0) &&
+          if (((bitField0_ & 0x00000010) != 0) &&
             metadata_ != null &&
             metadata_ != d_engine.error.Error.ErrorMetadata.getDefaultInstance()) {
             getMetadataBuilder().mergeFrom(value);
@@ -6634,16 +8691,16 @@ public final class ClientApi {
           metadataBuilder_.mergeFrom(value);
         }
         if (metadata_ != null) {
-          bitField0_ |= 0x00000008;
+          bitField0_ |= 0x00000010;
           onChanged();
         }
         return this;
       }
       /**
-       * <code>.d_engine.error.ErrorMetadata metadata = 4;</code>
+       * <code>.d_engine.error.ErrorMetadata metadata = 5;</code>
        */
       public Builder clearMetadata() {
-        bitField0_ = (bitField0_ & ~0x00000008);
+        bitField0_ = (bitField0_ & ~0x00000010);
         metadata_ = null;
         if (metadataBuilder_ != null) {
           metadataBuilder_.dispose();
@@ -6653,15 +8710,15 @@ public final class ClientApi {
         return this;
       }
       /**
-       * <code>.d_engine.error.ErrorMetadata metadata = 4;</code>
+       * <code>.d_engine.error.ErrorMetadata metadata = 5;</code>
        */
       public d_engine.error.Error.ErrorMetadata.Builder getMetadataBuilder() {
-        bitField0_ |= 0x00000008;
+        bitField0_ |= 0x00000010;
         onChanged();
         return getMetadataFieldBuilder().getBuilder();
       }
       /**
-       * <code>.d_engine.error.ErrorMetadata metadata = 4;</code>
+       * <code>.d_engine.error.ErrorMetadata metadata = 5;</code>
        */
       public d_engine.error.Error.ErrorMetadataOrBuilder getMetadataOrBuilder() {
         if (metadataBuilder_ != null) {
@@ -6672,7 +8729,7 @@ public final class ClientApi {
         }
       }
       /**
-       * <code>.d_engine.error.ErrorMetadata metadata = 4;</code>
+       * <code>.d_engine.error.ErrorMetadata metadata = 5;</code>
        */
       private com.google.protobuf.SingleFieldBuilderV3<
           d_engine.error.Error.ErrorMetadata, d_engine.error.Error.ErrorMetadata.Builder, d_engine.error.Error.ErrorMetadataOrBuilder> 
@@ -9230,8 +11287,8 @@ public final class ClientApi {
 
   }
 
-  public interface ScanResponseOrBuilder extends
-      // @@protoc_insertion_point(interface_extends:d_engine.client.ScanResponse)
+  public interface ScanResultsOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:d_engine.client.ScanResults)
       com.google.protobuf.MessageOrBuilder {
 
     /**
@@ -9291,21 +11348,21 @@ public final class ClientApi {
   }
   /**
    * <pre>
-   * Response from a prefix scan.
+   * Payload carried in a successful ClientResponse for a prefix scan.
    * </pre>
    *
-   * Protobuf type {@code d_engine.client.ScanResponse}
+   * Protobuf type {@code d_engine.client.ScanResults}
    */
-  public static final class ScanResponse extends
+  public static final class ScanResults extends
       com.google.protobuf.GeneratedMessageV3 implements
-      // @@protoc_insertion_point(message_implements:d_engine.client.ScanResponse)
-      ScanResponseOrBuilder {
+      // @@protoc_insertion_point(message_implements:d_engine.client.ScanResults)
+      ScanResultsOrBuilder {
   private static final long serialVersionUID = 0L;
-    // Use ScanResponse.newBuilder() to construct.
-    private ScanResponse(com.google.protobuf.GeneratedMessageV3.Builder<?> builder) {
+    // Use ScanResults.newBuilder() to construct.
+    private ScanResults(com.google.protobuf.GeneratedMessageV3.Builder<?> builder) {
       super(builder);
     }
-    private ScanResponse() {
+    private ScanResults() {
       entries_ = java.util.Collections.emptyList();
     }
 
@@ -9313,20 +11370,20 @@ public final class ClientApi {
     @SuppressWarnings({"unused"})
     protected java.lang.Object newInstance(
         UnusedPrivateParameter unused) {
-      return new ScanResponse();
+      return new ScanResults();
     }
 
     public static final com.google.protobuf.Descriptors.Descriptor
         getDescriptor() {
-      return d_engine.client.ClientApi.internal_static_d_engine_client_ScanResponse_descriptor;
+      return d_engine.client.ClientApi.internal_static_d_engine_client_ScanResults_descriptor;
     }
 
     @java.lang.Override
     protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
         internalGetFieldAccessorTable() {
-      return d_engine.client.ClientApi.internal_static_d_engine_client_ScanResponse_fieldAccessorTable
+      return d_engine.client.ClientApi.internal_static_d_engine_client_ScanResults_fieldAccessorTable
           .ensureFieldAccessorsInitialized(
-              d_engine.client.ClientApi.ScanResponse.class, d_engine.client.ClientApi.ScanResponse.Builder.class);
+              d_engine.client.ClientApi.ScanResults.class, d_engine.client.ClientApi.ScanResults.Builder.class);
     }
 
     public static final int ENTRIES_FIELD_NUMBER = 1;
@@ -9453,10 +11510,10 @@ public final class ClientApi {
       if (obj == this) {
        return true;
       }
-      if (!(obj instanceof d_engine.client.ClientApi.ScanResponse)) {
+      if (!(obj instanceof d_engine.client.ClientApi.ScanResults)) {
         return super.equals(obj);
       }
-      d_engine.client.ClientApi.ScanResponse other = (d_engine.client.ClientApi.ScanResponse) obj;
+      d_engine.client.ClientApi.ScanResults other = (d_engine.client.ClientApi.ScanResults) obj;
 
       if (!getEntriesList()
           .equals(other.getEntriesList())) return false;
@@ -9485,44 +11542,44 @@ public final class ClientApi {
       return hash;
     }
 
-    public static d_engine.client.ClientApi.ScanResponse parseFrom(
+    public static d_engine.client.ClientApi.ScanResults parseFrom(
         java.nio.ByteBuffer data)
         throws com.google.protobuf.InvalidProtocolBufferException {
       return PARSER.parseFrom(data);
     }
-    public static d_engine.client.ClientApi.ScanResponse parseFrom(
+    public static d_engine.client.ClientApi.ScanResults parseFrom(
         java.nio.ByteBuffer data,
         com.google.protobuf.ExtensionRegistryLite extensionRegistry)
         throws com.google.protobuf.InvalidProtocolBufferException {
       return PARSER.parseFrom(data, extensionRegistry);
     }
-    public static d_engine.client.ClientApi.ScanResponse parseFrom(
+    public static d_engine.client.ClientApi.ScanResults parseFrom(
         com.google.protobuf.ByteString data)
         throws com.google.protobuf.InvalidProtocolBufferException {
       return PARSER.parseFrom(data);
     }
-    public static d_engine.client.ClientApi.ScanResponse parseFrom(
+    public static d_engine.client.ClientApi.ScanResults parseFrom(
         com.google.protobuf.ByteString data,
         com.google.protobuf.ExtensionRegistryLite extensionRegistry)
         throws com.google.protobuf.InvalidProtocolBufferException {
       return PARSER.parseFrom(data, extensionRegistry);
     }
-    public static d_engine.client.ClientApi.ScanResponse parseFrom(byte[] data)
+    public static d_engine.client.ClientApi.ScanResults parseFrom(byte[] data)
         throws com.google.protobuf.InvalidProtocolBufferException {
       return PARSER.parseFrom(data);
     }
-    public static d_engine.client.ClientApi.ScanResponse parseFrom(
+    public static d_engine.client.ClientApi.ScanResults parseFrom(
         byte[] data,
         com.google.protobuf.ExtensionRegistryLite extensionRegistry)
         throws com.google.protobuf.InvalidProtocolBufferException {
       return PARSER.parseFrom(data, extensionRegistry);
     }
-    public static d_engine.client.ClientApi.ScanResponse parseFrom(java.io.InputStream input)
+    public static d_engine.client.ClientApi.ScanResults parseFrom(java.io.InputStream input)
         throws java.io.IOException {
       return com.google.protobuf.GeneratedMessageV3
           .parseWithIOException(PARSER, input);
     }
-    public static d_engine.client.ClientApi.ScanResponse parseFrom(
+    public static d_engine.client.ClientApi.ScanResults parseFrom(
         java.io.InputStream input,
         com.google.protobuf.ExtensionRegistryLite extensionRegistry)
         throws java.io.IOException {
@@ -9530,26 +11587,26 @@ public final class ClientApi {
           .parseWithIOException(PARSER, input, extensionRegistry);
     }
 
-    public static d_engine.client.ClientApi.ScanResponse parseDelimitedFrom(java.io.InputStream input)
+    public static d_engine.client.ClientApi.ScanResults parseDelimitedFrom(java.io.InputStream input)
         throws java.io.IOException {
       return com.google.protobuf.GeneratedMessageV3
           .parseDelimitedWithIOException(PARSER, input);
     }
 
-    public static d_engine.client.ClientApi.ScanResponse parseDelimitedFrom(
+    public static d_engine.client.ClientApi.ScanResults parseDelimitedFrom(
         java.io.InputStream input,
         com.google.protobuf.ExtensionRegistryLite extensionRegistry)
         throws java.io.IOException {
       return com.google.protobuf.GeneratedMessageV3
           .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
     }
-    public static d_engine.client.ClientApi.ScanResponse parseFrom(
+    public static d_engine.client.ClientApi.ScanResults parseFrom(
         com.google.protobuf.CodedInputStream input)
         throws java.io.IOException {
       return com.google.protobuf.GeneratedMessageV3
           .parseWithIOException(PARSER, input);
     }
-    public static d_engine.client.ClientApi.ScanResponse parseFrom(
+    public static d_engine.client.ClientApi.ScanResults parseFrom(
         com.google.protobuf.CodedInputStream input,
         com.google.protobuf.ExtensionRegistryLite extensionRegistry)
         throws java.io.IOException {
@@ -9562,7 +11619,7 @@ public final class ClientApi {
     public static Builder newBuilder() {
       return DEFAULT_INSTANCE.toBuilder();
     }
-    public static Builder newBuilder(d_engine.client.ClientApi.ScanResponse prototype) {
+    public static Builder newBuilder(d_engine.client.ClientApi.ScanResults prototype) {
       return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
     }
     @java.lang.Override
@@ -9579,29 +11636,29 @@ public final class ClientApi {
     }
     /**
      * <pre>
-     * Response from a prefix scan.
+     * Payload carried in a successful ClientResponse for a prefix scan.
      * </pre>
      *
-     * Protobuf type {@code d_engine.client.ScanResponse}
+     * Protobuf type {@code d_engine.client.ScanResults}
      */
     public static final class Builder extends
         com.google.protobuf.GeneratedMessageV3.Builder<Builder> implements
-        // @@protoc_insertion_point(builder_implements:d_engine.client.ScanResponse)
-        d_engine.client.ClientApi.ScanResponseOrBuilder {
+        // @@protoc_insertion_point(builder_implements:d_engine.client.ScanResults)
+        d_engine.client.ClientApi.ScanResultsOrBuilder {
       public static final com.google.protobuf.Descriptors.Descriptor
           getDescriptor() {
-        return d_engine.client.ClientApi.internal_static_d_engine_client_ScanResponse_descriptor;
+        return d_engine.client.ClientApi.internal_static_d_engine_client_ScanResults_descriptor;
       }
 
       @java.lang.Override
       protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
           internalGetFieldAccessorTable() {
-        return d_engine.client.ClientApi.internal_static_d_engine_client_ScanResponse_fieldAccessorTable
+        return d_engine.client.ClientApi.internal_static_d_engine_client_ScanResults_fieldAccessorTable
             .ensureFieldAccessorsInitialized(
-                d_engine.client.ClientApi.ScanResponse.class, d_engine.client.ClientApi.ScanResponse.Builder.class);
+                d_engine.client.ClientApi.ScanResults.class, d_engine.client.ClientApi.ScanResults.Builder.class);
       }
 
-      // Construct using d_engine.client.ClientApi.ScanResponse.newBuilder()
+      // Construct using d_engine.client.ClientApi.ScanResults.newBuilder()
       private Builder() {
 
       }
@@ -9629,17 +11686,17 @@ public final class ClientApi {
       @java.lang.Override
       public com.google.protobuf.Descriptors.Descriptor
           getDescriptorForType() {
-        return d_engine.client.ClientApi.internal_static_d_engine_client_ScanResponse_descriptor;
+        return d_engine.client.ClientApi.internal_static_d_engine_client_ScanResults_descriptor;
       }
 
       @java.lang.Override
-      public d_engine.client.ClientApi.ScanResponse getDefaultInstanceForType() {
-        return d_engine.client.ClientApi.ScanResponse.getDefaultInstance();
+      public d_engine.client.ClientApi.ScanResults getDefaultInstanceForType() {
+        return d_engine.client.ClientApi.ScanResults.getDefaultInstance();
       }
 
       @java.lang.Override
-      public d_engine.client.ClientApi.ScanResponse build() {
-        d_engine.client.ClientApi.ScanResponse result = buildPartial();
+      public d_engine.client.ClientApi.ScanResults build() {
+        d_engine.client.ClientApi.ScanResults result = buildPartial();
         if (!result.isInitialized()) {
           throw newUninitializedMessageException(result);
         }
@@ -9647,15 +11704,15 @@ public final class ClientApi {
       }
 
       @java.lang.Override
-      public d_engine.client.ClientApi.ScanResponse buildPartial() {
-        d_engine.client.ClientApi.ScanResponse result = new d_engine.client.ClientApi.ScanResponse(this);
+      public d_engine.client.ClientApi.ScanResults buildPartial() {
+        d_engine.client.ClientApi.ScanResults result = new d_engine.client.ClientApi.ScanResults(this);
         buildPartialRepeatedFields(result);
         if (bitField0_ != 0) { buildPartial0(result); }
         onBuilt();
         return result;
       }
 
-      private void buildPartialRepeatedFields(d_engine.client.ClientApi.ScanResponse result) {
+      private void buildPartialRepeatedFields(d_engine.client.ClientApi.ScanResults result) {
         if (entriesBuilder_ == null) {
           if (((bitField0_ & 0x00000001) != 0)) {
             entries_ = java.util.Collections.unmodifiableList(entries_);
@@ -9667,7 +11724,7 @@ public final class ClientApi {
         }
       }
 
-      private void buildPartial0(d_engine.client.ClientApi.ScanResponse result) {
+      private void buildPartial0(d_engine.client.ClientApi.ScanResults result) {
         int from_bitField0_ = bitField0_;
         if (((from_bitField0_ & 0x00000002) != 0)) {
           result.revision_ = revision_;
@@ -9708,16 +11765,16 @@ public final class ClientApi {
       }
       @java.lang.Override
       public Builder mergeFrom(com.google.protobuf.Message other) {
-        if (other instanceof d_engine.client.ClientApi.ScanResponse) {
-          return mergeFrom((d_engine.client.ClientApi.ScanResponse)other);
+        if (other instanceof d_engine.client.ClientApi.ScanResults) {
+          return mergeFrom((d_engine.client.ClientApi.ScanResults)other);
         } else {
           super.mergeFrom(other);
           return this;
         }
       }
 
-      public Builder mergeFrom(d_engine.client.ClientApi.ScanResponse other) {
-        if (other == d_engine.client.ClientApi.ScanResponse.getDefaultInstance()) return this;
+      public Builder mergeFrom(d_engine.client.ClientApi.ScanResults other) {
+        if (other == d_engine.client.ClientApi.ScanResults.getDefaultInstance()) return this;
         if (entriesBuilder_ == null) {
           if (!other.entries_.isEmpty()) {
             if (entries_.isEmpty()) {
@@ -10179,23 +12236,23 @@ public final class ClientApi {
       }
 
 
-      // @@protoc_insertion_point(builder_scope:d_engine.client.ScanResponse)
+      // @@protoc_insertion_point(builder_scope:d_engine.client.ScanResults)
     }
 
-    // @@protoc_insertion_point(class_scope:d_engine.client.ScanResponse)
-    private static final d_engine.client.ClientApi.ScanResponse DEFAULT_INSTANCE;
+    // @@protoc_insertion_point(class_scope:d_engine.client.ScanResults)
+    private static final d_engine.client.ClientApi.ScanResults DEFAULT_INSTANCE;
     static {
-      DEFAULT_INSTANCE = new d_engine.client.ClientApi.ScanResponse();
+      DEFAULT_INSTANCE = new d_engine.client.ClientApi.ScanResults();
     }
 
-    public static d_engine.client.ClientApi.ScanResponse getDefaultInstance() {
+    public static d_engine.client.ClientApi.ScanResults getDefaultInstance() {
       return DEFAULT_INSTANCE;
     }
 
-    private static final com.google.protobuf.Parser<ScanResponse>
-        PARSER = new com.google.protobuf.AbstractParser<ScanResponse>() {
+    private static final com.google.protobuf.Parser<ScanResults>
+        PARSER = new com.google.protobuf.AbstractParser<ScanResults>() {
       @java.lang.Override
-      public ScanResponse parsePartialFrom(
+      public ScanResults parsePartialFrom(
           com.google.protobuf.CodedInputStream input,
           com.google.protobuf.ExtensionRegistryLite extensionRegistry)
           throws com.google.protobuf.InvalidProtocolBufferException {
@@ -10214,17 +12271,17 @@ public final class ClientApi {
       }
     };
 
-    public static com.google.protobuf.Parser<ScanResponse> parser() {
+    public static com.google.protobuf.Parser<ScanResults> parser() {
       return PARSER;
     }
 
     @java.lang.Override
-    public com.google.protobuf.Parser<ScanResponse> getParserForType() {
+    public com.google.protobuf.Parser<ScanResults> getParserForType() {
       return PARSER;
     }
 
     @java.lang.Override
-    public d_engine.client.ClientApi.ScanResponse getDefaultInstanceForType() {
+    public d_engine.client.ClientApi.ScanResults getDefaultInstanceForType() {
       return DEFAULT_INSTANCE;
     }
 
@@ -13619,6 +15676,16 @@ public final class ClientApi {
     com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
       internal_static_d_engine_client_WriteCommand_CompareAndSwap_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_d_engine_client_WriteCommand_BatchOp_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+      internal_static_d_engine_client_WriteCommand_BatchOp_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_d_engine_client_WriteCommand_Batch_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+      internal_static_d_engine_client_WriteCommand_Batch_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_d_engine_client_ClientWriteRequest_descriptor;
   private static final 
     com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
@@ -13659,10 +15726,10 @@ public final class ClientApi {
     com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
       internal_static_d_engine_client_ScanRequest_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
-    internal_static_d_engine_client_ScanResponse_descriptor;
+    internal_static_d_engine_client_ScanResults_descriptor;
   private static final 
     com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
-      internal_static_d_engine_client_ScanResponse_fieldAccessorTable;
+      internal_static_d_engine_client_ScanResults_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_d_engine_client_WatchMembershipRequest_descriptor;
   private static final 
@@ -13693,66 +15760,74 @@ public final class ClientApi {
   static {
     java.lang.String[] descriptorData = {
       "\n\035proto/client/client_api.proto\022\017d_engin" +
-      "e.client\032\021proto/error.proto\"\206\003\n\014WriteCom" +
+      "e.client\032\021proto/error.proto\"\370\004\n\014WriteCom" +
       "mand\0226\n\006insert\030\001 \001(\0132$.d_engine.client.W" +
       "riteCommand.InsertH\000\0226\n\006delete\030\002 \001(\0132$.d" +
       "_engine.client.WriteCommand.DeleteH\000\022H\n\020" +
       "compare_and_swap\030\003 \001(\0132,.d_engine.client" +
-      ".WriteCommand.CompareAndSwapH\000\0326\n\006Insert" +
-      "\022\013\n\003key\030\001 \001(\014\022\r\n\005value\030\002 \001(\014\022\020\n\010ttl_secs" +
-      "\030\003 \001(\004\032\025\n\006Delete\022\013\n\003key\030\001 \001(\014\032`\n\016Compare" +
-      "AndSwap\022\013\n\003key\030\001 \001(\014\022\033\n\016expected_value\030\002" +
-      " \001(\014H\000\210\001\001\022\021\n\tnew_value\030\003 \001(\014B\021\n\017_expecte" +
-      "d_valueB\013\n\toperation\"W\n\022ClientWriteReque" +
-      "st\022\021\n\tclient_id\030\001 \001(\r\022.\n\007command\030\002 \001(\0132\035" +
-      ".d_engine.client.WriteCommand\"\224\001\n\021Client" +
-      "ReadRequest\022\021\n\tclient_id\030\001 \001(\r\022\014\n\004keys\030\002" +
-      " \003(\014\022G\n\022consistency_policy\030\003 \001(\0162&.d_eng" +
-      "ine.client.ReadConsistencyPolicyH\000\210\001\001B\025\n" +
-      "\023_consistency_policy\" \n\013WriteResult\022\021\n\ts" +
-      "ucceeded\030\001 \001(\010\"\346\001\n\016ClientResponse\022(\n\005err" +
-      "or\030\001 \001(\0162\031.d_engine.error.ErrorCode\0224\n\014w" +
-      "rite_result\030\002 \001(\0132\034.d_engine.client.Writ" +
-      "eResultH\000\0221\n\tread_data\030\003 \001(\0132\034.d_engine." +
-      "client.ReadResultsH\000\022/\n\010metadata\030\004 \001(\0132\035" +
-      ".d_engine.error.ErrorMetadataB\020\n\016success" +
-      "_result\"*\n\014ClientResult\022\013\n\003key\030\001 \001(\014\022\r\n\005" +
-      "value\030\002 \001(\014\"=\n\013ReadResults\022.\n\007results\030\001 " +
-      "\003(\0132\035.d_engine.client.ClientResult\"%\n\007Kv" +
-      "Entry\022\013\n\003key\030\001 \001(\014\022\r\n\005value\030\002 \001(\014\"0\n\013Sca" +
-      "nRequest\022\021\n\tclient_id\030\001 \001(\r\022\016\n\006prefix\030\002 " +
-      "\001(\014\"K\n\014ScanResponse\022)\n\007entries\030\001 \003(\0132\030.d" +
-      "_engine.client.KvEntry\022\020\n\010revision\030\002 \001(\004" +
-      "\"+\n\026WatchMembershipRequest\022\021\n\tclient_id\030" +
-      "\001 \001(\r\"P\n\022MembershipSnapshot\022\017\n\007members\030\001" +
-      " \003(\r\022\020\n\010learners\030\002 \003(\r\022\027\n\017committed_inde" +
-      "x\030\003 \001(\004\"O\n\014WatchRequest\022\021\n\tclient_id\030\001 \001" +
-      "(\r\022\013\n\003key\030\002 \001(\014\022\016\n\006prefix\030\003 \001(\010\022\017\n\007prev_" +
-      "kv\030\004 \001(\010\"\260\001\n\rWatchResponse\022\013\n\003key\030\001 \001(\014\022" +
-      "\r\n\005value\030\002 \001(\014\0223\n\nevent_type\030\003 \001(\0162\037.d_e" +
-      "ngine.client.WatchEventType\022(\n\005error\030\004 \001" +
-      "(\0162\031.d_engine.error.ErrorCode\022\020\n\010revisio" +
-      "n\030\005 \001(\004\022\022\n\nprev_value\030\006 \001(\014*\240\001\n\025ReadCons" +
-      "istencyPolicy\022&\n\"READ_CONSISTENCY_POLICY" +
-      "_LEASE_READ\020\000\022-\n)READ_CONSISTENCY_POLICY" +
-      "_LINEARIZABLE_READ\020\001\0220\n,READ_CONSISTENCY" +
-      "_POLICY_EVENTUAL_CONSISTENCY\020\002*\205\001\n\016Watch" +
-      "EventType\022\030\n\024WATCH_EVENT_TYPE_PUT\020\000\022\033\n\027W" +
-      "ATCH_EVENT_TYPE_DELETE\020\001\022\035\n\031WATCH_EVENT_" +
-      "TYPE_CANCELED\020\002\022\035\n\031WATCH_EVENT_TYPE_PROG" +
-      "RESS\020\0032\305\003\n\021RaftClientService\022Y\n\021HandleCl" +
-      "ientWrite\022#.d_engine.client.ClientWriteR" +
-      "equest\032\037.d_engine.client.ClientResponse\022" +
-      "W\n\020HandleClientRead\022\".d_engine.client.Cl" +
-      "ientReadRequest\032\037.d_engine.client.Client" +
-      "Response\022O\n\020HandleClientScan\022\034.d_engine." +
-      "client.ScanRequest\032\035.d_engine.client.Sca" +
-      "nResponse\022H\n\005Watch\022\035.d_engine.client.Wat" +
-      "chRequest\032\036.d_engine.client.WatchRespons" +
-      "e0\001\022a\n\017WatchMembership\022\'.d_engine.client" +
-      ".WatchMembershipRequest\032#.d_engine.clien" +
-      "t.MembershipSnapshot0\001B,Z*github.com/dev" +
-      "entlab/d-engine/proto/clientb\006proto3"
+      ".WriteCommand.CompareAndSwapH\000\0224\n\005batch\030" +
+      "\004 \001(\0132#.d_engine.client.WriteCommand.Bat" +
+      "chH\000\0324\n\006Insert\022\013\n\003key\030\001 \001(\014\022\r\n\005value\030\002 \001" +
+      "(\014J\004\010\003\020\004R\010ttl_secs\032\025\n\006Delete\022\013\n\003key\030\001 \001(" +
+      "\014\032`\n\016CompareAndSwap\022\013\n\003key\030\001 \001(\014\022\033\n\016expe" +
+      "cted_value\030\002 \001(\014H\000\210\001\001\022\021\n\tnew_value\030\003 \001(\014" +
+      "B\021\n\017_expected_value\032\177\n\007BatchOp\0226\n\006insert" +
+      "\030\001 \001(\0132$.d_engine.client.WriteCommand.In" +
+      "sertH\000\0226\n\006delete\030\002 \001(\0132$.d_engine.client" +
+      ".WriteCommand.DeleteH\000B\004\n\002op\032;\n\005Batch\0222\n" +
+      "\003ops\030\001 \003(\0132%.d_engine.client.WriteComman" +
+      "d.BatchOpB\013\n\toperation\"W\n\022ClientWriteReq" +
+      "uest\022\021\n\tclient_id\030\001 \001(\r\022.\n\007command\030\002 \001(\013" +
+      "2\035.d_engine.client.WriteCommand\"\224\001\n\021Clie" +
+      "ntReadRequest\022\021\n\tclient_id\030\001 \001(\r\022\014\n\004keys" +
+      "\030\002 \003(\014\022G\n\022consistency_policy\030\003 \001(\0162&.d_e" +
+      "ngine.client.ReadConsistencyPolicyH\000\210\001\001B" +
+      "\025\n\023_consistency_policy\" \n\013WriteResult\022\021\n" +
+      "\tsucceeded\030\001 \001(\010\"\231\002\n\016ClientResponse\022(\n\005e" +
+      "rror\030\001 \001(\0162\031.d_engine.error.ErrorCode\0224\n" +
+      "\014write_result\030\002 \001(\0132\034.d_engine.client.Wr" +
+      "iteResultH\000\0221\n\tread_data\030\003 \001(\0132\034.d_engin" +
+      "e.client.ReadResultsH\000\0221\n\tscan_data\030\004 \001(" +
+      "\0132\034.d_engine.client.ScanResultsH\000\022/\n\010met" +
+      "adata\030\005 \001(\0132\035.d_engine.error.ErrorMetada" +
+      "taB\020\n\016success_result\"*\n\014ClientResult\022\013\n\003" +
+      "key\030\001 \001(\014\022\r\n\005value\030\002 \001(\014\"=\n\013ReadResults\022" +
+      ".\n\007results\030\001 \003(\0132\035.d_engine.client.Clien" +
+      "tResult\"%\n\007KvEntry\022\013\n\003key\030\001 \001(\014\022\r\n\005value" +
+      "\030\002 \001(\014\"0\n\013ScanRequest\022\021\n\tclient_id\030\001 \001(\r" +
+      "\022\016\n\006prefix\030\002 \001(\014\"J\n\013ScanResults\022)\n\007entri" +
+      "es\030\001 \003(\0132\030.d_engine.client.KvEntry\022\020\n\010re" +
+      "vision\030\002 \001(\004\"+\n\026WatchMembershipRequest\022\021" +
+      "\n\tclient_id\030\001 \001(\r\"P\n\022MembershipSnapshot\022" +
+      "\017\n\007members\030\001 \003(\r\022\020\n\010learners\030\002 \003(\r\022\027\n\017co" +
+      "mmitted_index\030\003 \001(\004\"O\n\014WatchRequest\022\021\n\tc" +
+      "lient_id\030\001 \001(\r\022\013\n\003key\030\002 \001(\014\022\016\n\006prefix\030\003 " +
+      "\001(\010\022\017\n\007prev_kv\030\004 \001(\010\"\260\001\n\rWatchResponse\022\013" +
+      "\n\003key\030\001 \001(\014\022\r\n\005value\030\002 \001(\014\0223\n\nevent_type" +
+      "\030\003 \001(\0162\037.d_engine.client.WatchEventType\022" +
+      "(\n\005error\030\004 \001(\0162\031.d_engine.error.ErrorCod" +
+      "e\022\020\n\010revision\030\005 \001(\004\022\022\n\nprev_value\030\006 \001(\014*" +
+      "\240\001\n\025ReadConsistencyPolicy\022&\n\"READ_CONSIS" +
+      "TENCY_POLICY_LEASE_READ\020\000\022-\n)READ_CONSIS" +
+      "TENCY_POLICY_LINEARIZABLE_READ\020\001\0220\n,READ" +
+      "_CONSISTENCY_POLICY_EVENTUAL_CONSISTENCY" +
+      "\020\002*\205\001\n\016WatchEventType\022\030\n\024WATCH_EVENT_TYP" +
+      "E_PUT\020\000\022\033\n\027WATCH_EVENT_TYPE_DELETE\020\001\022\035\n\031" +
+      "WATCH_EVENT_TYPE_CANCELED\020\002\022\035\n\031WATCH_EVE" +
+      "NT_TYPE_PROGRESS\020\0032\307\003\n\021RaftClientService" +
+      "\022Y\n\021HandleClientWrite\022#.d_engine.client." +
+      "ClientWriteRequest\032\037.d_engine.client.Cli" +
+      "entResponse\022W\n\020HandleClientRead\022\".d_engi" +
+      "ne.client.ClientReadRequest\032\037.d_engine.c" +
+      "lient.ClientResponse\022Q\n\020HandleClientScan" +
+      "\022\034.d_engine.client.ScanRequest\032\037.d_engin" +
+      "e.client.ClientResponse\022H\n\005Watch\022\035.d_eng" +
+      "ine.client.WatchRequest\032\036.d_engine.clien" +
+      "t.WatchResponse0\001\022a\n\017WatchMembership\022\'.d" +
+      "_engine.client.WatchMembershipRequest\032#." +
+      "d_engine.client.MembershipSnapshot0\001B,Z*" +
+      "github.com/deventlab/d-engine/proto/clie" +
+      "ntb\006proto3"
     };
     descriptor = com.google.protobuf.Descriptors.FileDescriptor
       .internalBuildGeneratedFileFrom(descriptorData,
@@ -13764,13 +15839,13 @@ public final class ClientApi {
     internal_static_d_engine_client_WriteCommand_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_d_engine_client_WriteCommand_descriptor,
-        new java.lang.String[] { "Insert", "Delete", "CompareAndSwap", "Operation", });
+        new java.lang.String[] { "Insert", "Delete", "CompareAndSwap", "Batch", "Operation", });
     internal_static_d_engine_client_WriteCommand_Insert_descriptor =
       internal_static_d_engine_client_WriteCommand_descriptor.getNestedTypes().get(0);
     internal_static_d_engine_client_WriteCommand_Insert_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_d_engine_client_WriteCommand_Insert_descriptor,
-        new java.lang.String[] { "Key", "Value", "TtlSecs", });
+        new java.lang.String[] { "Key", "Value", });
     internal_static_d_engine_client_WriteCommand_Delete_descriptor =
       internal_static_d_engine_client_WriteCommand_descriptor.getNestedTypes().get(1);
     internal_static_d_engine_client_WriteCommand_Delete_fieldAccessorTable = new
@@ -13783,6 +15858,18 @@ public final class ClientApi {
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_d_engine_client_WriteCommand_CompareAndSwap_descriptor,
         new java.lang.String[] { "Key", "ExpectedValue", "NewValue", });
+    internal_static_d_engine_client_WriteCommand_BatchOp_descriptor =
+      internal_static_d_engine_client_WriteCommand_descriptor.getNestedTypes().get(3);
+    internal_static_d_engine_client_WriteCommand_BatchOp_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
+        internal_static_d_engine_client_WriteCommand_BatchOp_descriptor,
+        new java.lang.String[] { "Insert", "Delete", "Op", });
+    internal_static_d_engine_client_WriteCommand_Batch_descriptor =
+      internal_static_d_engine_client_WriteCommand_descriptor.getNestedTypes().get(4);
+    internal_static_d_engine_client_WriteCommand_Batch_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
+        internal_static_d_engine_client_WriteCommand_Batch_descriptor,
+        new java.lang.String[] { "Ops", });
     internal_static_d_engine_client_ClientWriteRequest_descriptor =
       getDescriptor().getMessageTypes().get(1);
     internal_static_d_engine_client_ClientWriteRequest_fieldAccessorTable = new
@@ -13806,7 +15893,7 @@ public final class ClientApi {
     internal_static_d_engine_client_ClientResponse_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_d_engine_client_ClientResponse_descriptor,
-        new java.lang.String[] { "Error", "WriteResult", "ReadData", "Metadata", "SuccessResult", });
+        new java.lang.String[] { "Error", "WriteResult", "ReadData", "ScanData", "Metadata", "SuccessResult", });
     internal_static_d_engine_client_ClientResult_descriptor =
       getDescriptor().getMessageTypes().get(5);
     internal_static_d_engine_client_ClientResult_fieldAccessorTable = new
@@ -13831,11 +15918,11 @@ public final class ClientApi {
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_d_engine_client_ScanRequest_descriptor,
         new java.lang.String[] { "ClientId", "Prefix", });
-    internal_static_d_engine_client_ScanResponse_descriptor =
+    internal_static_d_engine_client_ScanResults_descriptor =
       getDescriptor().getMessageTypes().get(9);
-    internal_static_d_engine_client_ScanResponse_fieldAccessorTable = new
+    internal_static_d_engine_client_ScanResults_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
-        internal_static_d_engine_client_ScanResponse_descriptor,
+        internal_static_d_engine_client_ScanResults_descriptor,
         new java.lang.String[] { "Entries", "Revision", });
     internal_static_d_engine_client_WatchMembershipRequest_descriptor =
       getDescriptor().getMessageTypes().get(10);
