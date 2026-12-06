@@ -111,7 +111,6 @@ endef
 
 define three-voter-scenarios
 $(call scenario,register-kill,3,run-workload WORKLOAD=register FAULTS=kill)
-$(call scenario,bank,3,run-workload WORKLOAD=bank)
 $(call scenario,set,3,run-workload WORKLOAD=set)
 $(call scenario,append,3,run-workload WORKLOAD=append)
 $(call scenario,watch,3,run-workload WORKLOAD=watch)
@@ -130,7 +129,6 @@ endef
 define five-voter-scenarios
 $(call scenario,register-partition-pause-5v,5,run-workload FIVE=1 WORKLOAD=register FAULTS=partition$(comma)pause)
 $(call scenario,register-kill-5v,5,run-workload FIVE=1 WORKLOAD=register FAULTS=kill)
-$(call scenario,bank-5v,5,run-workload FIVE=1 WORKLOAD=bank)
 $(call scenario,append-5v,5,run-workload FIVE=1 WORKLOAD=append)
 $(call scenario,register-leader-partition-5v,5,run-workload FIVE=1 WORKLOAD=register FAULTS=leader-partition)
 $(call scenario,register-lease-leader-partition-5v,5,run-workload FIVE=1 WORKLOAD=register-lease FAULTS=leader-partition)
@@ -163,7 +161,7 @@ test-summary:
 
 # Run a single workload (internal helper).
 # Override any parameter on the command line, e.g.:
-#   make run-workload WORKLOAD=bank FAULTS=kill,partition RATE=20 TIME_LIMIT=120
+#   make run-workload WORKLOAD=append FAULTS=kill,partition RATE=20 TIME_LIMIT=120
 run-workload: restart-stack
 	@echo "Starting Jepsen test: workload=$(WORKLOAD) faults=$(FAULTS) rate=$(RATE) time=$(TIME_LIMIT)s"
 	docker exec -e SSH_AUTH_SOCK=/ssh-agent $(JEPSEN_CONTAINER) bash -c '\
@@ -398,14 +396,14 @@ test-membership-single: restart-stack
 # High-concurrency stress test (RATE=200, 10 min).
 # Surfaces low-probability linearizability violations that 60s/rate=10 cannot.
 #   make test-stress
-#   make test-stress WORKLOAD=bank
+#   make test-stress WORKLOAD=append
 test-stress:
 	$(MAKE) run-workload WORKLOAD=$(WORKLOAD) FAULTS=kill,partition RATE=200 TIME_LIMIT=600
 
 # Combined fault test (kill+partition, 5 min, moderate rate).
 # Validates client failover under simultaneous process kill and network partition.
 #   make test-combined
-#   make test-combined WORKLOAD=bank
+#   make test-combined WORKLOAD=append
 test-combined:
 	$(MAKE) run-workload WORKLOAD=$(WORKLOAD) FAULTS=kill,partition RATE=50 TIME_LIMIT=300
 

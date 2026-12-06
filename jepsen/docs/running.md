@@ -36,7 +36,7 @@ make run-workload WORKLOAD=set FAULTS=kill,partition TIME_LIMIT=120 RATE=20
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
-| `WORKLOAD` | `register` | `register`, `register-lease`, `lock`, `bank`, `set`, `append`, `watch`, `scan-watch`, `membership` |
+| `WORKLOAD` | `register` | `register`, `register-lease`, `set`, `append`, `watch`, `scan-watch`, `membership` |
 | `FAULTS` | `partition` | Comma-separated, see below |
 | `TIME_LIMIT` | `60` | Seconds of client load |
 | `RATE` | `10` | Client operations per second |
