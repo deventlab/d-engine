@@ -68,6 +68,17 @@ pub trait StorageEngineBuilder: Send + Sync {
         Ok(None)
     }
 
+    /// Damages the stored bytes of entry `index` on the storage the last `build()` or `reopen()`
+    /// used, as a bad disk would: what is read back is no longer a valid encoded entry. No engine
+    /// is open on that storage when this runs. Return `false` if the builder cannot do this; the
+    /// damage test is then skipped.
+    async fn damage_entry(
+        &self,
+        _index: u64,
+    ) -> Result<bool, Error> {
+        Ok(false)
+    }
+
     /// Clean up any resources after testing
     async fn cleanup(&self) -> Result<(), Error>;
 }
@@ -97,6 +108,7 @@ impl StorageEngineTestSuite {
         Self::test_save_hard_state_survives_a_crash_without_flush(&builder).await?;
         Self::test_purge_survives_a_crash(&builder).await?;
         Self::test_last_index_counts_only_stored_entries(&builder).await?;
+        Self::test_damaged_entry_is_reported_not_skipped(&builder).await?;
 
         builder.cleanup().await?;
         Ok(())
@@ -536,6 +548,40 @@ impl StorageEngineTestSuite {
                 index: 10,
                 term: 10
             })
+        );
+        Ok(())
+    }
+
+    /// An entry damaged on disk makes the restart fail, or the read of it fail. It is never
+    /// skipped.
+    ///
+    /// Entries 1 to 10 are committed and entry 5 is damaged. If the engine skipped entry 5, the
+    /// node would restart with last index 10 and look up to date, so it could win an election
+    /// without a committed entry and the cluster would lose it (#498). Skipped, with a message,
+    /// when the builder does not implement [`StorageEngineBuilder::damage_entry`].
+    pub async fn test_damaged_entry_is_reported_not_skipped<B: StorageEngineBuilder>(
+        builder: &B
+    ) -> Result<(), Error> {
+        let engine = builder.build().await?;
+        engine.persist_entries(create_test_entries(1..=10)).await?;
+        engine.flush()?;
+        drop(engine);
+
+        if !builder.damage_entry(5).await? {
+            eprintln!("damage_entry not supported by this builder; damage test skipped");
+            return Ok(());
+        }
+
+        // Failing to start is the expected answer: the node must not join with a damaged log.
+        let Ok(engine) = builder.reopen().await else {
+            return Ok(());
+        };
+        let read = engine.get_entries(1..=10);
+        assert!(
+            read.is_err(),
+            "entry 5 is damaged on disk, but the engine started and read {:?} without an error: \
+             the damage was hidden",
+            read.map(|entries| entries.iter().map(|e| e.index).collect::<Vec<_>>())
         );
         Ok(())
     }
