@@ -204,6 +204,19 @@ impl FileStorageEngine {
     }
 }
 
+/// The entry in the record that starts at `pos`, and where the record ends; `None` if the record
+/// is cut short, does not decode, or holds no entry (index 0 never exists in the log).
+fn parse_record(
+    buffer: &[u8],
+    pos: usize,
+) -> Option<(Entry, usize)> {
+    let len_bytes = buffer.get(pos..pos + 8)?;
+    let len = u64::from_be_bytes(len_bytes.try_into().expect("slice is exactly 8 bytes"));
+    let end_pos = (pos + 8).checked_add(usize::try_from(len).ok()?)?;
+    let entry = Entry::decode(buffer.get(pos + 8..end_pos)?).ok()?;
+    (entry.index > 0).then_some((entry, end_pos))
+}
+
 /// Sync a directory so the entries it holds survive a power loss.
 fn sync_dir(dir: &Path) -> Result<(), Error> {
     #[cfg(unix)]
@@ -213,44 +226,47 @@ fn sync_dir(dir: &Path) -> Result<(), Error> {
 
 impl FileStorageEngineInner {
     /// Load entries from file on startup. Returns the last index found.
+    ///
+    /// A record that does not parse is a write cut short by a power loss only when nothing valid
+    /// can follow it: it runs past the end of the file, it is the last record, or only zeros
+    /// follow it (a file extended without its data). Such a tail is cut off, so later appends do
+    /// not land behind it. A record that does not parse anywhere else is damage, and loading
+    /// fails: skipping it would leave a hole in the log that the node does not know about (#498).
+    ///
+    /// Records carry no checksum, so a damaged length that points past the end of the file looks
+    /// like a torn tail, and damage that still decodes is accepted.
     fn load_from_file(&mut self) -> Result<u64, Error> {
         self.file.seek(SeekFrom::Start(0))?;
 
         let mut buffer = Vec::new();
         self.file.read_to_end(&mut buffer)?;
 
-        let mut pos: u64 = 0;
+        let mut pos = 0;
         let mut max_index = 0;
 
-        while pos < buffer.len() as u64 {
-            if pos + 8 > buffer.len() as u64 {
-                break;
-            }
-
-            let len_bytes = &buffer[pos as usize..pos as usize + 8];
-            let entry_len =
-                u64::from_be_bytes(len_bytes.try_into().expect("slice is exactly 8 bytes"));
-
-            let data_start = pos + 8;
-            let end_pos = data_start + entry_len;
-
-            if end_pos > buffer.len() as u64 {
-                break;
-            }
-
-            let entry_data = &buffer[data_start as usize..end_pos as usize];
-            match Entry::decode(entry_data) {
-                Ok(entry) => {
-                    let index = entry.index;
-                    self.entries.insert(index, entry);
-                    self.index_end_pos.insert(index, end_pos);
-                    max_index = max_index.max(index);
+        while pos < buffer.len() {
+            let Some((entry, end_pos)) = parse_record(&buffer, pos) else {
+                let rest = &buffer[pos..];
+                // Where the record ends if its length is right; `None` if the length is cut short.
+                let declared_end = rest.get(..8).map(|len| {
+                    8u64.saturating_add(u64::from_be_bytes(len.try_into().expect("8 bytes")))
+                });
+                // Cut short, last in the file, or running past its end: nothing valid follows.
+                let nothing_follows = declared_end.is_none_or(|end| end >= rest.len() as u64);
+                if nothing_follows || rest.iter().all(|&b| b == 0) {
+                    self.file.set_len(pos as u64)?;
+                    self.file.sync_all()?;
+                    break;
                 }
-                Err(e) => {
-                    eprintln!("Failed to decode entry: {e}");
-                }
-            }
-
+                return Err(StorageError::DbError(format!(
+                    "log record at byte {pos} is damaged and is not at the end of the file"
+                ))
+                .into());
+            };
+            let index = entry.index;
+            self.entries.insert(index, entry);
+            self.index_end_pos.insert(index, end_pos as u64);
+            max_index = max_index.max(index);
             pos = end_pos;
         }
 
