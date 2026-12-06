@@ -24,18 +24,26 @@ ENDPOINTS_FIVE   ?= http://node1:9081,http://node2:9082,http://node3:9083,http:/
 FIVE_ARGS        = $(if $(FIVE),--node node4 --node node5 --five-voters --concurrency 6,)
 RUN_ENDPOINTS    = $(if $(FIVE),$(ENDPOINTS_FIVE),$(ENDPOINTS))
 
-# Regenerate Java proto stubs from d-engine proto definitions.
-# Requires protoc 3.25.3 matching protobuf-java 3.25.3 in project.clj.
-# Download: https://repo1.maven.org/maven2/com/google/protobuf/protoc/3.25.3/protoc-3.25.3-osx-aarch_64.exe
-# After downloading: chmod +x <binary> and set PROTOC to its path.
-PROTOC ?= protoc-3.25.3
+# Generate the Java gRPC code the client uses from d-engine-proto. Runs in a
+# container with protoc and the grpc-java plugin pinned to the versions in
+# project.clj (protobuf-java 3.25.3, grpc 1.63.0), so nothing is installed on the
+# host. Run it after any change to the client protocol, and commit the result.
+PROTOC_VERSION    := 3.25.3
+GRPC_JAVA_VERSION := 1.63.0
 proto-gen:
-	$(PROTOC) \
-	  --proto_path=../d-engine-proto \
-	  --java_out=java-src \
-	  proto/error.proto \
-	  proto/common.proto \
-	  proto/client/client_api.proto
+	docker run --rm -v "$(CURDIR)/..:/src" -w /src/jepsen \
+	  -e HOST_UID=$$(id -u) -e HOST_GID=$$(id -g) debian:bookworm-slim sh -euc '\
+	  apt-get update -qq && apt-get install -y -qq curl ca-certificates > /dev/null; \
+	  case $$(uname -m) in aarch64) arch=aarch_64 ;; x86_64) arch=x86_64 ;; *) echo "unsupported arch"; exit 1 ;; esac; \
+	  maven=https://repo1.maven.org/maven2; \
+	  curl -fsSL -o /opt/protoc $$maven/com/google/protobuf/protoc/$(PROTOC_VERSION)/protoc-$(PROTOC_VERSION)-linux-$$arch.exe; \
+	  curl -fsSL -o /opt/grpc-java $$maven/io/grpc/protoc-gen-grpc-java/$(GRPC_JAVA_VERSION)/protoc-gen-grpc-java-$(GRPC_JAVA_VERSION)-linux-$$arch.exe; \
+	  chmod +x /opt/protoc /opt/grpc-java; \
+	  rm -rf java-src && mkdir java-src; \
+	  /opt/protoc --proto_path=../d-engine-proto --plugin=protoc-gen-grpc-java=/opt/grpc-java \
+	    --java_out=java-src --grpc-java_out=java-src \
+	    proto/error.proto proto/common.proto proto/client/client_api.proto; \
+	  chown -R $$HOST_UID:$$HOST_GID java-src'
 
 # Commit the node images are built from. "-dirty" marks uncommitted changes. Jepsen records it
 # with every result, so a result always says which code ran.

@@ -7,7 +7,7 @@
   (:import
    [d_engine.client ClientApi$ClientWriteRequest
                     ClientApi$ClientReadRequest
-                    ScanMessages$ScanRequest
+                    ClientApi$ScanRequest
                     ClientApi$WriteCommand
                     ClientApi$WriteCommand$Insert
                     ClientApi$WriteCommand$Delete
@@ -376,20 +376,34 @@
           {:type :info :error (str e)})))))
 
 (defn scan-prefix
-  "Linearizable prefix scan. Returns {:type :ok :entries [{:key k :value v} ...] :revision r}
-   or :info/:fail on error. Entry keys/values are ByteStrings."
+  "Prefix scan. Returns {:type :ok :entries [{:key k :value v} ...] :revision r}
+   or :info/:fail on error. Entry keys/values are ByteStrings. The server answers
+   with a ClientResponse: the error code first, the entries and revision inside
+   scan_data only when it succeeded."
   [channels ^com.google.protobuf.ByteString prefix-bs]
   (with-failover channels read-retryable?
     (fn [^ManagedChannel ch]
       (try
-        (let [req  (-> (ScanMessages$ScanRequest/newBuilder)
+        (let [req  (-> (ClientApi$ScanRequest/newBuilder)
                        (.setClientId client-id)
                        (.setPrefix prefix-bs)
                        (.build))
-              resp (.handleClientScan (blocking-stub ch) req)
-              entries (mapv (fn [e] {:key (.getKey e) :value (.getValue e)})
-                            (.getEntriesList resp))]
-          {:type :ok :entries entries :revision (.getRevision resp)})
+              ^ClientApi$ClientResponse resp (.handleClientScan (blocking-stub ch) req)
+              code (.getError resp)]
+          (cond
+            (not= code Error$ErrorCode/SUCCESS)
+            {:type (classify-error-code code) :error (str code)}
+
+            ;; A success must carry scan_data; without it the reply is not understood.
+            (not (.hasScanData resp))
+            {:type :info :error :no-scan-data}
+
+            :else
+            (let [data (.getScanData resp)]
+              {:type     :ok
+               :entries  (mapv (fn [e] {:key (.getKey e) :value (.getValue e)})
+                               (.getEntriesList data))
+               :revision (.getRevision data)})))
         (catch StatusRuntimeException e
           (if (= (.getCode (.getStatus e)) io.grpc.Status$Code/DEADLINE_EXCEEDED)
             {:type :info :error :deadline-exceeded}
