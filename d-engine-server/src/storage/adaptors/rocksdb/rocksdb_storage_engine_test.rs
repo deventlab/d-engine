@@ -79,6 +79,23 @@ impl StorageEngineBuilder for RocksDBStorageEngineBuilder {
         Ok(Some(Arc::new(engine)))
     }
 
+    /// Overwrites the stored value of entry `index` with 0xFF bytes, which do not decode. The
+    /// engine is closed, so the log database is opened directly.
+    async fn damage_entry(
+        &self,
+        index: u64,
+    ) -> Result<bool, Error> {
+        let path = self.current_dir().join(super::STORAGE_DIR);
+        let db = rocksdb::DB::open_cf(&rocksdb::Options::default(), &path, [LOG_CF, META_CF])
+            .expect("open the closed log database");
+        let cf = db.cf_handle(LOG_CF).expect("log column family");
+        let key = index.to_be_bytes();
+        let len = db.get_cf(&cf, key).unwrap().expect("entry is stored").len();
+        db.put_cf(&cf, key, vec![0xFF; len]).unwrap();
+        db.flush_cf(&cf).unwrap();
+        Ok(true)
+    }
+
     async fn cleanup(&self) -> Result<(), Error> {
         *self.sm.lock().unwrap() = None;
         *self.image_sm.lock().unwrap() = None;
