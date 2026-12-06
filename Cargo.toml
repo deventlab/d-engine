@@ -4,7 +4,8 @@ members = [
   "d-engine-proto",
   "d-engine-core",
   "d-engine-client",
-  "d-engine-server"
+  "d-engine-server",
+  "d-engine-dst"
 ]
 
 exclude = [
