@@ -1,0 +1,15 @@
+//! One file per invariant check, with its tests in a separate `*_test.rs` file.
+
+mod committed_immutable;
+mod committed_on_quorum;
+mod log_matching;
+pub use committed_immutable::CommittedImmutable;
+pub use committed_on_quorum::CommittedOnQuorum;
+pub use log_matching::LogMatching;
+
+#[cfg(test)]
+mod committed_immutable_test;
+#[cfg(test)]
+mod committed_on_quorum_test;
+#[cfg(test)]
+mod log_matching_test;
