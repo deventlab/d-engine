@@ -20,6 +20,7 @@
    [jepsen.d_engine.db         :as db-module]
    [jepsen.d_engine.coverage   :as coverage]
    [jepsen.d_engine.node-logs  :as node-logs]
+   [jepsen.d_engine.liveness   :as liveness]
    [jepsen.d_engine.recovery   :as recovery]
    [jepsen.d_engine.nemesis    :as d-nemesis]))
 
@@ -174,8 +175,12 @@
                    (gen/time-limit (:time-limit opts)))
               (gen/log "Healing cluster")
               (gen/nemesis (:final-generator nem))
-              (gen/log "Waiting for recovery")
-              (gen/sleep 10)
+              ;; No fixed wait: the probe starts right away and the cluster has
+              ;; liveness/limit-ms to serve again (C-6).
+              (when (:liveness-control opts)
+                (gen/nemesis liveness/kill-all-op))
+              (gen/log "Checking that the cluster serves again")
+              (gen/nemesis liveness/probe-op)
               (gen/clients (:final-generator wl))
               ;; Last: look for fatal errors in the node logs of this whole run.
               (gen/log "Scanning node logs")
@@ -192,10 +197,11 @@
             :lazyfs    (:lazyfs opts)
             :db        db
             :client    (:client wl)
-            :nemesis   (node-logs/with-log-scan combined-nemesis)
+            :nemesis   (liveness/with-probe (node-logs/with-log-scan combined-nemesis))
             :checker   (checker/compose
                          (cond-> {:workload  (:checker wl)
-                                  :node-logs (node-logs/checker)}
+                                  :node-logs (node-logs/checker)
+                                  :liveness  (liveness/checker)}
                            ;; A run that never put the leader in a two-node
                            ;; minority did not test what it is named after.
                            (faults :leader-partition)
@@ -247,6 +253,9 @@
     :validate [pos? "recovery-bound-ms must be positive"]]
 
    [nil "--lazyfs" "Mount each node's data dir under lazyfs, and make the kill nemesis lose unfsynced writes (simulated power loss)"
+    :default false]
+
+   [nil "--liveness-control" "After the faults are healed, stop every node before the liveness probe. The run is expected to FAIL; it checks that the liveness check can fail"
     :default false]
 
    [nil "--no-fsync" "Run every node with a broken fsync that syncs nothing (needs --lazyfs). The run is expected to FAIL; it checks that the durability scenarios can catch lost writes"
