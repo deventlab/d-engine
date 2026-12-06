@@ -40,7 +40,6 @@ promise in [GUARANTEES.md](../GUARANTEES.md) it is evidence for.
 | `register-leader-partition-5v` | 5 | register | leader + one follower cut off | C-2 |
 | `register-lease-leader-partition-5v` | 5 | register, lease reads | leader + one follower cut off | C-3 |
 | `register-lease-leader-pause-5v` | 5 | register, lease reads | leader frozen | C-3 |
-| `bank`, `bank-5v` | 3, 5 | bank | partition | C-2 |
 | `set` | 3 | set | partition | C-2 |
 | `append`, `append-5v` | 3, 5 | append | partition | C-2 |
 | `watch` | 3 | watch | partition | C-13 |
@@ -48,7 +47,6 @@ promise in [GUARANTEES.md](../GUARANTEES.md) it is evidence for.
 | `membership-promotable` | 3 to 5 | membership | partition | C-8, C-9, C-11 |
 | `membership-readonly` | 3 to 5 | membership | partition | C-10 |
 | `membership-single-learner` | 3 to 4 | membership | none | C-12 |
-| `lock` | 3 | lock built on compare-and-swap | partition, kill | none |
 
 `durability` is `make test-durability`; the others are listed in the `Makefile`
 under `three-voter-scenarios` and `five-voter-scenarios`.

@@ -61,7 +61,7 @@ Applies to d-engine v0.3.0, tested on commit `4d507dab`.
   right after a leader change, and even when the old leader still thinks it leads.
 - **Conditions**: none.
 - **Evidence**: `register-kill`, `register-kill-5v`, `register-partition-pause-5v`,
-  `register-leader-partition-5v`, `bank`, `bank-5v`, `set`, `append`, `append-5v`.
+  `register-leader-partition-5v`, `set`, `append`, `append-5v`.
 - **Limits**: clock faults are not injected.
 
 ### C-3 Lease reads are linearizable

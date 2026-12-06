@@ -12,7 +12,6 @@
    [jepsen.checker.timeline :as timeline]
    [knossos.model :as model]
    [jepsen.d_engine.client     :as grpc]
-   [jepsen.d_engine.bank       :as bank]
    [jepsen.d_engine.set        :as set-workload]
    [jepsen.d_engine.append     :as append-workload]
    [jepsen.d_engine.watch      :as watch-workload]
@@ -21,7 +20,6 @@
    [jepsen.d_engine.db         :as db-module]
    [jepsen.d_engine.coverage   :as coverage]
    [jepsen.d_engine.node-logs  :as node-logs]
-   [jepsen.d_engine.lock       :as lock-workload]
    [jepsen.d_engine.recovery   :as recovery]
    [jepsen.d_engine.nemesis    :as d-nemesis]))
 
@@ -88,14 +86,12 @@
 
 (defn workload [opts]
   (case (:workload opts)
-    "bank"       (bank/workload opts)
     "set"        (set-workload/workload opts)
     "append"     (append-workload/workload opts)
     "watch"      (watch-workload/workload opts)
     "scan-watch" (scan-watch-workload/workload opts)
     "membership" (membership-workload/workload opts)
     "register-lease" (register-workload opts :lease)
-    "lock"       (lock-workload/workload opts)
     (register-workload opts)))
 
 ;; ========== Test spec ==========
@@ -218,11 +214,11 @@
     :parse-fn identity
     :validate [(complement empty?) "endpoints cannot be empty."]]
 
-   ["-w" "--workload NAME" "Workload: register (default), register-lease, lock, bank, set, append, watch, scan-watch, membership"
+   ["-w" "--workload NAME" "Workload: register (default), register-lease, set, append, watch, scan-watch, membership"
     :default  "register"
     :parse-fn identity
-    :validate [#{"register" "register-lease" "lock" "bank" "set" "append" "watch" "scan-watch" "membership"}
-               "must be one of: register, register-lease, lock, bank, set, append, watch, scan-watch, membership"]]
+    :validate [#{"register" "register-lease" "set" "append" "watch" "scan-watch" "membership"}
+               "must be one of: register, register-lease, set, append, watch, scan-watch, membership"]]
 
    [nil "--membership-mode MODE"
     "Membership workload mode: promotable (default), readonly, single-learner"

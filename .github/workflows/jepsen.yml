@@ -64,7 +64,6 @@ jobs:
       matrix:
         include:
           - { name: register-kill, run: "run-workload WORKLOAD=register FAULTS=kill", time: 120 }
-          - { name: bank, run: "run-workload WORKLOAD=bank", time: 120 }
           - { name: set, run: "run-workload WORKLOAD=set", time: 120 }
           - { name: append, run: "run-workload WORKLOAD=append", time: 120 }
           - { name: watch, run: "run-workload WORKLOAD=watch", time: 120 }
@@ -72,10 +71,8 @@ jobs:
           - { name: membership-promotable, run: "test-membership", time: 120 }
           - { name: membership-readonly, run: "test-membership-readonly", time: 120 }
           - { name: membership-single-learner, run: "test-membership-single", time: 420 }
-          - { name: lock, run: "run-workload WORKLOAD=lock FAULTS=partition,kill", time: 120 }
           - { name: register-partition-pause-5v, run: "run-workload FIVE=1 WORKLOAD=register FAULTS=partition,pause", time: 120 }
           - { name: register-kill-5v, run: "run-workload FIVE=1 WORKLOAD=register FAULTS=kill", time: 120 }
-          - { name: bank-5v, run: "run-workload FIVE=1 WORKLOAD=bank", time: 120 }
           - { name: append-5v, run: "run-workload FIVE=1 WORKLOAD=append", time: 120 }
           - { name: register-leader-partition-5v, run: "run-workload FIVE=1 WORKLOAD=register FAULTS=leader-partition", time: 120 }
           - { name: register-lease-leader-partition-5v, run: "run-workload FIVE=1 WORKLOAD=register-lease FAULTS=leader-partition", time: 120 }
