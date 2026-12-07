@@ -4,13 +4,13 @@ use d_engine_core::DefaultStateMachineWriter;
 use d_engine_core::ElectionHandler;
 use d_engine_core::LogSizePolicy;
 use d_engine_core::RaftLogCore;
+use d_engine_core::RaftMembership;
 use d_engine_core::ReplicationHandler;
 use d_engine_core::StateMachine;
 use d_engine_core::StorageEngine;
 use d_engine_core::Transport;
 use d_engine_core::TypeConfig;
 
-use crate::membership::RaftMembership;
 use crate::network::grpc::grpc_transport::GrpcTransport;
 
 pub struct RaftTypeConfig<SE, SM, TR = GrpcTransport>

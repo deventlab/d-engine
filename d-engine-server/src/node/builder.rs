@@ -72,10 +72,10 @@ use tracing::info;
 use super::LeaderNotifier;
 use super::RaftTypeConfig;
 use crate::Node;
-use crate::membership::RaftMembership;
 use crate::network::grpc;
 use crate::network::grpc::grpc_transport::GrpcTransport;
 use crate::read_actor::run_read_actor;
+use d_engine_core::RaftMembership;
 
 type StateMachineHandler<SE, SM, TR> = (
     Arc<SMHOF<RaftTypeConfig<SE, SM, TR>>>,

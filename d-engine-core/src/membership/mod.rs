@@ -11,6 +11,18 @@ use crate::MembershipError;
 use crate::Result;
 use crate::TypeConfig;
 
+mod membership_guard;
+mod membership_snapshot;
+mod raft_membership;
+pub(crate) use membership_guard::*;
+pub use membership_snapshot::*;
+pub use raft_membership::*;
+
+#[cfg(test)]
+mod membership_guard_test;
+#[cfg(test)]
+mod raft_membership_test;
+
 #[cfg_attr(any(test, feature = "__test_support"), automock)]
 #[async_trait]
 pub trait Membership<T>: Sync + Send + 'static

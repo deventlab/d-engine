@@ -41,10 +41,10 @@ use tracing::trace;
 
 use super::MockTypeConfig;
 use crate::Node;
-use crate::membership::MembershipSnapshot;
 use crate::network::grpc;
 use crate::node::DataDirLock;
 use crate::node::LeaderNotifier;
+use d_engine_core::MembershipSnapshot;
 
 /// Builder for constructing mock Raft components with customizable defaults
 ///

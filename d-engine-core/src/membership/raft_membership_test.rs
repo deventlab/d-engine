@@ -1,11 +1,9 @@
-use d_engine_core::ConsensusError;
-use d_engine_core::Error;
-use d_engine_core::Membership;
-use d_engine_core::MembershipError;
-use d_engine_core::MockStateMachine;
-use d_engine_core::MockStorageEngine;
-use d_engine_core::MockTypeConfig;
-use d_engine_core::ensure_safe_join;
+use crate::ConsensusError;
+use crate::Error;
+use crate::Membership;
+use crate::MembershipError;
+use crate::MockTypeConfig;
+use crate::ensure_safe_join;
 use d_engine_proto::common::AddNode;
 use d_engine_proto::common::BatchPromote;
 use d_engine_proto::common::BatchRemove;
@@ -20,11 +18,9 @@ use d_engine_proto::server::cluster::NodeMeta;
 use tracing_test::traced_test;
 
 use super::RaftMembership;
-use crate::node::RaftTypeConfig;
 
 // Helper function to create a test instance
-pub fn create_test_membership()
--> RaftMembership<RaftTypeConfig<MockStorageEngine, MockStateMachine>> {
+pub fn create_test_membership() -> RaftMembership<MockTypeConfig> {
     // Prepare cluster membership
     let initial_cluster = vec![
         NodeMeta {
@@ -58,7 +54,7 @@ pub fn create_test_membership()
             status: NodeStatus::Promotable.into(),
         },
     ];
-    RaftMembership::<RaftTypeConfig<MockStorageEngine, MockStateMachine>>::new(1, initial_cluster)
+    RaftMembership::<MockTypeConfig>::new(1, initial_cluster)
 }
 
 #[tokio::test]
@@ -208,10 +204,7 @@ async fn test_replication_peers_case1() {
             status: NodeStatus::Promotable.into(),
         },
     ];
-    let membership = RaftMembership::<RaftTypeConfig<MockStorageEngine, MockStateMachine>>::new(
-        1,
-        initial_cluster,
-    );
+    let membership = RaftMembership::<MockTypeConfig>::new(1, initial_cluster);
     assert_eq!(membership.replication_peers().len(), 4);
 }
 
@@ -248,10 +241,7 @@ async fn test_remove_node_allows_leader_removal() {
         },
     ];
 
-    let membership = RaftMembership::<RaftTypeConfig<MockStorageEngine, MockStateMachine>>::new(
-        1,
-        initial_cluster,
-    );
+    let membership = RaftMembership::<MockTypeConfig>::new(1, initial_cluster);
 
     // Verify node 1 exists
     assert!(membership.contains_node(1));
@@ -308,10 +298,7 @@ async fn test_retrieve_cluster_membership_config() {
             status: NodeStatus::Active.into(),
         },
     ];
-    let membership = RaftMembership::<RaftTypeConfig<MockStorageEngine, MockStateMachine>>::new(
-        1,
-        initial_cluster,
-    );
+    let membership = RaftMembership::<MockTypeConfig>::new(1, initial_cluster);
 
     let r = membership.retrieve_cluster_membership_config(None);
     assert_eq!(r.nodes.len(), 5);
@@ -406,10 +393,7 @@ async fn test_get_peers_id_with_condition() {
             status: NodeStatus::Active.into(),
         },
     ];
-    let membership = RaftMembership::<RaftTypeConfig<MockStorageEngine, MockStateMachine>>::new(
-        1,
-        initial_cluster,
-    );
+    let membership = RaftMembership::<MockTypeConfig>::new(1, initial_cluster);
 
     // Test 1: Filter followers and candidates
     let mut result = membership
@@ -447,8 +431,7 @@ mod add_learner_test {
 
     #[tokio::test]
     async fn test_add_learner_case1() {
-        let membership =
-            RaftMembership::<RaftTypeConfig<MockStorageEngine, MockStateMachine>>::new(1, vec![]);
+        let membership = RaftMembership::<MockTypeConfig>::new(1, vec![]);
 
         let result = membership
             .add_learner(2, "127.0.0.1:1234".to_string(), NodeStatus::Promotable)
@@ -465,7 +448,7 @@ mod add_learner_test {
 
     #[tokio::test]
     async fn test_add_learner_case2() {
-        let membership = RaftMembership::<RaftTypeConfig<MockStorageEngine, MockStateMachine>>::new(
+        let membership = RaftMembership::<MockTypeConfig>::new(
             1,
             vec![NodeMeta {
                 id: 1,
@@ -499,7 +482,7 @@ mod add_learner_test {
 /// and must not demote the voter back to a learner.
 #[tokio::test]
 async fn test_apply_committed_add_node_for_existing_voter_is_idempotent() {
-    let membership = RaftMembership::<RaftTypeConfig<MockStorageEngine, MockStateMachine>>::new(
+    let membership = RaftMembership::<MockTypeConfig>::new(
         3,
         vec![
             NodeMeta {
@@ -558,8 +541,7 @@ mod single_node_tests {
     use super::*;
 
     /// Helper: Create single-node membership
-    fn create_single_node_membership()
-    -> RaftMembership<RaftTypeConfig<MockStorageEngine, MockStateMachine>> {
+    fn create_single_node_membership() -> RaftMembership<MockTypeConfig> {
         let initial_cluster = vec![NodeMeta {
             id: 1,
             address: "127.0.0.1:9081".to_string(),
@@ -570,8 +552,7 @@ mod single_node_tests {
     }
 
     /// Helper: Create 3-node membership
-    fn create_three_node_membership()
-    -> RaftMembership<RaftTypeConfig<MockStorageEngine, MockStateMachine>> {
+    fn create_three_node_membership() -> RaftMembership<MockTypeConfig> {
         let initial_cluster = vec![
             NodeMeta {
                 id: 1,
@@ -596,8 +577,7 @@ mod single_node_tests {
     }
 
     /// Helper: Create 5-node membership
-    fn create_five_node_membership()
-    -> RaftMembership<RaftTypeConfig<MockStorageEngine, MockStateMachine>> {
+    fn create_five_node_membership() -> RaftMembership<MockTypeConfig> {
         let initial_cluster = vec![
             NodeMeta {
                 id: 1,

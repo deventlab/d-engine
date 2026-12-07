@@ -191,6 +191,7 @@ pub use d_engine_core::client::ErrorCode;
 /// retry against the right node without a blind broadcast.
 pub use d_engine_core::client::LeaderHint;
 // -------------------- Watch API Types --------------------
+pub use d_engine_core::MembershipSnapshot;
 /// Watch event types and handles — available when the `watch` feature is enabled.
 ///
 /// Use these when implementing embedded watch handlers:
@@ -199,7 +200,6 @@ pub use d_engine_core::client::LeaderHint;
 /// ```
 #[cfg(feature = "watch")]
 pub use d_engine_core::{WatchError, WatchEvent, WatchEventType, WatcherHandle};
-pub use membership::MembershipSnapshot;
 pub use node::Node;
 // Re-export storage implementations
 pub use storage::{FileStateMachine, FileStorageEngine};
@@ -232,7 +232,6 @@ pub mod server_storage {
 }
 
 // ==================== Internal API (Hidden) ====================
-mod membership;
 mod network;
 mod utils;
 
