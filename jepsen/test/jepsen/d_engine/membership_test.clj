@@ -20,3 +20,19 @@
     (is (= ["node4" nil (db/preload test)] @started))
     (is (= ["/usr/local/lib/no-direct-io.so" "/usr/local/lib/no-fsync.so"]
            (last @started)))))
+
+(deftest a-joining-node-that-crashed-is-started-again
+  ;; The process check must see the demo process itself. A command line match
+  ;; (pgrep -f) also matched the shell running the check, so a node that crashed
+  ;; right after starting was reported as started and never retried.
+  (let [starts  (atom 0)
+        answers (atom [false true])]
+    (with-redefs [c/session    (fn [_] nil)
+                  c/disconnect (fn [_] nil)
+                  c/exec       (fn [& _] "1234")
+                  db/start!    (fn [& _] (swap! starts inc))
+                  db/running?  (fn [] (let [a (first @answers)] (swap! answers rest) a))]
+      (let [op (nemesis/invoke! (membership/membership-nemesis) {}
+                                {:type :info :f :join-node :value "node4"})]
+        (is (= {:node "node4" :result :started :attempt 2} (:value op)))
+        (is (= 2 @starts))))))

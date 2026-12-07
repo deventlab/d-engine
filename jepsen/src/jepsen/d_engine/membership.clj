@@ -101,10 +101,6 @@
 
 ;; ── Membership nemesis ───────────────────────────────────────────────────────
 
-(defn- process-running? [node]
-  (try (c/on node (c/exec :pgrep :-f "demo")) true
-       (catch Exception _ false)))
-
 (defn membership-nemesis []
   "A nemesis that starts learner nodes via SSH, retrying if d-engine crashes
    on leader discovery (e.g. immediately after a partition heal)."
@@ -124,7 +120,7 @@
                     (when (> attempt 1) (str "attempt " attempt)))
               (c/on node (db/start! node config (db/preload test)))
               (Thread/sleep 3000)
-              (if (process-running? node)
+              (if (c/on node (db/running?))
                 (assoc op :type :info :value {:node node :result :started :attempt attempt})
                 (if (< attempt 5)
                   (do (warn "membership-nemesis:" node "crashed (attempt" attempt "), retrying in 5s")
