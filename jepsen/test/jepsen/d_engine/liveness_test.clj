@@ -14,6 +14,10 @@
     (is (true? (:valid? r)))
     (is (= 1200 (:elapsed-ms r)))))
 
+(deftest a-cluster-that-serves-again-only-after-the-limit-fails
+  ;; An attempt started just before the limit can succeed seconds after it.
+  (is (false? (:valid? (check [(probe {:recovered? true :elapsed-ms 22000})])))))
+
 (deftest a-cluster-that-never-serves-again-fails
   ;; Every write timed out until the limit: the run must fail, not pass quietly.
   (is (false? (:valid? (check [(probe nil) (probe {:recovered? false :elapsed-ms 20000})])))))

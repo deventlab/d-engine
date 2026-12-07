@@ -64,7 +64,9 @@
       (nemesis/teardown! inner test))))
 
 (defn checker
-  "Fails unless the probe saw the cluster serve again within limit-ms. Unknown when
+  "Fails unless the probe saw the cluster serve again within limit-ms. The probe
+  checks the time only before each attempt, and one attempt can outlast its
+  deadline by several RPC timeouts, so a late success is judged here. Unknown when
   no probe was recorded, for instance because the harness failed before the end."
   []
   (reify checker/Checker
@@ -75,5 +77,8 @@
                                          (map? (:value %))))
                            first
                            :value)]
-        (assoc result :valid? (boolean (:recovered? result)) :limit-ms limit-ms)
+        (assoc result
+               :valid?   (boolean (and (:recovered? result)
+                                       (<= (:elapsed-ms result) limit-ms)))
+               :limit-ms limit-ms)
         {:valid? :unknown :error "no recovery probe was recorded"}))))
