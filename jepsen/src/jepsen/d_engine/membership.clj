@@ -122,7 +122,7 @@
               (info "membership-nemesis: starting" node
                     (if config (str "config=" config) "(default config)")
                     (when (> attempt 1) (str "attempt " attempt)))
-              (c/on node (db/start! node config))
+              (c/on node (db/start! node config (db/preload test)))
               (Thread/sleep 3000)
               (if (process-running? node)
                 (assoc op :type :info :value {:node node :result :started :attempt attempt})
