@@ -96,7 +96,7 @@ where
     pub(crate) leader_notifier: LeaderNotifier,
 
     /// Current membership snapshot; fires on every committed ConfChange.
-    pub(crate) membership_rx: watch::Receiver<crate::membership::MembershipSnapshot>,
+    pub(crate) membership_rx: watch::Receiver<d_engine_core::MembershipSnapshot>,
 
     /// Raft node config
     pub(crate) node_config: Arc<RaftNodeConfig>,
@@ -380,9 +380,7 @@ where
     /// Returns a `watch::Receiver` that fires whenever a `ConfChange` entry
     /// commits.  The first `borrow()` returns the current membership state
     /// without waiting for a change.
-    pub fn membership_change_notifier(
-        &self
-    ) -> watch::Receiver<crate::membership::MembershipSnapshot> {
+    pub fn membership_change_notifier(&self) -> watch::Receiver<d_engine_core::MembershipSnapshot> {
         self.membership_rx.clone()
     }
 

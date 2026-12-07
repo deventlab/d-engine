@@ -15,12 +15,12 @@ use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::marker::PhantomData;
 
+use crate::Membership;
+use crate::MembershipError;
+use crate::Result;
+use crate::TypeConfig;
+use crate::ensure_safe_join;
 use async_trait::async_trait;
-use d_engine_core::Membership;
-use d_engine_core::MembershipError;
-use d_engine_core::Result;
-use d_engine_core::TypeConfig;
-use d_engine_core::ensure_safe_join;
 use d_engine_proto::common::MembershipChange;
 use d_engine_proto::common::NodeRole::Follower;
 use d_engine_proto::common::NodeRole::Learner;
@@ -34,7 +34,6 @@ use tracing::warn;
 
 use super::MembershipGuard;
 use super::MembershipSnapshot;
-use crate::utils::net::address_str;
 
 pub struct RaftMembership<T>
 where
@@ -436,9 +435,9 @@ impl<T> RaftMembership<T>
 where
     T: TypeConfig,
 {
-    /// Call [`subscribe_membership`] on the returned `Self` to obtain a
+    /// Call [`Self::subscribe_membership`] on the returned `Self` to obtain a
     /// `watch::Receiver<MembershipSnapshot>` for in-process change notifications.
-    pub(crate) fn new(
+    pub fn new(
         node_id: u32,
         initial_nodes: Vec<NodeMeta>,
     ) -> Self {
@@ -494,4 +493,11 @@ where
             })
             .await
     }
+}
+
+/// Accepts an address such as `127.0.0.1:9081` or a host name such as `node1:9081`
+/// and returns it with exactly one `http://` prefix.
+fn address_str(addr: &str) -> String {
+    let normalized = addr.trim_start_matches("http://").trim_start_matches("https://");
+    format!("http://{normalized}")
 }

@@ -132,7 +132,7 @@ struct Inner {
     shutdown_tx: watch::Sender<()>,
     client: Arc<EmbeddedClient>,
     leader_elected_rx: watch::Receiver<Option<crate::LeaderInfo>>,
-    membership_rx: watch::Receiver<crate::membership::MembershipSnapshot>,
+    membership_rx: watch::Receiver<d_engine_core::MembershipSnapshot>,
     is_stopped: Mutex<bool>,
     node_id: u32,
 }
@@ -536,7 +536,7 @@ impl EmbeddedEngine {
     ///     scheduler.on_membership_changed(snapshot).await;
     /// }
     /// ```
-    pub fn watch_membership(&self) -> watch::Receiver<crate::membership::MembershipSnapshot> {
+    pub fn watch_membership(&self) -> watch::Receiver<d_engine_core::MembershipSnapshot> {
         self.inner.membership_rx.clone()
     }
 

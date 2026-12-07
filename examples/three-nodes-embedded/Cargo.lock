@@ -543,6 +543,7 @@ dependencies = [
 name = "d-engine-core"
 version = "0.2.4"
 dependencies = [
+ "arc-swap",
  "async-stream",
  "async-trait",
  "bincode",

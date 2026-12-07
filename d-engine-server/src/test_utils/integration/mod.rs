@@ -72,9 +72,9 @@ use tracing::debug;
 use super::mock::mock_state_machine;
 use crate::FileStateMachine;
 use crate::FileStorageEngine;
-use crate::membership::RaftMembership;
 use crate::network::grpc::grpc_transport::GrpcTransport;
 use crate::node::RaftTypeConfig;
+use d_engine_core::RaftMembership;
 
 /// Complete testing environment for Raft consensus algorithm integration tests.
 ///
