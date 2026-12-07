@@ -1,5 +1,5 @@
 # docker/jepsen/Makefile
-.PHONY: build test test-five-voters test-summary verdict run-workload test-scan-watch test-membership test-membership-readonly test-membership-single test-durability view report clean restart-stack ssh-setup proto-gen
+.PHONY: build test test-five-voters test-summary verdict expect-caught run-workload test-scan-watch test-membership test-membership-readonly test-membership-single test-durability view report clean restart-stack ssh-setup proto-gen
 
 # Configurable parameters
 TIME_LIMIT       ?= 60
@@ -89,6 +89,15 @@ verdict:
 					(slurp \"/app/store/latest/results.edn\"))\
 					:valid?)\
 				true \"PASS\" false \"FAIL\" \"INCONCLUSIVE\"))"'
+
+# Verdict of a negative control in the latest stored run: exits 0 only when the
+# checker CHECKER (its path in results.edn, e.g. workload.final-reads or liveness)
+# returned invalid. Another checker failing does not count.
+#   make expect-caught CHECKER=liveness
+expect-caught:
+	@test -n "$(CHECKER)" || { echo "CHECKER is required, e.g. CHECKER=liveness"; exit 1; }
+	docker exec $(JEPSEN_CONTAINER) lein trampoline run -m jepsen.d_engine.expect \
+		/app/store/latest/results.edn $(CHECKER)
 
 # Full suite: every scenario below runs, whatever the earlier ones did. Each ends as
 #   PASS          the checker accepted the history
