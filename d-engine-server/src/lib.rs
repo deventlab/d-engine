@@ -205,7 +205,10 @@ pub use node::Node;
 pub use storage::{FileStateMachine, FileStorageEngine};
 // Conditional RocksDB exports
 #[cfg(feature = "rocksdb")]
-pub use storage::{RocksDBStateMachine, RocksDBStorageEngine, open_rocksdb};
+pub use storage::{
+    RocksDBOptions, RocksDBStateMachine, RocksDBStorageEngine, open_rocksdb,
+    open_rocksdb_with_options,
+};
 
 // -------------------- Data Types --------------------
 

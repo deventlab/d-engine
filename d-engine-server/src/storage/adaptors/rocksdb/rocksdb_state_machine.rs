@@ -34,6 +34,7 @@ use tracing::error;
 use tracing::info;
 use tracing::instrument;
 
+use super::RocksDBOptions;
 use super::STATE_MACHINE_CF;
 use super::STATE_MACHINE_META_CF;
 
@@ -109,7 +110,15 @@ fn prefix_successor(prefix: &[u8]) -> Option<Vec<u8>> {
 impl RocksDBStateMachine {
     /// Opens (or creates) a dedicated RocksDB instance for state machine storage.
     pub fn new<P: AsRef<Path>>(path: P) -> io::Result<Self> {
-        let mut db_opts = super::base_db_options();
+        Self::with_options(path, RocksDBOptions::default())
+    }
+
+    /// Like [`new`](Self::new), with `options` applied.
+    pub fn with_options<P: AsRef<Path>>(
+        path: P,
+        options: RocksDBOptions,
+    ) -> io::Result<Self> {
+        let mut db_opts = super::base_db_options(options);
         // State machine writes skip the WAL, so its data and `last_applied` column families must
         // reach disk together; otherwise a flush of one without the other leaves `last_applied`
         // ahead of the data. Checkpoints rely on the same guarantee. The Raft log database does

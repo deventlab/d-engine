@@ -33,7 +33,8 @@ const STATE_MACHINE_DIR: &str = "state_machine";
 /// node's default start uses, so an existing data directory is found again.
 ///
 /// To put the two databases in directories of your own, open them separately with
-/// [`RocksDBStorageEngine::new`] and [`RocksDBStateMachine::new`], which take any path.
+/// [`RocksDBStorageEngine::new`] and [`RocksDBStateMachine::new`], which take any path. To change
+/// how they are opened, use [`open_rocksdb_with_options`].
 ///
 /// # Errors
 ///
@@ -48,10 +49,61 @@ const STATE_MACHINE_DIR: &str = "state_machine";
 pub fn open_rocksdb<P: AsRef<Path>>(
     data_dir: P
 ) -> Result<(RocksDBStorageEngine, RocksDBStateMachine), Error> {
+    open_rocksdb_with_options(data_dir, RocksDBOptions::default())
+}
+
+/// Like [`open_rocksdb`], with `options` applied to both databases.
+///
+/// # Errors
+///
+/// Returns an error if either database cannot be opened, for example because another process
+/// holds it, or because direct I/O is turned on and the file system does not support it.
+///
+/// # Examples
+///
+/// ```rust,ignore
+/// use d_engine_server::{RocksDBOptions, open_rocksdb_with_options};
+///
+/// let options = RocksDBOptions::default().direct_io(true);
+/// let (storage, sm) = open_rocksdb_with_options("/data/raft", options)?;
+/// ```
+pub fn open_rocksdb_with_options<P: AsRef<Path>>(
+    data_dir: P,
+    options: RocksDBOptions,
+) -> Result<(RocksDBStorageEngine, RocksDBStateMachine), Error> {
     let data_dir = data_dir.as_ref();
-    let storage = RocksDBStorageEngine::new(data_dir.join(STORAGE_DIR))?;
-    let sm = RocksDBStateMachine::new(data_dir.join(STATE_MACHINE_DIR))?;
+    let storage = RocksDBStorageEngine::with_options(data_dir.join(STORAGE_DIR), options)?;
+    let sm = RocksDBStateMachine::with_options(data_dir.join(STATE_MACHINE_DIR), options)?;
     Ok((storage, sm))
+}
+
+/// How d-engine opens its RocksDB databases.
+///
+/// The default is what [`open_rocksdb`], [`RocksDBStorageEngine::new`] and
+/// [`RocksDBStateMachine::new`] use.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RocksDBOptions {
+    direct_io: bool,
+}
+
+impl RocksDBOptions {
+    /// Whether RocksDB reads, flushes and compacts with direct I/O, bypassing the OS page cache.
+    ///
+    /// Off by default: reads that miss RocksDB's own small block cache are then served from the
+    /// page cache, and the database opens on every file system. Turning it on keeps compaction
+    /// from evicting hot pages, which pays off with a large block cache; on a file system without
+    /// direct I/O, such as tmpfs, the database then cannot be opened.
+    ///
+    /// Durability does not depend on it: the WAL is not affected, and RocksDB syncs every file a
+    /// flush or compaction writes either way.
+    #[must_use]
+    pub fn direct_io(
+        mut self,
+        enabled: bool,
+    ) -> Self {
+        self.direct_io = enabled;
+        self
+    }
 }
 
 // ── Shared DB + CF option functions ──────────────────────────────────────────
@@ -67,7 +119,7 @@ use rocksdb::Options;
 ///
 /// Each adaptor may override individual settings (e.g. `max_background_jobs`,
 /// `set_db_write_buffer_size`) after calling this function.
-pub(super) fn base_db_options() -> Options {
+pub(super) fn base_db_options(options: RocksDBOptions) -> Options {
     let mut opts = Options::default();
     opts.create_if_missing(true);
     opts.create_missing_column_families(true);
@@ -78,8 +130,8 @@ pub(super) fn base_db_options() -> Options {
     opts.set_manual_wal_flush(true);
     opts.set_max_background_jobs(2);
     opts.set_max_open_files(5000);
-    opts.set_use_direct_io_for_flush_and_compaction(true);
-    opts.set_use_direct_reads(true);
+    opts.set_use_direct_io_for_flush_and_compaction(options.direct_io);
+    opts.set_use_direct_reads(options.direct_io);
     opts.set_level_compaction_dynamic_level_bytes(true);
     opts.set_target_file_size_base(64 * 1024 * 1024);
     opts.set_max_bytes_for_level_base(256 * 1024 * 1024);
