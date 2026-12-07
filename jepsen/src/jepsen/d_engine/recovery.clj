@@ -7,7 +7,8 @@
 
   Without a bound the result is a report. With one, a run whose slowest recovery
   exceeds it is invalid, and so is a run in which writes were tried after a fault
-  ended and none ever succeeded."
+  ended and none ever succeeded. A run in which a fault could not be ended is
+  unknown: the fault may still be in place, so no recovery can be measured."
   (:require [jepsen.checker :as checker]))
 
 (def heal-fs
@@ -22,21 +23,33 @@
 (defn- nanos->ms [ns]
   (/ (double ns) 1e6))
 
-(defn heal-times
-  "Times (nanoseconds) at which a fault ended, in history order. The nemesis logs
-  each operation twice, invocation then completion; the completion is the moment
-  the fault is really over, so only that one counts."
+(defn- heal-completions
+  "Completions of the operations that end a fault, in history order. The nemesis
+  logs each operation twice, invocation then completion; the completion is the
+  moment the fault is really over, so only that one counts."
   [history]
-  (:times
-   (reduce (fn [{:keys [pending times] :as state} op]
+  (:done
+   (reduce (fn [{:keys [pending done] :as state} op]
              (if (and (not (integer? (:process op)))
                       (heal-fs (:f op)))
                (if (= pending (:f op))
-                 {:pending nil, :times (conj times (:time op))}
+                 {:pending nil, :done (conj done op)}
                  (assoc state :pending (:f op)))
                state))
-           {:pending nil, :times []}
+           {:pending nil, :done []}
            history)))
+
+(defn heal-times
+  "Times (nanoseconds) at which a fault ended, in history order. A completion that
+  carries an :error did not end its fault (Jepsen records a nemesis operation that
+  threw that way), so it is not a time the fault ended."
+  [history]
+  (->> (heal-completions history) (remove :error) (mapv :time)))
+
+(defn failed-heals
+  "Number of operations meant to end a fault that failed."
+  [history]
+  (count (filter :error (heal-completions history))))
 
 (defn- client-writes [history type]
   (filter #(and (integer? (:process %))
@@ -63,14 +76,20 @@
   [bound-ms]
   (reify checker/Checker
     (check [_ test history opts]
-      (let [times (recovery-times history)
-            slow  (remove nil? times)
-            worst (when (seq slow) (apply max slow))
-            base  {:bound-ms     bound-ms
-                   :recoveries   (count times)
-                   :max-ms       worst
-                   :recovery-ms  times}]
+      (let [times  (recovery-times history)
+            failed (failed-heals history)
+            slow   (remove nil? times)
+            worst  (when (seq slow) (apply max slow))
+            base   {:bound-ms     bound-ms
+                    :recoveries   (count times)
+                    :failed-heals failed
+                    :max-ms       worst
+                    :recovery-ms  times}]
         (cond
+          (pos? failed)
+          (assoc base :valid? :unknown
+                      :error (str failed " fault(s) could not be ended; recovery was not measured"))
+
           (empty? times)
           (assoc base :valid? :unknown
                       :error "no fault ended while writes were being tried")

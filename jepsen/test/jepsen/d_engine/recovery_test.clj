@@ -7,6 +7,9 @@
 
 (defn heal [f t] [{:process :nemesis, :type :info, :f f, :time (* t ms)}
                   {:process :nemesis, :type :info, :f f, :time (* (+ t 5) ms)}])
+(defn failed-heal [f t] [{:process :nemesis, :type :info, :f f, :time (* t ms)}
+                         {:process :nemesis, :type :info, :f f, :time (* (+ t 5) ms)
+                          :error "indeterminate: iptables failed"}])
 (defn try-write [t] {:process 0, :type :invoke, :f :write, :time (* t ms)})
 (defn ok-write [t] {:process 0, :type :ok, :f :write, :time (* t ms)})
 (defn ok-read [t] {:process 1, :type :ok, :f :read, :time (* t ms)})
@@ -55,3 +58,17 @@
                   (heal :stop-partition 100) [(try-write 110) (ok-write 120)]
                   (heal :start-all 300) [(try-write 310) (ok-write 400)])]
     (is (= [15.0 95.0] (recovery/recovery-times h)))))
+
+(deftest a-heal-that-failed-is-not-a-fault-end
+  ;; Jepsen records a nemesis operation that threw as a completion with :error.
+  (is (= [] (recovery/heal-times (failed-heal :stop-partition 100))))
+  (is (= 1 (recovery/failed-heals (failed-heal :stop-partition 100)))))
+
+(deftest a-run-with-a-failed-heal-is-unknown-not-a-pass
+  ;; The partition may still be in place: a write on the majority side afterwards
+  ;; must not be reported as the cluster having recovered.
+  (let [h (concat [(try-write 50)] (failed-heal :stop-partition 100)
+                  [(try-write 110) (ok-write 130)])
+        r (check 1000 h)]
+    (is (= :unknown (:valid? r)))
+    (is (= 1 (:failed-heals r)))))
