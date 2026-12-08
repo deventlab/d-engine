@@ -198,3 +198,60 @@ fn test_leader_completeness_commit_term_is_lowest_knower_term_fails() {
 
     assert!(r.is_err());
 }
+
+/// The commit term estimate keeps the lowest value seen over all steps, not only the first one.
+///
+/// | step | node 1                 | node 2                    | node 3                    |
+/// |------|------------------------|---------------------------|---------------------------|
+/// | 1    | t3, `1(1)`, commit 1   | t3, `1(1) 2(2)`, commit 1 | t5, `1(1) 2(2)`, commit 2 |
+/// | 2    | t3, `1(1)`, commit 1   | t3, `1(1) 2(2)`, commit 2 | t5, `1(1) 2(2)`, commit 2 |
+/// | 3    | **leader t4**, `1(1)`  | t3, `1(1) 2(2)`, commit 2 | t5, `1(1) 2(2)`, commit 2 |
+///
+/// At step 1 only node 3, already in term 5, knows index 2 is committed, so the first estimate of
+/// its commit term is 5. At step 2 node 2, in term 3, also knows it: the estimate must drop to 3.
+/// Each estimate is at or above the real commit term, so the lowest one is the closest and still
+/// safe. At step 3 node 1 leads term 4 without index 2; 4 > 3, so it must be caught.
+///
+/// Step 1 cannot happen in a correct cluster (the leader learns a commit before any follower); it
+/// is built by hand to reach the case where the first estimate is too high.
+///
+/// Catches: a check that records the estimate only the first time it sees the entry committed. It
+/// keeps 5, `4 > 5` is false, and the leader is skipped. Expected: steps 1 and 2 `Ok`, step 3
+/// `Err` naming index 2.
+#[test]
+fn test_leader_completeness_commit_term_estimate_lowered_by_later_step_fails() {
+    let mut checker = LeaderCompleteness::default();
+    let r = checker.check(&snapshot(
+        1,
+        vec![
+            node(1, log(1, 1)).committed(1).term(3),
+            node(2, log_then(log(1, 1), &[entry(2, 2, 0)])).committed(1).term(3),
+            node(3, log_then(log(1, 1), &[entry(2, 2, 0)])).committed(2).term(5),
+        ],
+    ));
+
+    assert!(r.is_ok());
+
+    let r = checker.check(&snapshot(
+        2,
+        vec![
+            node(1, log(1, 1)).committed(1).term(3),
+            node(2, log_then(log(1, 1), &[entry(2, 2, 0)])).committed(2).term(3),
+            node(3, log_then(log(1, 1), &[entry(2, 2, 0)])).committed(2).term(5),
+        ],
+    ));
+
+    assert!(r.is_ok());
+
+    let r = checker.check(&snapshot(
+        3,
+        vec![
+            node(1, log(1, 1)).committed(1).term(4).leader(),
+            node(2, log_then(log(1, 1), &[entry(2, 2, 0)])).committed(2).term(3),
+            node(3, log_then(log(1, 1), &[entry(2, 2, 0)])).committed(2).term(5),
+        ],
+    ));
+
+    let err = r.expect_err("node 1 leads term 4 without index 2, committed in term 3");
+    assert!(err.contains("index 2"), "{err}");
+}

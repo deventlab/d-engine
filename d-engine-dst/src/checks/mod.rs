@@ -2,10 +2,12 @@
 
 mod committed_immutable;
 mod committed_on_quorum;
+mod election_safety;
 mod leader_completeness;
 mod log_matching;
 pub use committed_immutable::CommittedImmutable;
 pub use committed_on_quorum::CommittedOnQuorum;
+pub use election_safety::ElectionSafety;
 pub use leader_completeness::LeaderCompleteness;
 pub use log_matching::LogMatching;
 
@@ -13,6 +15,8 @@ pub use log_matching::LogMatching;
 mod committed_immutable_test;
 #[cfg(test)]
 mod committed_on_quorum_test;
+#[cfg(test)]
+mod election_safety_test;
 #[cfg(test)]
 mod leader_completeness_test;
 #[cfg(test)]
