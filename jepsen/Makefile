@@ -20,6 +20,8 @@ COMPOSE_FILE     ?= ./docker-compose.yml
 # Five-voter runs: FIVE=1 starts node1..node5 as voters from the start (see config/five/).
 # Without FIVE every command line below is unchanged.
 FIVE             ?=
+# Membership runs use it too: node4 or node5 can become the leader once promoted, and a
+# client that knows only node1..node3 then gets NOT_LEADER from every node it can reach.
 ENDPOINTS_FIVE   ?= http://node1:9081,http://node2:9082,http://node3:9083,http://node4:9085,http://node5:9086
 # register uses 3 threads per key, so the worker count must be a multiple of 3.
 FIVE_ARGS        = $(if $(FIVE),--node node4 --node node5 --five-voters --concurrency 6,)
@@ -313,7 +315,7 @@ test-membership: restart-stack
 		    --node '"${NODE3}"' \
 		    --node node4 \
 		    --node node5 \
-		    --endpoints '"${ENDPOINTS}"' \
+		    --endpoints '"${ENDPOINTS_FIVE}"' \
 		    --time-limit '"${TIME_LIMIT}"' \
 		    --workload membership \
 		    --faults '"${FAULTS}"' \
@@ -348,7 +350,7 @@ test-membership-readonly: restart-stack
 		    --node '"${NODE3}"' \
 		    --node node4 \
 		    --node node5 \
-		    --endpoints '"${ENDPOINTS}"' \
+		    --endpoints '"${ENDPOINTS_FIVE}"' \
 		    --time-limit '"${TIME_LIMIT}"' \
 		    --workload membership \
 		    --membership-mode readonly \
@@ -390,7 +392,7 @@ test-membership-single: restart-stack
 		    --node '"${NODE3}"' \
 		    --node node4 \
 		    --node node5 \
-		    --endpoints '"${ENDPOINTS}"' \
+		    --endpoints '"${ENDPOINTS_FIVE}"' \
 		    --time-limit '"${TIME_LIMIT}"' \
 		    --workload membership \
 		    --membership-mode single-learner \
