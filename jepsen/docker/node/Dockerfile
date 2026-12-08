@@ -52,10 +52,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     # the node by that name.
     cp target/release/three-nodes-standalone /usr/local/bin/demo
 
-# The broken fsync used to check that Jepsen can catch lost writes (see no-fsync.c).
+# The broken Raft log sync used to check that Jepsen can catch lost writes (see no-fsync.c).
 # The jepsen/ directory is its own build context: the repo's .dockerignore leaves it out.
 COPY --from=jepsen docker/node/no-fsync.c /build/no-fsync.c
-RUN gcc -shared -fPIC -O2 -o /usr/local/lib/no-fsync.so /build/no-fsync.c
+RUN gcc -shared -fPIC -O2 -o /usr/local/lib/no-fsync.so /build/no-fsync.c -ldl
 # Keeps direct reads working under lazyfs (see no-direct-io.c).
 COPY --from=jepsen docker/node/no-direct-io.c /build/no-direct-io.c
 RUN gcc -shared -fPIC -O2 -o /usr/local/lib/no-direct-io.so /build/no-direct-io.c -ldl

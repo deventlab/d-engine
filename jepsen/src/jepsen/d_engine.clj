@@ -138,6 +138,7 @@
                :nodes     (:nodes opts)
                :faults    (set (:faults opts))
                :lazyfs    (:lazyfs opts)
+               :no-fsync  (:no-fsync opts)
                :partition {:targets [:majority :primaries]}
                :pause     {:targets [:all]}
                :kill      {:targets [:minority]}
@@ -258,7 +259,7 @@
    [nil "--liveness-control" "After the faults are healed, stop every node before the liveness probe. The run is expected to FAIL; it checks that the liveness check can fail"
     :default false]
 
-   [nil "--no-fsync" "Run every node with a broken fsync that syncs nothing (needs --lazyfs). The run is expected to FAIL; it checks that the durability scenarios can catch lost writes"
+   [nil "--no-fsync" "Run every node with a Raft log fsync that syncs nothing (needs --lazyfs). The run is expected to FAIL; it checks that the durability scenarios can catch lost writes"
     :default false]
 
    [nil "--five-voters"

@@ -123,7 +123,7 @@
 (defn preload
   "Libraries to load into demo for this test. A lazyfs run clears O_DIRECT, which
   lazyfs cannot serve after a simulated power loss (see no-direct-io.c); a
-  --no-fsync run also breaks fsync on purpose (see no-fsync.c)."
+  --no-fsync run also breaks the Raft log's fsync on purpose (see no-fsync.c)."
   [test]
   (cond-> []
     (:lazyfs test)   (conj "/usr/local/lib/no-direct-io.so")

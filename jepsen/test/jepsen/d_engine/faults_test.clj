@@ -125,3 +125,19 @@
     (is (every? (fs-of #{:kill :pause}) [:kill :pause :start :resume]))
     (is (every? (fs-of #{:partition :kill :pause})
                 [:start-partition :stop-partition :kill :pause]))))
+
+(deftest the-no-fsync-control-cuts-power-to-every-node
+  ;; With one node left running, that node gives every acknowledged write back
+  ;; to the others, and the control loses nothing for the RPO checker to find.
+  (let [kill-op (fn [& extra]
+                  (->> (gt/perfect* (gt/n+nemesis-context 1)
+                                    (gen/nemesis
+                                      (gen/limit 1 (:generator (apply package-for #{:kill}
+                                                                      :lazyfs true extra)))))
+                       (map :f)
+                       (filter #{:kill-leader-plus-one :kill-every-node})
+                       first))]
+    (is (= :kill-leader-plus-one (kill-op)))
+    (is (= :kill-every-node (kill-op :no-fsync true)))
+    (is (contains? (nemesis/fs (:nemesis (package-for #{:kill} :lazyfs true :no-fsync true)))
+                   :kill-every-node))))

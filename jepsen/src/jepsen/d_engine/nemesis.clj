@@ -12,11 +12,14 @@
   third node alive. This is the specific pair a quorum-durability violation
   requires (the leader plus the follower whose ack completed quorum) —
   unlike killing every node, it doesn't zero out cluster availability, so
-  the workload keeps producing observable history throughout the fault."
+  the workload keeps producing observable history throughout the fault.
+
+  :kill-every-node kills all nodes at once instead; the no-fsync control uses it
+  (see leader-plus-one-package)."
   [db]
   (reify
     nemesis/Reflection
-    (fs [this] #{:kill-leader-plus-one :start-all})
+    (fs [this] #{:kill-leader-plus-one :kill-every-node :start-all})
 
     nemesis/Nemesis
     (setup! [this test] this)
@@ -31,6 +34,9 @@
                             (take 2 (shuffle (:nodes test)))))
               res    (c/on-nodes test target (partial db/kill! db))]
           (assoc op :value res))
+
+        :kill-every-node
+        (assoc op :value (c/on-nodes test (:nodes test) (partial db/kill! db)))
 
         :start-all
         (assoc op :value (c/on-nodes test (:nodes test) (partial db/start! db)))))
@@ -51,10 +57,16 @@
   guaranteed dwell long enough for real election + catch-up, not a random
   stagger draw that can land near zero (confirmed happening: 15:47:01.388
   kill -> 15:47:01.604 start, 0.2s later, cluster never got to serve
-  anything — every op failed with connection-refused for the whole run)."
-  [{:keys [db interval recovery-interval]
+  anything — every op failed with connection-refused for the whole run).
+
+  With no-fsync (the negative control: the Raft log's fsync does nothing) every
+  node loses power at once instead. A node left running still holds every
+  acknowledged write and gives it back to the others after the restart, so the
+  control could lose nothing; with all nodes down, the writes the broken sync
+  never made durable are gone, and the RPO checker must find them missing."
+  [{:keys [db interval recovery-interval no-fsync]
     :or   {interval 5 recovery-interval 20}}]
-  (let [kill  {:type :info, :f :kill-leader-plus-one, :value nil}
+  (let [kill  {:type :info, :f (if no-fsync :kill-every-node :kill-leader-plus-one), :value nil}
         start {:type :info, :f :start-all, :value nil}]
     {:generator       (gen/cycle
                         [kill
