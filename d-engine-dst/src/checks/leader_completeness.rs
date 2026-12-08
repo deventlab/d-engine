@@ -26,12 +26,21 @@ use crate::snapshot::{ClusterSnapshot, LogEntryView};
 /// Remembers every entry ever seen committed, because a restart resets commit indexes to 0.
 #[derive(Default)]
 pub struct LeaderCompleteness {
-    /// Index -> (term it was committed in, the entry).
+    /// Every entry we have ever seen committed. Kept across restarts, because a restart
+    /// resets a node's commit_index to 0 and the snapshot alone would forget it.
     ///
-    /// The snapshot does not show the commit term, and it can be later than the entry's own term
-    /// (Figure 8). It is estimated, the first time the entry is seen committed, as the lowest
-    /// current term among the nodes that know it is committed: each of them is at or past that
-    /// term. An estimate too high only skips some leaders; it never raises a false alarm.
+    /// Maps: index -> (commit term, entry).
+    ///
+    /// "Commit term" is the term in which the entry became committed. It may be later than
+    /// the entry's own term (Figure 8), and the snapshot does not record it, so we estimate it:
+    ///   1. Every node that knows the entry is committed has current_term >= commit term.
+    ///      (Terms never go down, and the node learned of the commit after it happened.)
+    ///   2. So the smallest current_term among those nodes is the best estimate.
+    ///   3. We re-estimate at every step and keep the smallest value seen so far.
+    ///
+    /// The estimate can be too high, but never too low. Too high is safe: a leader must hold
+    /// the entry only if leader.term > commit term, so a higher estimate just checks fewer
+    /// leaders (we may miss a bug, but never raise a false alarm).
     committed_entries: HashMap<u64, (u64, LogEntryView)>,
 }
 
@@ -58,6 +67,7 @@ impl Check for LeaderCompleteness {
                     .expect("the node being read has committed this entry");
                 self.committed_entries
                     .entry(entry.index)
+                    .and_modify(|e| e.0 = e.0.min(min_term))
                     .or_insert_with(|| (min_term, entry.clone()));
             }
         }

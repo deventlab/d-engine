@@ -81,6 +81,11 @@ pub trait NodeViewExt {
         self,
         durable_log: Vec<LogEntryView>,
     ) -> Self;
+    /// The node has restarted `incarnation` times after a power loss.
+    fn incarnation(
+        self,
+        incarnation: u32,
+    ) -> Self;
 }
 
 impl NodeViewExt for NodeView {
@@ -110,6 +115,14 @@ impl NodeViewExt for NodeView {
         durable_log: Vec<LogEntryView>,
     ) -> Self {
         self.durable_log = durable_log;
+        self
+    }
+
+    fn incarnation(
+        mut self,
+        incarnation: u32,
+    ) -> Self {
+        self.incarnation = incarnation;
         self
     }
 }
