@@ -90,10 +90,20 @@
         true
         (catch [:type :jepsen.control/nonzero-exit :exit 1] _ false)))
 
+(defn process-state
+  "The ps line of every demo process on the current node: STAT D means it is
+  stuck in a call that SIGKILL can not interrupt (such as a disk request lazyfs
+  never answers), Z that it exited but was not reaped; WCHAN is the kernel
+  function it waits in. Never throws: it only adds evidence to another error."
+  []
+  (try+ (c/exec :ps :-o "pid,stat,wchan:32,etime" :-C binary)
+        (catch Object e (str "ps failed: " e))))
+
 (defn await-stopped!
   "Blocks until no demo process is left on the current node. SIGKILL is
   asynchronous: a start right after kill! could still see the dying process
-  and wrongly skip the start."
+  and wrongly skip the start. When the process outlives the timeout, the error
+  carries its ps line (see process-state)."
   ([] (await-stopped! 5000))
   ([timeout-ms]
    (let [deadline (+ (System/currentTimeMillis) timeout-ms)]
@@ -101,7 +111,9 @@
        (cond
          (not (running?)) :stopped
          (> (System/currentTimeMillis) deadline)
-         (throw (ex-info "demo still running after SIGKILL" {:timeout-ms timeout-ms}))
+         (let [ps (process-state)]
+           (throw (ex-info (str "demo still running after SIGKILL:\n" ps)
+                           {:timeout-ms timeout-ms :ps ps})))
          :else (do (Thread/sleep 100) (recur)))))))
 
 (defn signal!
