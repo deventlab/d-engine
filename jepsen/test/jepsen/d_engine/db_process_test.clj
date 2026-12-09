@@ -1,6 +1,7 @@
 (ns jepsen.d-engine.db-process-test
   (:require [clojure.test :refer [deftest is]]
             [jepsen.control :as c]
+            [jepsen.lazyfs :as lazyfs]
             [jepsen.d_engine.db :as db]
             [slingshot.slingshot :refer [throw+]]))
 
@@ -39,3 +40,25 @@
 (deftest process-state-never-hides-the-original-error
   (with-redefs [c/exec (fn [& _] (throw (RuntimeException. "ssh connection lost")))]
     (is (re-find #"ps failed" (db/process-state)))))
+
+(defn- logged-clears
+  "c/exec that answers grep -c with the next count; nil means grep found nothing."
+  [counts]
+  (let [counts (atom counts)]
+    (fn [& _]
+      (let [n (first @counts)]
+        (swap! counts #(if (next %) (rest %) %))
+        (if n (str n) (throw+ {:type :jepsen.control/nonzero-exit :exit 1}))))))
+
+(deftest a-power-loss-waits-until-lazyfs-has-cleared-its-cache
+  ;; lazyfs clears on its own thread; the first check still sees the old count.
+  (with-redefs [lazyfs/lose-unfsynced-writes! (fn [_] :done)
+                c/exec                       (logged-clears [nil nil 1])]
+    (is (= :cleared (db/lose-unfsynced-writes! {:log-file "lazyfs.log"} 5000)))))
+
+(deftest a-power-loss-that-lazyfs-never-confirms-fails
+  ;; Restarting the node anyway could let it read writes the fault meant to drop.
+  (with-redefs [lazyfs/lose-unfsynced-writes! (fn [_] :done)
+                c/exec                       (logged-clears [3])]
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (db/lose-unfsynced-writes! {:log-file "lazyfs.log"} 250)))))

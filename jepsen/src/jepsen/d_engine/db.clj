@@ -141,6 +141,32 @@
     (:lazyfs test)   (conj "/usr/local/lib/no-direct-io.so")
     (:no-fsync test) (conj "/usr/local/lib/no-fsync.so")))
 
+(defn- cleared-count
+  "How many times lazyfs has logged that it cleared its cache. grep -c prints 0
+  and exits 1 when nothing matches."
+  [lazyfs]
+  (try+ (parse-long (str/trim (c/su (c/exec :grep :-c "cache is cleared" (:log-file lazyfs)))))
+        (catch [:type :jepsen.control/nonzero-exit :exit 1] _ 0)))
+
+(defn lose-unfsynced-writes!
+  "Simulated power loss of the current node's data dir. Jepsen only writes the
+  clear-cache command to lazyfs's fifo; lazyfs clears on its own worker thread.
+  A node restarted before that finishes can still read writes the power loss was
+  meant to drop, so wait until lazyfs logs that the cache is cleared, and fail
+  the fault if it does not within timeout-ms."
+  ([lazyfs] (lose-unfsynced-writes! lazyfs 5000))
+  ([lazyfs timeout-ms]
+   (let [before   (cleared-count lazyfs)
+         deadline (+ (System/currentTimeMillis) timeout-ms)]
+     (lazyfs/lose-unfsynced-writes! lazyfs)
+     (loop []
+       (cond
+         (> (cleared-count lazyfs) before) :cleared
+         (> (System/currentTimeMillis) deadline)
+         (throw (ex-info "lazyfs did not confirm that it cleared its cache"
+                         {:timeout-ms timeout-ms :log-file (:log-file lazyfs)}))
+         :else (do (Thread/sleep 100) (recur)))))))
+
 (defn wipe-data!
   "Deletes a node's data directory. Run on the node, inside c/on."
   [node]
@@ -231,7 +257,7 @@
   (kill!  [_ test node]
     (kill!)
     (when (:lazyfs test)
-      (lazyfs/lose-unfsynced-writes! (lazyfs-for node))))
+      (lose-unfsynced-writes! (lazyfs-for node))))
 
   db/Pause
   (pause!  [_ test node] (signal! :STOP))
