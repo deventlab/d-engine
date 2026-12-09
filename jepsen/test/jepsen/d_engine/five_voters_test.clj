@@ -31,3 +31,10 @@
 (deftest default-mode-is-not-restricted
   (is (nil? (check-five-voters! {:nodes ["node1" "node2" "node3"]})))
   (is (nil? (check-five-voters! {:five-voters false :lazyfs true :nodes ["node1"]}))))
+
+(deftest config-path-keeps-read-only-learners-read-only-on-restart
+  ;; A kill-restart must start node4 and node5 with the config they joined with.
+  (is (= "/app/config/n4-readonly" (config-path {:membership-mode "readonly"} "node4")))
+  (is (= "/app/config/n5-readonly" (config-path {:membership-mode "readonly"} "node5")))
+  (is (= "/app/config/n1" (config-path {:membership-mode "readonly"} "node1")))
+  (is (= "/app/config/n4" (config-path {:membership-mode "promotable"} "node4"))))

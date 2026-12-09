@@ -31,10 +31,17 @@
 (defn config-path
   "Config file a node starts with, without the .toml suffix. A five-voter run
   keeps its configs in their own directory, where every node lists all five
-  nodes as voters; every other run uses /app/config/nN."
+  nodes as voters; every other run uses /app/config/nN. In a read-only
+  membership run node4 and node5 use their -readonly configs on every start,
+  the same ones they joined with: a restart must not turn them into promotable
+  learners."
   [test node]
-  (str (if (:five-voters test) "/app/config/five/n" "/app/config/n")
-       (node-id node)))
+  (let [id (node-id node)]
+    (cond
+      (:five-voters test) (str "/app/config/five/n" id)
+      (and (= "readonly" (:membership-mode test)) (#{4 5} id))
+      (str "/app/config/n" id "-readonly")
+      :else (str "/app/config/n" id))))
 
 (defn initial-member?
   "True when a node is a voter from the start of a test: all five nodes in a
