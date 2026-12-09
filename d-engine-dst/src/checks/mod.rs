@@ -5,6 +5,7 @@ mod committed_on_quorum;
 mod election_safety;
 mod leader_completeness;
 mod log_matching;
+mod monotonic_applied;
 mod monotonic_term_vote;
 mod state_machine_safety;
 pub use committed_immutable::CommittedImmutable;
@@ -12,6 +13,7 @@ pub use committed_on_quorum::CommittedOnQuorum;
 pub use election_safety::ElectionSafety;
 pub use leader_completeness::LeaderCompleteness;
 pub use log_matching::LogMatching;
+pub use monotonic_applied::MonotonicApplied;
 pub use monotonic_term_vote::MonotonicTermVote;
 pub use state_machine_safety::StateMachineSafety;
 
@@ -25,6 +27,8 @@ mod election_safety_test;
 mod leader_completeness_test;
 #[cfg(test)]
 mod log_matching_test;
+#[cfg(test)]
+mod monotonic_applied_test;
 #[cfg(test)]
 mod monotonic_term_vote_test;
 #[cfg(test)]
