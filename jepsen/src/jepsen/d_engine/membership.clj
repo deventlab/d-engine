@@ -72,6 +72,12 @@
 
 ;; ── Client ───────────────────────────────────────────────────────────────────
 
+(defn- leader?
+  "True when ch's node answers a linearizable read, which only the leader does;
+  a follower replies NOT_LEADER."
+  [ch]
+  (= :ok (:type (grpc/lget [ch] write-key))))
+
 (defrecord MembershipClient [endpoints channels]
   client/Client
 
@@ -89,10 +95,16 @@
           :info (assoc op :type :info :error (:error res))
           :fail (assoc op :type :fail :error (:error res))))
 
+      ;; Watches the leader when one answers: its membership is the cluster's
+      ;; committed one, while a follower reports its own, possibly older, view.
+      ;; :from-leader is true only when the node was leader before and after the
+      ;; window; a checker that needs the cluster's answer uses only those windows.
       :watch-membership
-      (let [ch    (rand-nth channels)
-            snaps (collect-snapshots ch)]
-        (assoc op :type :ok :value snaps))))
+      (let [leader (first (filter leader? channels))
+            ch     (or leader (rand-nth channels))
+            snaps  (collect-snapshots ch)]
+        (assoc op :type :ok :value snaps
+                  :from-leader (boolean (and leader (leader? ch)))))))
 
   (teardown! [this test])
 
@@ -178,6 +190,13 @@
        (filter #(and (= :watch-membership (:f %)) (= :ok (:type %))))
        (mapcat :value)))
 
+(defn- leader-snaps-from
+  "Snapshots of the windows that watched a node confirmed as leader."
+  [history]
+  (->> history
+       (filter #(and (= :watch-membership (:f %)) (= :ok (:type %)) (:from-leader %)))
+       (mapcat :value)))
+
 (defn- check-safety
   "Safety invariants shared across all modes."
   [history]
@@ -223,33 +242,50 @@
       (not node4?) (assoc :node4-not-promoted true)
       (not node5?) (assoc :node5-not-promoted true))))
 
+(defn- failed-joins
+  "Join operations the nemesis gave up on (:failed) or that threw (:error)."
+  [history]
+  (->> history
+       (filter #(and (= :join-node (:f %))
+                     (#{:failed :error} (get-in % [:value :result]))))
+       (mapv :value)))
+
 (defn- check-readonly
-  "Safety: node4 and node5 must never appear in members."
-  [snaps]
-  (let [bad (filter #(or (some #{4} (:members %))
-                         (some #{5} (:members %)))
-                    snaps)]
-    (if (seq bad)
-      {:readonly-nodes-promoted (vec (take 5 bad))}
-      {})))
+  "Safety: node4 and node5 must never appear in members.
+   The run must also show both of them as learners: without that, no read-only
+   learner ever existed, and \"never promoted\" proves nothing."
+  [snaps history]
+  (let [bad     (filter #(or (some #{4} (:members %))
+                             (some #{5} (:members %)))
+                        snaps)
+        joined? (fn [id] (some #(some #{id} (:learners %)) snaps))
+        failed  (failed-joins history)]
+    (cond-> {}
+      (seq bad)          (assoc :readonly-nodes-promoted (vec (take 5 bad)))
+      (not (joined? 4))  (assoc :node4-never-a-learner true)
+      (not (joined? 5))  (assoc :node5-never-a-learner true)
+      (seq failed)       (assoc :joins-failed failed))))
 
 (defn- check-single-learner
   "Safety: node4 never in members.
    Liveness: node4 appears in learners, then eventually disappears (BatchRemove).
+   Removal is read only from the leader's windows (leader-snaps): a follower can
+   report a view from before node4 joined, which looks the same as a removal. A
+   snapshot counts as removal only when its committed index is past every leader
+   snapshot that still showed node4, so a new leader that has not yet applied
+   the latest membership can not pass for one either.
    Requires TIME_LIMIT >= 420s to observe BatchRemove."
-  [snaps]
+  [snaps leader-snaps]
   (let [in-members?  #(some #{4} (:members %))
         in-learners? #(some #{4} (:learners %))
         promoted     (filter in-members? snaps)
         appeared?    (some in-learners? snaps)
-        indexed      (map-indexed vector snaps)
-        last-in-idx  (reduce (fn [acc [i s]] (if (in-learners? s) i acc)) nil indexed)
-        removed?     (when last-in-idx
-                       (some (fn [[i s]]
-                               (and (> i last-in-idx)
-                                    (not (in-learners? s))
-                                    (not (in-members? s))))
-                             indexed))]
+        last-seen    (->> leader-snaps (filter in-learners?) (map :committed-index) (reduce max -1))
+        removed?     (and (<= 0 last-seen)
+                          (some #(and (> (:committed-index %) last-seen)
+                                      (not (in-learners? %))
+                                      (not (in-members? %)))
+                                leader-snaps))]
     (cond-> {}
       (seq promoted)                  (assoc :node4-promoted           (vec (take 3 promoted)))
       (not appeared?)                 (assoc :node4-never-appeared     true)
@@ -268,8 +304,8 @@
                               count)
             mode-errors  (case mode
                            :promotable     (check-promotable snaps)
-                           :readonly       (check-readonly snaps)
-                           :single-learner (check-single-learner snaps))
+                           :readonly       (check-readonly snaps history)
+                           :single-learner (check-single-learner snaps (leader-snaps-from history)))
             valid?       (and (empty? (:bad-index safety))
                               (empty? (:bad-overlap safety))
                               (empty? (:bad-empty safety))
