@@ -5,11 +5,13 @@ mod committed_on_quorum;
 mod election_safety;
 mod leader_completeness;
 mod log_matching;
+mod monotonic_term_vote;
 pub use committed_immutable::CommittedImmutable;
 pub use committed_on_quorum::CommittedOnQuorum;
 pub use election_safety::ElectionSafety;
 pub use leader_completeness::LeaderCompleteness;
 pub use log_matching::LogMatching;
+pub use monotonic_term_vote::MonotonicTermVote;
 
 #[cfg(test)]
 mod committed_immutable_test;
@@ -21,5 +23,7 @@ mod election_safety_test;
 mod leader_completeness_test;
 #[cfg(test)]
 mod log_matching_test;
+#[cfg(test)]
+mod monotonic_term_vote_test;
 #[cfg(test)]
 mod test_utils;

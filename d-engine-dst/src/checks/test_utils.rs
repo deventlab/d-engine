@@ -86,6 +86,11 @@ pub trait NodeViewExt {
         self,
         incarnation: u32,
     ) -> Self;
+    /// The node voted for `candidate` in its current term.
+    fn voted(
+        self,
+        candidate: u32,
+    ) -> Self;
 }
 
 impl NodeViewExt for NodeView {
@@ -123,6 +128,14 @@ impl NodeViewExt for NodeView {
         incarnation: u32,
     ) -> Self {
         self.incarnation = incarnation;
+        self
+    }
+
+    fn voted(
+        mut self,
+        candidate: u32,
+    ) -> Self {
+        self.voted_for = Some(candidate);
         self
     }
 }

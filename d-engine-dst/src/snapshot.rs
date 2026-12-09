@@ -20,7 +20,7 @@ pub struct ClusterSnapshot {
 pub struct NodeView {
     pub node_id: u32,
     /// Starts at 0 and goes up by one each time the node restarts after a power loss.
-    /// Checks 6, 8 and 9 use it to tell "went backwards while running" from "restarted".
+    /// Checks 8 and 9 use it to tell "went backwards while running" from "restarted".
     pub incarnation: u32,
     /// The node announces itself leader of `current_term`. Checks 4, 5 and 10.
     pub is_leader: bool,
