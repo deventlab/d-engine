@@ -91,6 +91,12 @@ pub trait NodeViewExt {
         self,
         candidate: u32,
     ) -> Self;
+    /// The node has applied up to `index`, and its state machine data then has digest `sm_digest`.
+    fn applied(
+        self,
+        index: u64,
+        sm_digest: u64,
+    ) -> Self;
 }
 
 impl NodeViewExt for NodeView {
@@ -136,6 +142,16 @@ impl NodeViewExt for NodeView {
         candidate: u32,
     ) -> Self {
         self.voted_for = Some(candidate);
+        self
+    }
+
+    fn applied(
+        mut self,
+        index: u64,
+        sm_digest: u64,
+    ) -> Self {
+        self.applied_index = index;
+        self.sm_digest = sm_digest;
         self
     }
 }
