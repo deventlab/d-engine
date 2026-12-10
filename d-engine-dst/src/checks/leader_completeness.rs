@@ -23,11 +23,13 @@ use std::collections::HashMap;
 use crate::check::Check;
 use crate::snapshot::{ClusterSnapshot, LogEntryView};
 
-/// Remembers every entry ever seen committed, because a restart resets commit indexes to 0.
+/// Remembers every entry ever seen committed, because a restart lowers a node's commit index (to
+/// its last applied index).
 #[derive(Default)]
 pub struct LeaderCompleteness {
     /// Every entry we have ever seen committed. Kept across restarts, because a restart
-    /// resets a node's commit_index to 0 and the snapshot alone would forget it.
+    /// lowers a node's commit_index (to its last applied index) and the snapshot alone would
+    /// forget it.
     ///
     /// Maps: index -> (commit term, entry).
     ///
