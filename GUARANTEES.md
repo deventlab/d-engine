@@ -91,6 +91,9 @@ before a majority is back), an unavailable cluster is expected. "Within a bounde
 time" means within 10 election timeouts after the condition holds, counting the
 configured upper bound of the timeout. Ten, not fewer, leaves room for the rare
 case where several nodes start an election at once and split the votes.
+These bounds also assume that a message round trip between voters and a disk
+sync each take a small fraction of the minimum election timeout. A network or
+disk slower than that counts as not connected.
 
 ### C-5 The cluster serves again once a majority is back
 
@@ -99,7 +102,7 @@ case where several nodes start an election at once and split the votes.
   other nodes may still be down.
 - **Conditions**: a majority of voters are up and connected.
 - **Evidence**: none yet. Recovery time is measured, but not yet checked against
-  this bound (#31).
+  this bound (#493).
 - **Limits**: none known.
 
 ### C-6 The cluster recovers after a restart
@@ -107,7 +110,7 @@ case where several nodes start an election at once and split the votes.
 - **Claim**: after any nodes restart, all of them at once included, the cluster
   serves again within a bounded time of a majority finishing its restart, with the
   same members as before and every acknowledged write (C-1).
-- **Conditions**: a majority of voters finish restarting.
+- **Conditions**: a majority of voters finish restarting and can reach each other.
 - **Evidence**: none yet. Scenarios that kill a minority restart it, but restarting
   every node at once is not tested.
 - **Limits**: none known.
