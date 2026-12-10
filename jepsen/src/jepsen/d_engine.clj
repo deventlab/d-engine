@@ -139,6 +139,7 @@
                :faults    (set (:faults opts))
                :lazyfs    (:lazyfs opts)
                :no-fsync  (:no-fsync opts)
+               :kill-all-nodes (:kill-all-nodes opts)
                :partition {:targets [:majority :primaries]}
                :pause     {:targets [:all]}
                :kill      {:targets [:minority]}
@@ -192,6 +193,7 @@
            {:name      (str "d-engine-" (:workload opts "register")
                             (when (:lazyfs opts) "-lazyfs")
                             (when (:no-fsync opts) "-no-fsync")
+                            (when (:kill-all-nodes opts) "-all-nodes")
                             (when (:five-voters opts) "-five"))
             :ssh       {:private-key-path        "/root/.ssh/id_rsa"
                         :strict-host-key-checking false}
@@ -252,6 +254,9 @@
     "Measure how long a write takes to succeed after each fault ends; fail the run above MS (use a huge value to only report)"
     :parse-fn read-string
     :validate [pos? "recovery-bound-ms must be positive"]]
+
+   [nil "--kill-all-nodes" "With --lazyfs and --faults kill: every power loss hits all nodes at once instead of the leader plus one"
+    :default false]
 
    [nil "--lazyfs" "Mount each node's data dir under lazyfs, and make the kill nemesis lose unfsynced writes (simulated power loss)"
     :default false]

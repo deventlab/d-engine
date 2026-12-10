@@ -72,3 +72,11 @@
         r (check 1000 h)]
     (is (= :unknown (:valid? r)))
     (is (= 1 (:failed-heals r)))))
+
+(deftest an-append-transaction-counts-as-a-write
+  ;; The durability runs write with :txn appends; recovery must be measured on them.
+  (let [append (fn [type t] {:process 0, :type type, :f :txn, :value [[:append 1 2]], :time (* t ms)})
+        read   (fn [type t] {:process 0, :type type, :f :txn, :value [[:r 1 nil]], :time (* t ms)})
+        h      (concat [(append :invoke 50)] (heal :start-all 100)
+                       [(append :invoke 110) (read :ok 120) (append :ok 130)])]
+    (is (= [25.0] (recovery/recovery-times h)))))

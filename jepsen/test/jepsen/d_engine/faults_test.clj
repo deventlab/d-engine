@@ -141,3 +141,14 @@
     (is (= :kill-every-node (kill-op :no-fsync true)))
     (is (contains? (nemesis/fs (:nemesis (package-for #{:kill} :lazyfs true :no-fsync true)))
                    :kill-every-node))))
+
+(deftest the-all-nodes-durability-run-cuts-power-to-every-node
+  ;; A normal run with --kill-all-nodes: the whole cluster loses power each time (C-6).
+  (let [kill-op (->> (gt/perfect* (gt/n+nemesis-context 1)
+                                  (gen/nemesis
+                                    (gen/limit 1 (:generator (package-for #{:kill} :lazyfs true
+                                                                          :kill-all-nodes true)))))
+                     (map :f)
+                     (filter #{:kill-leader-plus-one :kill-every-node})
+                     first)]
+    (is (= :kill-every-node kill-op))))

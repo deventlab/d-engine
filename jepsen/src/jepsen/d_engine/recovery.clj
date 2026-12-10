@@ -16,9 +16,12 @@
   paused nodes resumed."
   #{:stop-partition :start :resume :start-all})
 
-(def write-fs
-  "Client operations that count as a write."
-  #{:write})
+(defn write?
+  "True for a client operation that writes: a register :write, or a :txn of the
+  append workload that holds an :append."
+  [op]
+  (or (= :write (:f op))
+      (and (= :txn (:f op)) (some #(= :append (first %)) (:value op)))))
 
 (defn- nanos->ms [ns]
   (/ (double ns) 1e6))
@@ -54,7 +57,7 @@
 (defn- client-writes [history type]
   (filter #(and (integer? (:process %))
                 (= type (:type %))
-                (write-fs (:f %)))
+                (write? %))
           history))
 
 (defn recovery-times

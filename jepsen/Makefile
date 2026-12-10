@@ -9,6 +9,9 @@ RATE             ?= 10
 NEMESIS_INTERVAL ?= 10
 LAZYFS           ?=
 NO_FSYNC         ?=
+# ALL_NODES=1 makes every power loss of test-durability hit all nodes at once (C-6), and
+# fails the run when a write takes longer than 10 election timeouts after a restart.
+ALL_NODES        ?=
 LIVENESS_CONTROL ?=
 NODE1            ?= node1
 NODE2            ?= node2
@@ -246,7 +249,8 @@ test-durability: restart-stack
 		    --faults kill \
 		    --rate '"${RATE}"' \
 		    --nemesis-interval '"${NEMESIS_INTERVAL}"' \
-		    --lazyfs '"$(if $(NO_FSYNC),--no-fsync,)"''
+		    --lazyfs '"$(if $(NO_FSYNC),--no-fsync,)"' \
+		    '"$(if $(ALL_NODES),--kill-all-nodes --recovery-bound-ms 20000,)"''
 	@echo "Durability campaign finished, checking result..."
 	docker exec $(JEPSEN_CONTAINER) bash -c '\
 		lein trampoline run -m clojure.main -e "\

@@ -14,8 +14,8 @@
   unlike killing every node, it doesn't zero out cluster availability, so
   the workload keeps producing observable history throughout the fault.
 
-  :kill-every-node kills all nodes at once instead; the no-fsync control uses it
-  (see leader-plus-one-package)."
+  :kill-every-node kills all nodes at once instead: the all-nodes durability run
+  and the no-fsync control use it (see leader-plus-one-package)."
   [db]
   (reify
     nemesis/Reflection
@@ -63,10 +63,17 @@
   node loses power at once instead. A node left running still holds every
   acknowledged write and gives it back to the others after the restart, so the
   control could lose nothing; with all nodes down, the writes the broken sync
-  never made durable are gone, and the RPO checker must find them missing."
-  [{:keys [db interval recovery-interval no-fsync]
+  never made durable are gone, and the RPO checker must find them missing.
+
+  With kill-all-nodes every node loses power at once in a normal run too: no node
+  is left to give writes back, so the run shows that every acknowledged write
+  survives a power loss of the whole cluster, and that the cluster serves again
+  once all nodes are back."
+  [{:keys [db interval recovery-interval no-fsync kill-all-nodes]
     :or   {interval 5 recovery-interval 20}}]
-  (let [kill  {:type :info, :f (if no-fsync :kill-every-node :kill-leader-plus-one), :value nil}
+  (let [kill  {:type :info
+               :f    (if (or no-fsync kill-all-nodes) :kill-every-node :kill-leader-plus-one)
+               :value nil}
         start {:type :info, :f :start-all, :value nil}]
     {:generator       (gen/cycle
                         [kill
