@@ -270,6 +270,9 @@ test-durability: restart-stack
 #   make test-scan-watch                              # partition faults, 60s
 #   make test-scan-watch FAULTS=kill,partition TIME_LIMIT=300
 #   make test-scan-watch RATE=200 FAULTS=none TIME_LIMIT=120  # trigger CANCELED via buffer overflow
+# More operations than the default rate, so that keys change often enough within a
+# reader's watch window for the gap check to have changes to compare.
+test-scan-watch: RATE := 50
 test-scan-watch: restart-stack
 	@echo "Starting scan-watch test: faults=$(FAULTS) rate=$(RATE) time=$(TIME_LIMIT)s"
 	docker exec -e SSH_AUTH_SOCK=/ssh-agent $(JEPSEN_CONTAINER) bash -c '\
