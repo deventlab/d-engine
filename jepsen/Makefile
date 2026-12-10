@@ -445,6 +445,8 @@ ssh-setup:
 # View latest test results
 # Results live in ./jepsen/store, the controller's mounted store directory.
 STORE ?= ./jepsen/store
+# Absolute, whether STORE was given as a relative or an absolute path.
+STORE_DIR = $(abspath $(STORE))
 
 view:
 	@latest=$$(readlink $(STORE)/latest); \
@@ -452,8 +454,8 @@ view:
 		echo "No test results found"; \
 		exit 1; \
 	fi; \
-	open "$$(pwd)/$(STORE)/$$latest/index.html" 2>/dev/null || \
-	echo "Open manually: file://$$(pwd)/$(STORE)/$$latest/index.html"
+	open "$(STORE_DIR)/$$latest/index.html" 2>/dev/null || \
+	echo "Open manually: file://$(STORE_DIR)/$$latest/index.html"
 
 # Show path to latest report
 report:
@@ -462,7 +464,7 @@ report:
 		echo "No test results available"; \
 		exit 1; \
 	fi; \
-	echo "Latest report: $$(pwd)/$(STORE)/$$latest"
+	echo "Latest report: $(STORE_DIR)/$$latest"
 
 # Clean test artifacts
 # The controller writes results as root; deleting them from inside a container works
