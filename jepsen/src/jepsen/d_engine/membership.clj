@@ -348,7 +348,13 @@
     (cond-> {}
       (seq promoted)                  (assoc :node4-promoted           (vec (take 3 promoted)))
       (not appeared?)                 (assoc :node4-never-appeared     true)
-      (and appeared? (not removed?))  (assoc :node4-not-removed        true))))
+      ;; node4 joined, but no leader window showed it: the run can not tell a
+      ;; removal from a lagging view, which is not the known failure (#504).
+      (and appeared? (neg? last-seen))
+      (assoc :node4-join-not-seen-by-leader true)
+
+      (and appeared? (<= 0 last-seen) (not removed?))
+      (assoc :node4-not-removed true))))
 
 ;; ── Checker ───────────────────────────────────────────────────────────────────
 

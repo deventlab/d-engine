@@ -126,3 +126,11 @@
   (is (false? (:valid? (checker/check (membership/checker :readonly) {}
                                       [(join "node4" :started) (join "node5" :started)
                                        (watch (snap [1 2 3] [4 5]))] {})))))
+
+(deftest no-leader-window-showing-the-learner-is-not-a-failed-removal
+  ;; Only a follower saw node4 join: the run can not judge the removal, and must not
+  ;; pass for the known failure of #504.
+  (let [r (check-single [(watch (at [1 2 3] [4] 10)) (lwatch (at [1 2 3] [] 15))])]
+    (is (false? (:valid? r)))
+    (is (:node4-join-not-seen-by-leader r))
+    (is (not (:node4-not-removed r)))))
