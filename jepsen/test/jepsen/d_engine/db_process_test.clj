@@ -12,6 +12,13 @@
   (with-redefs [c/exec (fn [& _] "1234")]
     (is (true? (db/running?)))))
 
+(deftest a-zombie-is-not-running
+  ;; A killed process nobody has reaped yet: no port, no file, so a new one can start.
+  (with-redefs [c/exec (fn [& _] "Zl\n")]
+    (is (false? (db/running?))))
+  (with-redefs [c/exec (fn [& _] "Zl\nSl\n")]
+    (is (true? (db/running?)))))
+
 (deftest running-is-false-only-when-pgrep-reports-no-match
   (with-redefs [c/exec (pgrep-exit 1)]
     (is (false? (db/running?)))))

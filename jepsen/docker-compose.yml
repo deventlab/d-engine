@@ -6,6 +6,10 @@ name: d-engine-jepsen
 x-node-base: &node-base
   # Built from the d-engine repo this directory sits in.
   image: d-engine-jepsen-node:local
+  # tini as PID 1, so it reaps demo once killed. demo is started detached and becomes
+  # a child of PID 1; sshd as PID 1 left killed ones as zombies, which pgrep still
+  # listed, so Jepsen took a dead node for a running one.
+  init: true
   cap_add:
     - NET_ADMIN # Add the NET_ADMIN capability
     - SYS_ADMIN # Required for FUSE mounts (lazyfs)

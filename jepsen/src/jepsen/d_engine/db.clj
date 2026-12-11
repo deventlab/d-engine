@@ -89,12 +89,18 @@
   (lazyfs/lazyfs {:dir (data-dir node) :cache-size "0.5GB"}))
 
 (defn running?
-  "True when a demo process is running on the current node. Run inside c/on.
-  Only pgrep's own \"no match\" exit status means not running; any other failure
-  (ssh, permissions) propagates, so it can not be mistaken for a stopped node."
+  "True when a live demo process is on the current node. Run inside c/on. A
+  zombie (STAT Z) is a killed process nobody has reaped yet: it holds no port or
+  file, so it does not count. Only ps's own \"no match\" exit status means not
+  running; any other failure (ssh, permissions) propagates, so it can not be
+  mistaken for a stopped node."
   []
-  (try+ (c/exec :pgrep :-x binary)
-        true
+  (try+ (->> (c/exec :ps :-C binary :-o "stat=")
+             str/split-lines
+             (map str/trim)
+             (remove str/blank?)
+             (some #(not (str/starts-with? % "Z")))
+             boolean)
         (catch [:type :jepsen.control/nonzero-exit :exit 1] _ false)))
 
 (defn process-state
