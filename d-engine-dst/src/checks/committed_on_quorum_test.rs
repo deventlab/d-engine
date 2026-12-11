@@ -6,7 +6,7 @@
 
 use crate::check::Check;
 use crate::checks::CommittedOnQuorum;
-use crate::checks::test_utils::{NodeViewExt, log, node, snapshot};
+use crate::test_utils::{NodeViewExt, log, node, snapshot};
 
 /// Healthy cluster: everything committed is fsynced everywhere.
 #[test]

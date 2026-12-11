@@ -11,7 +11,7 @@
 
 use crate::check::Check;
 use crate::checks::LeaderAppendOnly;
-use crate::checks::test_utils::{NodeViewExt, entry, log, log_then, node, snapshot};
+use crate::test_utils::{NodeViewExt, entry, log, log_then, node, snapshot};
 
 /// Normal life: the leader appends at the end; a follower's log is cut back by the leader.
 ///

@@ -9,7 +9,7 @@
 
 use crate::check::Check;
 use crate::checks::ElectionSafety;
-use crate::checks::test_utils::{NodeViewExt, log, node, snapshot};
+use crate::test_utils::{NodeViewExt, log, node, snapshot};
 
 /// The normal life of a cluster: one leader per term, leaders change over time.
 ///

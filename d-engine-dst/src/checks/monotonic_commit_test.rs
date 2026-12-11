@@ -10,7 +10,7 @@
 
 use crate::check::Check;
 use crate::checks::MonotonicCommit;
-use crate::checks::test_utils::{NodeViewExt, log, node, snapshot};
+use crate::test_utils::{NodeViewExt, log, node, snapshot};
 
 /// Normal life: nodes learn of commits at different speeds, and sometimes learn nothing new
 /// between two steps.

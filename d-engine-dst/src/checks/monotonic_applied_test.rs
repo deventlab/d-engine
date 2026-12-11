@@ -10,7 +10,7 @@
 
 use crate::check::Check;
 use crate::checks::MonotonicApplied;
-use crate::checks::test_utils::{NodeViewExt, log, node, snapshot};
+use crate::test_utils::{NodeViewExt, log, node, snapshot};
 
 /// Normal life: nodes apply at different speeds, and sometimes apply nothing between two steps.
 ///

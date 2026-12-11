@@ -10,7 +10,7 @@
 
 use crate::check::Check;
 use crate::checks::StateOrdering;
-use crate::checks::test_utils::{NodeViewExt, entry, log, node, snapshot};
+use crate::test_utils::{NodeViewExt, entry, log, node, snapshot};
 
 /// Normal life, including the edges where the three values are equal.
 ///

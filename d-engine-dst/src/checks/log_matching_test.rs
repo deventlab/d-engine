@@ -6,7 +6,7 @@
 
 use crate::check::Check;
 use crate::checks::LogMatching;
-use crate::checks::test_utils::{entry, log, log_then, node, snapshot};
+use crate::test_utils::{entry, log, log_then, node, snapshot};
 
 /// Healthy cluster, node 3 lagging. A shorter log that is a prefix of the others is not a mismatch.
 #[test]

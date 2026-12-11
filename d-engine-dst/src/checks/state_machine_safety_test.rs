@@ -11,7 +11,7 @@
 
 use crate::check::Check;
 use crate::checks::StateMachineSafety;
-use crate::checks::test_utils::{NodeViewExt, log, node, snapshot};
+use crate::test_utils::{NodeViewExt, log, node, snapshot};
 
 /// Normal life: nodes apply at different speeds; whoever reaches an index has the same data there.
 ///
