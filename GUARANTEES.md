@@ -1,9 +1,6 @@
 # What d-engine guarantees
 
-> DRAFT for review. The statuses are what the Jepsen runs on the commit below are
-> expected to show; they are confirmed or corrected once that CI run finishes.
-
-Applies to d-engine v0.3.0, tested on commit `4d507dab`.
+Applies to d-engine v0.3.0, tested on commit `b9d7acca`.
 
 ## How to read this
 
@@ -16,17 +13,20 @@ Applies to d-engine v0.3.0, tested on commit `4d507dab`.
   the test could not have caught one. **Not yet verified**: promised, no evidence
   yet. **Known issue**: a limit we know about.
 - Evidence names a scenario from [jepsen/README.md](jepsen/README.md#scenarios).
+- A negative control runs a deliberately broken build that the test must catch,
+  which shows the test can fail. C-1 and C-6 have one; the others will get theirs
+  once failpoints can break d-engine at chosen points (#492).
 
 ## Overview
 
 | ID | Promise | Status |
 | --- | --- | --- |
-| C-1 | Acknowledged writes are never lost | Verified, partly |
+| C-1 | Acknowledged writes are never lost | Verified |
 | C-2 | Reads and writes are linearizable (the default read policy) | Verified |
 | C-3 | Lease reads are linearizable | Known issue |
 | C-4 | Eventually consistent reads only return committed data | Not yet verified |
 | C-5 | The cluster serves again once a majority is back | Not yet verified |
-| C-6 | The cluster recovers after a restart | Not yet verified |
+| C-6 | The cluster recovers after a restart | Verified |
 | C-7 | A single node can grow into a cluster | Not yet verified |
 | C-8 | Learners never affect availability | Observed |
 | C-9 | Promotable learners become voters on their own | Verified |
@@ -46,11 +46,13 @@ Applies to d-engine v0.3.0, tested on commit `4d507dab`.
   position in the log.
 - **Conditions**: a majority of voters keep their disks.
 - **Evidence**: `durability` (3 voters; the leader and one other node lose every
-  write they had not synced, again and again), `register-kill`, `register-kill-5v`.
-  `durability-no-fsync` runs the same test with a disk sync that does nothing and
-  must fail, which shows the test can catch a lost write.
-- **Limits**: all nodes losing power at once is not tested yet. A write that timed
-  out or failed may or may not have been applied; the client cannot tell.
+  write they had not synced, again and again), `durability-all-nodes` (every node
+  loses power at once, again and again), `register-kill`, `register-kill-5v`.
+  `durability-no-fsync` runs the same test with a Raft log sync that does nothing
+  and every node losing power at once, and must fail: the RPO check finds the
+  acknowledged writes missing, which shows the test can catch a lost write.
+- **Limits**: a write that timed out or failed may or may not have been applied;
+  the client cannot tell.
 
 ### C-2 Reads and writes are linearizable
 
@@ -111,9 +113,12 @@ disk slower than that counts as not connected.
   serves again within a bounded time of a majority finishing its restart, with the
   same members as before and every acknowledged write (C-1).
 - **Conditions**: a majority of voters finish restarting and can reach each other.
-- **Evidence**: none yet. Scenarios that kill a minority restart it, but restarting
-  every node at once is not tested.
-- **Limits**: none known.
+- **Evidence**: `durability-all-nodes`: every node loses power at once, again and
+  again, and each time the cluster must take a write within the bound after the
+  nodes restart. Every acknowledged write survives (C-1). `liveness-control` stops
+  every node instead and must fail, which shows the check can catch a cluster that
+  does not come back.
+- **Limits**: the members after a restart are not checked directly.
 
 ### C-7 A single node can grow into a cluster
 
@@ -198,7 +203,8 @@ becomes a voter once it has caught up; a `READ_ONLY` learner never does.
   stream is cancelled rather than events being dropped silently, so the client
   knows to scan and watch again.
 - **Conditions**: none.
-- **Evidence**: `watch`.
+- **Evidence**: `watch`: events must arrive in commit order, and none of the
+  acknowledged writes between two events of a stream may be missing.
 - **Limits**: when the dispatcher falls behind, it is suspected to log the problem
   without cancelling the affected streams (#483). Found by reading the code, not
   reproduced.
@@ -209,7 +215,8 @@ becomes a voter once it has caught up; a `READ_ONLY` learner never does.
   newer than the scan's revision misses no change and sees no change that did not
   happen, with revisions that only increase.
 - **Conditions**: none.
-- **Evidence**: `scan-watch`.
+- **Evidence**: `scan-watch`: every PUT writes a value of its own, so each change
+  can be told apart, and deletes are checked too.
 - **Limits**: none known.
 
 ## Not promised
