@@ -140,8 +140,14 @@ jobs:
             else
               verdict="FAIL: ${{ matrix.expect-caught-by }} did not catch what this control breaks on purpose"
             fi
-          elif [ -f known-failure ]; then
-            verdict="KNOWN FAILURE: ${{ matrix.known-failure }}"
+          elif [ -n "${{ matrix.known-failure }}" ]; then
+            if [ -f known-failure ]; then
+              verdict="KNOWN FAILURE: ${{ matrix.known-failure }}"
+            elif grep -qs 'Everything looks good' jepsen-run.log; then
+              verdict="FAIL: the known failure no longer reproduces; close ${{ matrix.known-failure }} and remove known-failure from this job"
+            else
+              verdict="FAIL: failed, but not only for the known reason of ${{ matrix.known-failure }}"
+            fi
           elif grep -qs 'Everything looks good' jepsen-run.log; then
             verdict="PASS"
           elif grep -qs 'Analysis invalid' jepsen-run.log; then

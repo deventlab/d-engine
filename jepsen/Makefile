@@ -387,9 +387,9 @@ test-membership-readonly: restart-stack
 # Runs with FAULTS=none by default: stale_learner_threshold is hardcoded at 300s and
 # cannot be configured; frequent leader elections under partition faults extend the
 # effective wait to 600-900s. Use FAULTS=none TIME_LIMIT=420 (default) for a clean
-# deterministic test, or FAULTS=partition TIME_LIMIT=900 for fault-injection coverage.
+# deterministic test, or SINGLE_FAULTS=partition TIME_LIMIT=900 for fault-injection coverage.
 #   make test-membership-single
-#   make test-membership-single FAULTS=partition TIME_LIMIT=900
+#   make test-membership-single SINGLE_FAULTS=partition TIME_LIMIT=900
 SINGLE_FAULTS ?= none
 test-membership-single: restart-stack
 	@echo "Starting single-learner membership test: faults=$(SINGLE_FAULTS) time=$(TIME_LIMIT)s"

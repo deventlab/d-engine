@@ -115,7 +115,9 @@ disk slower than that counts as not connected.
 - **Conditions**: a majority of voters finish restarting and can reach each other.
 - **Evidence**: `durability-all-nodes`: every node loses power at once, again and
   again, and each time the cluster must take a write within the bound after the
-  nodes restart, and come back with the voters it started with. Every acknowledged
+  nodes restart, and come back with the voters it started with. The timer starts
+  once every node has been started; all of them start at the same moment, so a
+  majority is back at that point too. Every acknowledged
   write survives (C-1). `liveness-control` stops every node instead and must fail,
   which shows the check can catch a cluster that does not come back.
 - **Limits**: none known.
@@ -219,7 +221,8 @@ becomes a voter once it has caught up; a `READ_ONLY` learner never does.
   happen, with revisions that only increase.
 - **Conditions**: none.
 - **Evidence**: `scan-watch`: every PUT writes a value of its own, so each change
-  can be told apart, and deletes are checked too.
+  can be told apart. Deletes are checked too: one that is missing, and one that no
+  DELETE could have caused.
 - **Limits**: none known.
 
 ## Not promised
