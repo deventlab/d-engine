@@ -75,6 +75,9 @@ jobs:
           - { name: membership-promotable, run: "test-membership", time: 120 }
           - { name: membership-readonly, run: "test-membership-readonly", time: 120 }
           - { name: membership-single-learner, run: "test-membership-single", time: 420 }
+          # Known failure: the learner is never removed while partitions keep changing
+          # the leader. Green only while it fails for exactly that reason.
+          - { name: membership-single-learner-partition, run: "test-membership-single SINGLE_FAULTS=partition", time: 420, known-failure: "https://github.com/deventlab/d-engine/issues/504", known-checker: workload, known-error: node4-not-removed }
           - { name: register-partition-pause-5v, run: "run-workload FIVE=1 WORKLOAD=register FAULTS=partition,pause", time: 120 }
           - { name: register-kill-5v, run: "run-workload FIVE=1 WORKLOAD=register FAULTS=kill", time: 120 }
           - { name: append-5v, run: "run-workload FIVE=1 WORKLOAD=append", time: 120 }
@@ -117,6 +120,19 @@ jobs:
             echo "::error::The checker ${{ matrix.expect-caught-by }} did not catch what this control breaks on purpose"
             exit 1
           fi
+          if [ -n "${{ matrix.known-failure }}" ]; then
+            if [ "$status" -eq 0 ]; then
+              echo "::error::This run passed: ${{ matrix.known-failure }} no longer reproduces. Close it and remove known-failure from this job."
+              exit 1
+            fi
+            make -C jepsen expect-caught CHECKER=${{ matrix.known-checker }} KNOWN_ERROR=${{ matrix.known-error }} 2>&1 | tee -a jepsen-run.log
+            if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+              touch known-failure
+              exit 0
+            fi
+            echo "::error::Failed, but not only for the known reason of ${{ matrix.known-failure }}"
+            exit 1
+          fi
           exit "$status"
 
       # One short block per scenario on the run's Summary page, so the result can be
@@ -130,6 +146,8 @@ jobs:
             else
               verdict="FAIL: ${{ matrix.expect-caught-by }} did not catch what this control breaks on purpose"
             fi
+          elif [ -f known-failure ]; then
+            verdict="KNOWN FAILURE: ${{ matrix.known-failure }}"
           elif grep -qs 'Everything looks good' jepsen-run.log; then
             verdict="PASS"
           elif grep -qs 'Analysis invalid' jepsen-run.log; then

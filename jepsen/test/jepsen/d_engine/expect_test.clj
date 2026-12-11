@@ -39,3 +39,30 @@
   (let [f (doto (java.io.File/createTempFile "results" ".edn") .deleteOnExit)]
     (spit f "{:workload {:model #knossos.model.Register{:value 1} :valid? false}}")
     (is (expect/caught? (expect/read-results (io/file f)) [:workload]))))
+
+;; ---- known failure: the run fails for exactly the known reason ----
+
+(def ^:private single-learner-not-removed
+  {:workload  {:valid? false :mode "single-learner" :window-count 500 :node4-not-removed true}
+   :node-logs {:valid? true :nodes 5}
+   :liveness  {:valid? true :recovered? true}
+   :valid?    false})
+
+(deftest the-known-reason-alone-is-the-known-failure
+  (is (expect/known-failure? single-learner-not-removed [:workload] :node4-not-removed)))
+
+(deftest another-problem-in-the-same-checker-is-not-the-known-failure
+  ;; A learner promoted to voter is a safety failure and must turn CI red.
+  (is (not (expect/known-failure? (assoc-in single-learner-not-removed [:workload :node4-promoted] [{}])
+                                  [:workload] :node4-not-removed))))
+
+(deftest another-checker-failing-is-not-the-known-failure
+  (is (not (expect/known-failure? (assoc-in single-learner-not-removed [:node-logs :valid?] false)
+                                  [:workload] :node4-not-removed))))
+
+(deftest a-run-that-passes-is-not-the-known-failure
+  ;; Once the bug is fixed the job turns red, so the marking gets removed.
+  (is (not (expect/known-failure? (-> single-learner-not-removed
+                                      (assoc-in [:workload :valid?] true)
+                                      (update :workload dissoc :node4-not-removed))
+                                  [:workload] :node4-not-removed))))
