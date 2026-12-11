@@ -69,6 +69,34 @@
 
 (defn- bs->str [^ByteString bs] (when bs (.toStringUtf8 bs)))
 
+;; Key under the watched prefix that only the registration barrier writes; every
+;; check leaves it out.
+(def ^:private barrier-key (str prefix-str "barrier"))
+
+(defn- barrier? [obs] (= barrier-key (:key obs)))
+
+(defn- await-registered!
+  "Getting the stream object does not mean the server has registered the watch: a
+  change committed before it does would be missing from the stream although the
+  scan that follows did not see it either. So write a value of this session's own
+  under the prefix and wait until the stream delivers it; only then is the watch
+  registered. True once it arrives, false if the stream ends first."
+  [iter channels]
+  (let [v   (str "barrier-" (System/nanoTime) "-" (rand-int 1000000))
+        res (grpc/put-bytes! channels (ByteString/copyFromUtf8 barrier-key)
+                             (ByteString/copyFromUtf8 v))]
+    (and (= :ok (:type res))
+         (try
+           (loop []
+             (if (.hasNext iter)
+               (let [resp (.next iter)]
+                 (if (and (= barrier-key (bs->str (.getKey resp)))
+                          (= v (bs->str (.getValue resp))))
+                   true
+                   (recur)))
+               false))
+           (catch Exception _ false)))))
+
 ;; ── Watch helpers ─────────────────────────────────────────────────────────────
 
 (defn- open-watch-stream
@@ -165,29 +193,36 @@
       ;; Returns all observations (scan entries + watch events) with their revisions.
       (let [ch (rand-nth channels)]
         (if-let [iter (open-watch-stream ch)]
-          ;; Step 1 succeeded — Watch stream open; now scan
-          (let [scan-res (grpc/scan-prefix channels prefix-bs)]
+          ;; Step 1 succeeded — Watch stream open; wait until the server has
+          ;; registered it, then scan
+          (let [registered? (await-registered! iter channels)
+                scan-res    (when registered? (grpc/scan-prefix channels prefix-bs))]
             (if (= :ok (:type scan-res))
               (let [scan-done (util/relative-time-nanos)
                     scan-rev  (:revision scan-res)
                     ;; Encode scan snapshot entries as observations
-                    scan-obs  (mapv (fn [{:keys [key value]}]
-                                      {:key      (bs->str key)
-                                       :value    (bs->str value)
-                                       :revision scan-rev
-                                       :type     :put
-                                       :source   :scan})
-                                    (:entries scan-res))
+                    scan-obs  (->> (:entries scan-res)
+                                   (map (fn [{:keys [key value]}]
+                                          {:key      (bs->str key)
+                                           :value    (bs->str value)
+                                           :revision scan-rev
+                                           :type     :put
+                                           :source   :scan}))
+                                   (remove barrier?)
+                                   vec)
                     ;; Step 3+4: drain watch events with revision > scan-rev
-                    watch-obs (mapv #(assoc % :source :watch)
-                                    (drain-watch-until-deadline iter scan-rev))]
+                    watch-obs (->> (drain-watch-until-deadline iter scan-rev)
+                                   (remove barrier?)
+                                   (mapv #(assoc % :source :watch)))]
                 (assoc op
                        :type  :ok
                        :value {:scan-revision scan-rev
                                :scan-done     scan-done
                                :observations  (into scan-obs watch-obs)}))
-              ;; scan failed
-              (assoc op :type :info :error (str "scan failed: " (:error scan-res)))))
+              (assoc op :type :info
+                        :error (if registered?
+                                 (str "scan failed: " (:error scan-res))
+                                 "watch registration not confirmed"))))
           ;; Watch stream failed to open
           (assoc op :type :info :error "watch stream open failed")))))
 
@@ -242,7 +277,8 @@
   [acked session]
   (let [{:keys [scan-done observations]} session
         events (vec (filter #(= :watch (:source %)) observations))
-        pos-of (into {} (keep-indexed (fn [i e] (when (= :put (:type e)) [(:value e) i])) events))]
+        pos-of (into {} (keep-indexed (fn [i e] (when (= :put (:type e)) [(:value e) i])) events))
+        scanned (set (keep #(when (= :scan (:source %)) (:key %)) observations))]
     (for [[i e] (map-indexed vector events)
           :when (= :put (:type e))
           :let  [y (get acked (:value e))]
@@ -255,16 +291,19 @@
                  (if (= :put (:f x))
                    (not (some-> (pos-of (:value x)) (< i)))
                    ;; A DELETE needs a DELETE event on the key after the PUT the
-                   ;; session saw last before it, and before Y.
+                   ;; session saw last before it, and before Y. When the session saw
+                   ;; no such PUT but its scan held the key, the scan is that state.
                    (let [before-x (->> (vals acked)
                                        (filter #(and (= :put (:f %)) (= (:key %) (:key x))
                                                      (< (:acked %) (:sent x))
                                                      (some-> (pos-of (:value %)) (< i))))
                                        (map #(pos-of (:value %)))
-                                       (reduce max -1))]
-                     (and (<= 0 before-x)
+                                       (reduce max -1))
+                         start    (cond (<= 0 before-x)          before-x
+                                        (contains? scanned (:key x)) -1)]
+                     (and start
                           (not-any? #(and (= :delete (:type (events %))) (= (:key e) (:key (events %))))
-                                    (range (inc before-x) i)))))]]
+                                    (range (inc start) i)))))]]
       {:key (:key e) :seen (:value e) :missing (or (:value x) :delete) :missing? missing?})))
 
 (defn session-gaps
@@ -273,6 +312,42 @@
   (->> (session-requirements acked session)
        (filter :missing?)
        (map #(dissoc % :missing?))))
+
+(defn- with-times
+  "Scan-watch sessions that completed :ok, each with :sent and :done, the times its
+  operation was invoked and completed."
+  [history]
+  (:done
+   (reduce (fn [{:keys [open] :as acc} op]
+             (cond
+               (not= :scan-watch (:f op)) acc
+               (= :invoke (:type op)) (assoc-in acc [:open (:process op)] (:time op))
+               (= :ok (:type op))
+               (-> acc
+                   (update :done conj (assoc (:value op) :process (:process op)
+                                             :sent (get open (:process op)) :done (:time op)))
+                   (update :open dissoc (:process op)))
+               :else (update acc :open dissoc (:process op))))
+           {:open {} :done []}
+           history)))
+
+(defn phantom-deletes
+  "DELETE events no DELETE could have caused. A DELETE acknowledged before the
+  session was sent committed before its scan, so it can not appear as one of its
+  events; neither can one sent after the session ended. A session that shows more
+  DELETE events on a key than DELETEs remain for it saw a change that did not
+  happen."
+  [all session]
+  (for [[k evs] (->> (:observations session)
+                     (filter #(and (= :watch (:source %)) (= :delete (:type %))))
+                     (group-by :key))
+        :let [possible (count (filter #(and (= :delete (:f %)) (= k (:key %))
+                                            (< (:sent %) (:done session))
+                                            (or (not= :ok (:type %))
+                                                (> (:acked %) (:sent session))))
+                                      all))]
+        :when (> (count evs) possible)]
+    {:key k :delete-events (count evs) :deletes-possible possible :process (:process session)}))
 
 (defn checker []
   (reify checker/Checker
@@ -284,9 +359,7 @@
                          (into {}))
             written (->> all (filter #(and (= :put (:f %)) (#{:ok :info} (:type %))))
                          (map (juxt :key :value)) set)
-            sessions (->> history
-                          (filter #(and (= :scan-watch (:f %)) (= :ok (:type %))))
-                          (map (fn [op] (assoc (:value op) :process (:process op)))))
+            sessions (with-times history)
             observed (->> sessions (mapcat :observations) (filter #(= :put (:type %))))
 
             gaps     (->> sessions (mapcat #(map (fn [g] (assoc g :process (:process %)))
@@ -294,6 +367,7 @@
                           (take 10) vec)
             phantoms (->> observed
                           (remove #(contains? written [(:key %) (:value %)]))
+                          (concat (mapcat #(phantom-deletes all %) sessions))
                           (take 10) vec)
             monotonicity-errors
             (->> sessions
@@ -313,19 +387,23 @@
                               :first-watch-revision first-watch-rev
                               :process (:process s)}))))
                  (take 10) vec)
-            valid? (and (empty? gaps) (empty? phantoms)
-                        (empty? monotonicity-errors) (empty? handoff-errors))]
+            ;; How many "X before Y" requirements were checked. Zero means the gap
+            ;; check compared nothing (no watch delivered anything usable), so the
+            ;; run can not claim that nothing was missed.
+            required (->> sessions (mapcat #(session-requirements acked %)) count)
+            clean?   (and (empty? gaps) (empty? phantoms)
+                          (empty? monotonicity-errors) (empty? handoff-errors))
+            valid?   (cond (not clean?) false (zero? required) :unknown :else true)]
         (cond-> {:valid?             valid?
-                 ;; How many "X before Y" requirements were checked: zero means the
-                 ;; gap check had nothing to compare.
-                 :required-checked   (->> sessions (mapcat #(session-requirements acked %)) count)
+                 :required-checked   required
                  :acked-changes      (count acked)
                  :sessions           (count sessions)
                  :total-observations (count observed)}
           (seq gaps)                (assoc :gaps gaps)
           (seq phantoms)            (assoc :phantoms phantoms)
           (seq monotonicity-errors) (assoc :monotonicity-errors monotonicity-errors)
-          (seq handoff-errors)      (assoc :handoff-errors handoff-errors))))))
+          (seq handoff-errors)      (assoc :handoff-errors handoff-errors)
+          (= :unknown valid?)       (assoc :error "no watch event could be checked for gaps"))))))
 
 ;; ── Workload ─────────────────────────────────────────────────────────────────
 
