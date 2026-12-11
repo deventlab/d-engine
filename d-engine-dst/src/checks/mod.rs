@@ -45,5 +45,3 @@ mod monotonic_term_vote_test;
 mod state_machine_safety_test;
 #[cfg(test)]
 mod state_ordering_test;
-#[cfg(test)]
-mod test_utils;

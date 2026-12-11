@@ -6,7 +6,7 @@
 
 use crate::check::Check;
 use crate::checks::LeaderCompleteness;
-use crate::checks::test_utils::{NodeViewExt, entry, log, log_then, node, snapshot};
+use crate::test_utils::{NodeViewExt, entry, log, log_then, node, snapshot};
 
 /// Step 1: node 1 leads and has committed some entries on a majority. Step 2: node 1 crashed and
 /// node 2, which holds every committed entry, wins a higher term. Expected: both steps `Ok`.
