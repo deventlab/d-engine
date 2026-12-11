@@ -85,8 +85,7 @@ RUN apt-get update && \
     ssh-keygen -A
 
 # Configure system
-RUN echo 'root:root' | chpasswd && \
-    sed -i 's/#PermitRootLogin prohibit-password/PermitRootLogin yes/' /etc/ssh/sshd_config
+RUN printf 'PermitRootLogin prohibit-password\nPasswordAuthentication no\n' > /etc/ssh/sshd_config.d/jepsen.conf
 
 # Trust the controller's test key (make build generates it). Copied, not mounted: sshd
 # refuses an authorized_keys that root does not own, and a bind mount keeps the host

@@ -26,8 +26,7 @@ RUN apt-get update && \
 COPY sshkeys /root/.ssh
 RUN chmod 600 /root/.ssh/id_rsa && \
     mkdir /var/run/sshd && \
-    echo 'root:root' | chpasswd && \
-    sed -i 's/#PermitRootLogin prohibit-password/PermitRootLogin yes/' /etc/ssh/sshd_config
+    printf 'PermitRootLogin prohibit-password\nPasswordAuthentication no\n' > /etc/ssh/sshd_config.d/jepsen.conf
 
 # Set the time zone (Asia/Shanghai)
 RUN ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \

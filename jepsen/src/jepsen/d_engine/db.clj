@@ -218,8 +218,11 @@
   db/DB
   (setup! [_ test node]
     ; Jepsen runs teardown! (which stops demo) right before setup!, so start from
-    ; an empty data dir: no node carries another run's history.
+    ; an empty data dir: no node carries another run's history. The same for its
+    ; logs: the log scan reads them whole, and an earlier run's leader terms or
+    ; panics would fail this one. Fault restarts do not come through here.
     (wipe-data! node)
+    (c/su (c/exec :rm :-f logfile (str "/app/logs/" (node-id node) "/d.log")))
     (when (:lazyfs test)
       ; Mount before the first start, so every write goes through the FUSE layer
       ; and the kill nemesis can drop the ones never fsync'd.
