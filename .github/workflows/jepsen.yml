@@ -12,12 +12,6 @@ on:
 
   workflow_dispatch:
 
-  # TEMPORARY: lets this workflow be tried on its own branch before it reaches
-  # main. Remove before merging #490.
-  push:
-    branches:
-      - feat/490-jepsen-in-repo
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
