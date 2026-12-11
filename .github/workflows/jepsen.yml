@@ -4,13 +4,19 @@ permissions:
   contents: read
 
 # Jepsen builds two images and runs a five-container cluster, so it does not run
-# on every pull request. It runs on a schedule against main and on demand.
+# on every pull request. It runs daily against main, on demand, and on a pull
+# request that changes the harness itself, so a broken test never reaches main.
 on:
   # Daily at 18:00 UTC.
   schedule:
     - cron: "0 18 * * *"
 
   workflow_dispatch:
+
+  pull_request:
+    paths:
+      - "jepsen/**"
+      - ".github/workflows/jepsen.yml"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
