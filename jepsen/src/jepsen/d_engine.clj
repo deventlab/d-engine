@@ -123,9 +123,12 @@
       (when (and (faults a) (faults b))
         (throw (ex-info (str a " and " b " install the same operations and can not be combined")
                         {:faults faults}))))
-    (when (and (faults :leader-partition) (not= 5 (count (:nodes opts))))
-      (throw (ex-info ":leader-partition needs exactly five --node arguments"
-                      {:nodes (:nodes opts)})))))
+    ;; Five nodes are not enough: without --five-voters only node1-3 vote, and the
+    ;; leader plus one follower would be a majority, not a minority.
+    (when (and (faults :leader-partition)
+               (not (and (= 5 (count (:nodes opts))) (:five-voters opts))))
+      (throw (ex-info ":leader-partition needs five --node arguments and --five-voters"
+                      {:nodes (:nodes opts) :five-voters (:five-voters opts)})))))
 
 (defn test-spec [opts]
   (check-five-voters! opts)

@@ -74,14 +74,16 @@
   (is (rejected? {:faults [:partition :leader-partition] :nodes five}))
   (is (rejected? {:faults [:pause :leader-pause] :nodes five})))
 
-(deftest check-faults-leader-partition-needs-five-nodes
+(deftest check-faults-leader-partition-needs-five-voters
   (is (rejected? {:faults [:leader-partition] :nodes ["node1" "node2" "node3"]}))
-  (is (not (rejected? {:faults [:leader-partition] :nodes five}))))
+  ;; Five nodes with only node1-3 voting: the leader and one follower are a majority.
+  (is (rejected? {:faults [:leader-partition] :nodes five}))
+  (is (not (rejected? {:faults [:leader-partition] :nodes five :five-voters true}))))
 
 (deftest check-faults-accepts-ordinary-combinations
   (is (not (rejected? {:faults [:partition :kill :pause] :nodes ["node1" "node2" "node3"]})))
   (is (not (rejected? {:faults [:leader-pause] :nodes ["node1" "node2" "node3"]})))
-  (is (not (rejected? {:faults [:leader-partition :kill :leader-pause] :nodes five})))
+  (is (not (rejected? {:faults [:leader-partition :kill :leader-pause] :nodes five :five-voters true})))
   (is (not (rejected? {:faults [] :nodes five}))))
 
 ;; ---- read policy ----
