@@ -209,3 +209,28 @@
   (let [result (check (scan-history {"node1" {:fatal ["Fatal error from X"] :panics []}
                                      "node2" {:fatal [] :panics [] :inconclusive? true}}))]
     (is (false? (:valid? result)))))
+
+;; ---- two leaders in one term (C-11, Raft election safety) ----
+
+(deftest leader-terms-reads-the-node-and-term-of-each-election
+  (is (= [[2 5] [3 7]]
+         (node-logs/leader-terms ["Node 2 term 5 transitioning to Leader"
+                                  "Node 3 term 7 transitioning to Leader"]))))
+
+(deftest two-nodes-leading-one-term-is-found
+  (is (= [{:term 5 :nodes [2 4]}]
+         (node-logs/two-leaders [[2 5] [4 5] [3 6]])))
+  ;; One node seen twice for the same term is still one leader.
+  (is (= [] (node-logs/two-leaders [[2 5] [2 5] [3 6]]))))
+
+(deftest checker-fails-when-two-nodes-led-the-same-term
+  (let [result (check (scan-history {"node1" {:fatal [] :panics [] :leaders [[1 3]]}
+                                     "node2" {:fatal [] :panics [] :leaders [[2 3] [2 4]]}}))]
+    (is (false? (:valid? result)))
+    (is (= [{:term 3 :nodes [1 2]}] (:two-leaders result)))))
+
+(deftest checker-passes-one-leader-per-term
+  (let [result (check (scan-history {"node1" {:fatal [] :panics [] :leaders [[1 3]]}
+                                     "node2" {:fatal [] :panics [] :leaders [[2 4]]}}))]
+    (is (true? (:valid? result)))
+    (is (= 2 (:leader-terms result)))))

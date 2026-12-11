@@ -63,6 +63,29 @@
                                              (conj acc (str/join " | " (remove nil? [l (first more)]))))
       :else                         (recur more acc))))
 
+(def leader-pattern
+  "The line a node logs when it becomes leader, with its id and term."
+  "Node [0-9]+ term [0-9]+ transitioning to Leader")
+
+(defn leader-terms
+  "[node-id term] of every line that says a node became leader."
+  [lines]
+  (vec (for [l lines
+             :let [[_ id term] (re-find #"Node ([0-9]+) term ([0-9]+) transitioning to Leader" l)]
+             :when id]
+         [(parse-long id) (parse-long term)])))
+
+(defn two-leaders
+  "Terms in which more than one node became leader, from every node's
+  [node-id term] pairs. Raft allows at most one leader per term."
+  [pairs]
+  (->> pairs
+       distinct
+       (group-by second)
+       (keep (fn [[term ps]] (when (< 1 (count ps)) {:term term :nodes (sort (map first ps))})))
+       (sort-by :term)
+       vec))
+
 (defn- grep
   "Runs a command on the current node and returns its output lines. Exit status 1
   is grep's \"no match\" and yields no lines. Any other failure, such as a log that
@@ -88,14 +111,16 @@
   [node]
   (let [started (grep (str "if [ -e " shared-log " ]; then echo started; fi"))]
     (if (= [] started)
-      {:fatal [] :panics [] :commit (node-commit) :started? false :inconclusive? false}
-      (let [fatal  (grep (str "grep -aE -m " max-lines " '" fatal-pattern "' " (node-log node)))
-            shared (grep (str "grep -a -m " max-lines " -A1 'panicked at' " shared-log))]
+      {:fatal [] :panics [] :leaders [] :commit (node-commit) :started? false :inconclusive? false}
+      (let [fatal   (grep (str "grep -aE -m " max-lines " '" fatal-pattern "' " (node-log node)))
+            shared  (grep (str "grep -a -m " max-lines " -A1 'panicked at' " shared-log))
+            leaders (grep (str "grep -aoE '" leader-pattern "' " (node-log node)))]
         {:fatal         (or fatal [])
          :panics        (panic-blocks (or shared []))
+         :leaders       (leader-terms (or leaders []))
          :commit        (node-commit)
          :started?      (some? started)
-         :inconclusive? (boolean (or (nil? started) (nil? fatal) (nil? shared)))}))))
+         :inconclusive? (boolean (or (nil? started) (nil? fatal) (nil? shared) (nil? leaders)))}))))
 
 (defn with-log-scan
   "Wraps a nemesis: an operation with :f :scan-logs scans every node and returns
@@ -129,8 +154,9 @@
   (->> scans (mapcat vals) (keep :commit) distinct vec))
 
 (defn checker
-  "Fails when a node logged a fatal error or panicked, or when the nodes of one
-  run do not run the same commit. Unknown when the run recorded no scan, for
+  "Fails when a node logged a fatal error or panicked, when two nodes became
+  leader in the same term (C-11, and Raft's election safety for every run), or
+  when the nodes of one run do not run the same commit. Unknown when the run recorded no scan, for
   instance because the harness failed before the end, when a log that had to be
   scanned could not be read, and when a node did not report its commit (an image
   built without one): the run cannot show that all nodes run the same code. The commits the nodes
@@ -147,8 +173,15 @@
           {:valid? :unknown
            :error  "no node log scan was recorded"}
           (let [problems (mapcat findings scans)
+                doubled  (->> scans (mapcat vals) (mapcat :leaders) two-leaders)
                 cs       (commits scans)]
             (cond
+              (seq doubled)
+              {:valid?      false
+               :error       "two nodes became leader in the same term"
+               :two-leaders doubled
+               :commits     cs}
+
               (seq problems)
               {:valid?   false
                :count    (count problems)
@@ -174,6 +207,7 @@
                :commits cs}
 
               :else
-              {:valid?  true
-               :nodes   (count (first scans))
-               :commits cs})))))))
+              {:valid?       true
+               :nodes        (count (first scans))
+               :leader-terms (->> scans (mapcat vals) (mapcat :leaders) distinct count)
+               :commits      cs})))))))
