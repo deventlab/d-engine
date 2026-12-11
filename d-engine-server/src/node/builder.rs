@@ -118,7 +118,7 @@ where
     /// NodeBuilder ever runs — see `data_dir_lock()`'s doc comment.
     pub(super) data_dir_lock: Option<super::DataDirLock>,
 
-    pub(super) node: Option<Arc<Node<RaftTypeConfig<SE, SM, TR>>>>,
+    pub(crate) node: Option<Arc<Node<RaftTypeConfig<SE, SM, TR>>>>,
 }
 
 impl<SE, SM> NodeBuilder<SE, SM, GrpcTransport>
@@ -315,7 +315,7 @@ where
         self
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "__test_support"))]
     /// Sets the transport the node uses to send messages to its peers.
     pub fn transport(
         mut self,
