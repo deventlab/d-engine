@@ -78,6 +78,13 @@
   [ch]
   (= :ok (:type (grpc/lget [ch] write-key))))
 
+(defn current-membership
+  "The leader's current membership, {:members [...] :learners [...]}, or nil when
+  no node answers as leader or its stream yields nothing."
+  [channels]
+  (when-let [ch (first (filter leader? channels))]
+    (some-> (collect-snapshots ch) last (select-keys [:members :learners]))))
+
 (defrecord MembershipClient [endpoints channels]
   client/Client
 
@@ -144,6 +151,16 @@
               (warn "membership-nemesis: error starting" node (str e))
               (assoc op :type :info :value {:node node :result :error :error (str e)}))))
 
+        :kill-learner
+        (let [node (:value op)]
+          (c/on node (db/kill!))
+          (assoc op :value {:node node :result :killed}))
+
+        :start-learner
+        (let [node (:value op)]
+          (c/on node (db/start! node (db/config-path test node) (db/preload test)))
+          (assoc op :value {:node node :result :started}))
+
         (assoc op :type :info :value :not-handled)))
 
     (teardown! [this test] this)))
@@ -166,7 +183,14 @@
       (gen/sleep 10)
       {:type :info :f :join-node :value {:node "node4" :config "/app/config/n4-readonly"}}
       (gen/sleep 10)
-      {:type :info :f :join-node :value {:node "node5" :config "/app/config/n5-readonly"}})
+      {:type :info :f :join-node :value {:node "node5" :config "/app/config/n5-readonly"}}
+      ;; C-8: a learner that is down must not affect writes. Before any other fault,
+      ;; so that only the learner is missing while the checker looks at the writes.
+      (gen/sleep 10)
+      {:type :info :f :kill-learner :value "node4"}
+      (gen/sleep 10)
+      {:type :info :f :start-learner :value "node4"}
+      (gen/sleep 10))
 
     :single-learner
     (gen/phases
@@ -250,6 +274,41 @@
                      (#{:failed :error} (get-in % [:value :result]))))
        (mapv :value)))
 
+(defn learner-down-windows
+  "[from to] times while a learner was down: from the completion of :kill-learner
+  to the invocation of the :start-learner that follows it."
+  [history]
+  (:windows
+   (reduce (fn [{:keys [down] :as acc} op]
+             (cond
+               (and (= :kill-learner (:f op)) (map? (:value op)))
+               (assoc acc :down (:time op))
+
+               (and (= :start-learner (:f op)) down (string? (:value op)))
+               (-> acc (update :windows conj [down (:time op)]) (assoc :down nil))
+
+               :else acc))
+           {:down nil :windows []}
+           history)))
+
+(defn check-learner-down
+  "C-8: writes keep succeeding while a learner is down. Each window must have a
+  write tried in it and at least one that succeeded; no window at all means the
+  run never took a learner down."
+  [history]
+  (let [windows (learner-down-windows history)
+        writes  (filter #(= :write (:f %)) history)
+        in?     (fn [[a b] t] (< a t b))]
+    (cond
+      (empty? windows) {:learner-never-down true}
+      :else
+      (let [bad (for [w windows
+                      :let [tried (count (filter #(and (= :invoke (:type %)) (in? w (:time %))) writes))
+                            ok    (count (filter #(and (= :ok (:type %)) (in? w (:time %))) writes))]
+                      :when (or (zero? tried) (zero? ok))]
+                  {:window w :writes-tried tried :writes-ok ok})]
+        (when (seq bad) {:writes-failed-while-learner-down (vec bad)})))))
+
 (defn- check-readonly
   "Safety: node4 and node5 must never appear in members.
    The run must also show both of them as learners: without that, no read-only
@@ -304,7 +363,8 @@
                               count)
             mode-errors  (case mode
                            :promotable     (check-promotable snaps)
-                           :readonly       (check-readonly snaps history)
+                           :readonly       (merge (check-readonly snaps history)
+                                                  (check-learner-down history))
                            :single-learner (check-single-learner snaps (leader-snaps-from history)))
             valid?       (and (empty? (:bad-index safety))
                               (empty? (:bad-overlap safety))

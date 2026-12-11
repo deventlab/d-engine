@@ -8,7 +8,8 @@
                     [control :as c]
                     [nemesis :as nemesis]]
             [jepsen.d_engine [client :as grpc]
-                             [db :as db]])
+                             [db :as db]
+                             [membership :as membership]])
   (:import (com.google.protobuf ByteString)))
 
 (def limit-ms
@@ -41,7 +42,10 @@
                 w     (grpc/put-bytes! channels probe-key value)
                 r     (when (= :ok (:type w)) (grpc/get-bytes channels probe-key))]
             (if (and (= :ok (:type r)) (= value (:value r)))
-              {:recovered? true :elapsed-ms (elapsed)}
+              ;; Once serving, also read the members (C-6: the same as before).
+              (let [ms (elapsed)]
+                {:recovered? true :elapsed-ms ms
+                 :membership (membership/current-membership channels)})
               (do (Thread/sleep 200)
                   ;; The first line is enough; gRPC errors carry a whole stack trace.
                   (recur (some-> (or (:error r) (:error w) last-error)
@@ -63,8 +67,17 @@
     (teardown! [_ test]
       (nemesis/teardown! inner test))))
 
+(defn expected-members
+  "The voters a run starts with, as node ids. Only runs without membership changes
+  must end with exactly these; nil for a membership run."
+  [test]
+  (when-not (or (= "membership" (:workload test)) (empty? (:nodes test)))
+    (->> (:nodes test) (filter #(db/initial-member? test %)) (map db/node-id) sort vec)))
+
 (defn checker
-  "Fails unless the probe saw the cluster serve again within limit-ms. The probe
+  "Fails unless the probe saw the cluster serve again within limit-ms, and, in a
+  run without membership changes, with the voters it started with (C-6). Unknown
+  when those members could not be read. The probe
   checks the time only before each attempt, and one attempt can outlast its
   deadline by several RPC timeouts, so a late success is judged here. Unknown when
   no probe was recorded, for instance because the harness failed before the end."
@@ -77,8 +90,19 @@
                                          (map? (:value %))))
                            first
                            :value)]
-        (assoc result
-               :valid?   (boolean (and (:recovered? result)
-                                       (<= (:elapsed-ms result) limit-ms)))
-               :limit-ms limit-ms)
+        (let [in-time? (boolean (and (:recovered? result)
+                                     (<= (:elapsed-ms result) limit-ms)))
+              expected (expected-members test)
+              members  (some-> (:membership result) :members sort vec)]
+          (assoc result
+                 :limit-ms limit-ms
+                 :valid?
+                 (cond
+                   (not in-time?)                       false
+                   (nil? expected)                      true
+                   (nil? (:membership result))          :unknown
+                   (and (= expected members)
+                        (empty? (:learners (:membership result)))) true
+                   :else                                false)
+                 :expected-members expected))
         {:valid? :unknown :error "no recovery probe was recorded"}))))

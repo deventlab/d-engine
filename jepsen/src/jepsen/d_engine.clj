@@ -153,7 +153,7 @@
                  (nemesis/setup! m-nem test)
                  this)
                (invoke! [this test op]
-                 (if (= :join-node (:f op))
+                 (if (#{:join-node :kill-learner :start-learner} (:f op))
                    (nemesis/invoke! m-nem test op)
                    (nemesis/invoke! regular-nem test op)))
                (teardown! [this test]

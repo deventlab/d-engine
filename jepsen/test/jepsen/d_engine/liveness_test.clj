@@ -44,3 +44,27 @@
       (is (= {:recovered? true :elapsed-ms 5}
              (:value (nemesis/invoke! n {} liveness/probe-op)))))
     (is (= [] @calls))))
+
+;; ---- C-6: the cluster comes back with the voters it started with ----
+
+(def ^:private three {:nodes ["node1" "node2" "node3"] :workload "append"})
+(defn- check-in [test history] (checker/check (liveness/checker) test history {}))
+
+(deftest the-cluster-comes-back-with-its-voters
+  (is (true? (:valid? (check-in three [(probe {:recovered? true :elapsed-ms 900
+                                               :membership {:members [3 1 2] :learners []}})])))))
+
+(deftest a-cluster-that-comes-back-with-other-members-fails
+  (let [r (check-in three [(probe {:recovered? true :elapsed-ms 900
+                                   :membership {:members [1 2] :learners [3]}})])]
+    (is (false? (:valid? r)))
+    (is (= [1 2 3] (:expected-members r)))))
+
+(deftest unread-members-are-unknown-not-a-pass
+  (is (= :unknown (:valid? (check-in three [(probe {:recovered? true :elapsed-ms 900
+                                                    :membership nil})])))))
+
+(deftest a-membership-run-may-end-with-other-members
+  (is (true? (:valid? (check-in (assoc three :workload "membership")
+                                [(probe {:recovered? true :elapsed-ms 900
+                                         :membership {:members [1 2 3 4 5] :learners []}})])))))

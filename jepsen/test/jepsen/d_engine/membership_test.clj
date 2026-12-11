@@ -45,8 +45,17 @@
 (defn- watch [& snaps] {:type :ok :f :watch-membership :value (vec snaps)})
 (defn- snap [members learners] {:members members :learners learners :committed-index 1})
 (defn- join [node result] {:type :info :f :join-node :value {:node node :result result}})
+(defn- learner-down
+  "node4 down from 100 to 200, with writes tried and acknowledged meanwhile."
+  [& [write-type]]
+  [{:process :nemesis :type :info :f :kill-learner :value "node4" :time 90}
+   {:process :nemesis :type :info :f :kill-learner :value {:node "node4" :result :killed} :time 100}
+   {:process 0 :type :invoke :f :write :value 1 :time 150}
+   {:process 0 :type (or write-type :ok) :f :write :value 1 :time 160}
+   {:process :nemesis :type :info :f :start-learner :value "node4" :time 200}
+   {:process :nemesis :type :info :f :start-learner :value {:node "node4" :result :started} :time 210}])
 (defn- check-readonly [history]
-  (checker/check (membership/checker :readonly) {} history {}))
+  (checker/check (membership/checker :readonly) {} (into (vec history) (learner-down)) {}))
 
 (deftest readonly-passes-when-both-learners-joined-and-never-voted
   (is (true? (:valid? (check-readonly [(join "node4" :started) (join "node5" :started)
@@ -100,3 +109,20 @@
       #(let [op (client/invoke! client {} {:type :invoke :f :watch-membership})]
          (is (true? (:from-leader op)))
          (is (= [{:from leader}] (:value op)))))))
+
+;; ---- C-8: a learner that is down does not affect writes ----
+
+(deftest writes-that-succeed-while-a-learner-is-down-pass
+  (is (nil? (membership/check-learner-down (learner-down)))))
+
+(deftest writes-that-fail-while-a-learner-is-down-fail
+  (let [r (membership/check-learner-down (learner-down :fail))]
+    (is (= 0 (-> r :writes-failed-while-learner-down first :writes-ok)))))
+
+(deftest a-run-that-never-took-a-learner-down-proves-nothing
+  (is (:learner-never-down (membership/check-learner-down []))))
+
+(deftest the-read-only-run-fails-without-its-learner-down-window
+  (is (false? (:valid? (checker/check (membership/checker :readonly) {}
+                                      [(join "node4" :started) (join "node5" :started)
+                                       (watch (snap [1 2 3] [4 5]))] {})))))
