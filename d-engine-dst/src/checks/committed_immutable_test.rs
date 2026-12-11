@@ -6,7 +6,7 @@
 
 use crate::check::Check;
 use crate::checks::CommittedImmutable;
-use crate::checks::test_utils::{NodeViewExt, entry, log, node, snapshot};
+use crate::test_utils::{NodeViewExt, entry, log, node, snapshot};
 
 /// Nothing changes between two steps.
 #[test]

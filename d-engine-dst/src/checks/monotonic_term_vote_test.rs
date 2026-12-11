@@ -11,7 +11,7 @@
 
 use crate::check::Check;
 use crate::checks::MonotonicTermVote;
-use crate::checks::test_utils::{NodeViewExt, log, node, snapshot};
+use crate::test_utils::{NodeViewExt, log, node, snapshot};
 
 /// The normal life of a node: it votes, the term goes up, it votes again for someone else.
 ///
