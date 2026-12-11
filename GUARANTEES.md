@@ -19,23 +19,23 @@ Applies to d-engine v0.3.0, tested on commit `b9d7acca`.
 
 ## Overview
 
-| ID | Promise | Status |
-| --- | --- | --- |
-| C-1 | Acknowledged writes are never lost | Verified |
-| C-2 | Reads and writes are linearizable (the default read policy) | Verified |
-| C-3 | Lease reads are linearizable | Known issue |
-| C-4 | Eventually consistent reads only return committed data | Not yet verified |
-| C-5 | The cluster serves again once a majority is back | Not yet verified |
-| C-6 | The cluster recovers after a restart | Verified |
-| C-7 | A single node can grow into a cluster | Not yet verified |
-| C-8 | Learners never affect availability | Observed |
-| C-9 | Promotable learners become voters on their own | Verified |
-| C-10 | Read-only learners never vote | Verified |
-| C-11 | Promotion never creates two leaders | Observed |
-| C-12 | A learner that cannot be promoted is removed | Verified, without faults |
-| C-13 | Watch events arrive in commit order | Verified, with a known gap |
-| C-14 | Scan then watch misses nothing and invents nothing | Verified |
-| C-15 | A new node can join | Not yet verified |
+| ID | Promise | Status | Tickets |
+| --- | --- | --- | --- |
+| C-1 | Acknowledged writes are never lost | Verified | |
+| C-2 | Reads and writes are linearizable (the default read policy) | Verified | |
+| C-3 | Lease reads are linearizable | Known issue | [#405](https://github.com/deventlab/d-engine/issues/405) |
+| C-4 | Eventually consistent reads only return committed data | Not yet verified | [#501](https://github.com/deventlab/d-engine/issues/501) |
+| C-5 | The cluster serves again once a majority is back | Not yet verified | [#493](https://github.com/deventlab/d-engine/issues/493) |
+| C-6 | The cluster recovers after a restart | Verified | |
+| C-7 | A single node can grow into a cluster | Not yet verified | [#501](https://github.com/deventlab/d-engine/issues/501) |
+| C-8 | Learners never affect availability | Verified, for a stopped learner | [#501](https://github.com/deventlab/d-engine/issues/501) |
+| C-9 | Promotable learners become voters on their own | Verified | |
+| C-10 | Read-only learners never vote | Verified | |
+| C-11 | Promotion never creates two leaders | Verified, with a known gap | [#482](https://github.com/deventlab/d-engine/issues/482) |
+| C-12 | A learner that cannot be promoted is removed | Known issue | [#504](https://github.com/deventlab/d-engine/issues/504) |
+| C-13 | Watch events arrive in commit order | Verified, with a known gap | [#483](https://github.com/deventlab/d-engine/issues/483) |
+| C-14 | Scan then watch misses nothing and invents nothing | Verified | |
+| C-15 | A new node can join | Not yet verified | [#501](https://github.com/deventlab/d-engine/issues/501), [#500](https://github.com/deventlab/d-engine/issues/500) |
 
 ## Safety
 
@@ -75,7 +75,7 @@ Applies to d-engine v0.3.0, tested on commit `b9d7acca`.
 - **Limits**: a late heartbeat reply can be counted toward the leader's newest
   heartbeat round, which can stretch the lease by up to one heartbeat interval.
   Whether the configuration's safety margin absorbs this is not measured, and no
-  test has reproduced it. Clock faults are not injected.
+  test has reproduced it (#405). Clock faults are not injected.
 
 ### C-4 Eventually consistent reads only return committed data
 
@@ -115,10 +115,10 @@ disk slower than that counts as not connected.
 - **Conditions**: a majority of voters finish restarting and can reach each other.
 - **Evidence**: `durability-all-nodes`: every node loses power at once, again and
   again, and each time the cluster must take a write within the bound after the
-  nodes restart. Every acknowledged write survives (C-1). `liveness-control` stops
-  every node instead and must fail, which shows the check can catch a cluster that
-  does not come back.
-- **Limits**: the members after a restart are not checked directly.
+  nodes restart, and come back with the voters it started with. Every acknowledged
+  write survives (C-1). `liveness-control` stops every node instead and must fail,
+  which shows the check can catch a cluster that does not come back.
+- **Limits**: none known.
 
 ### C-7 A single node can grow into a cluster
 
@@ -140,9 +140,9 @@ becomes a voter once it has caught up; a `READ_ONLY` learner never does.
   disconnected learner does not affect reads or writes.
 - **Conditions**: none.
 - **Evidence**: `membership-promotable` runs reads and writes while learners join
-  under network partitions.
-- **Limits**: no scenario checks availability while a learner is down, hence
-  **Observed**.
+  under network partitions. `membership-readonly` stops a learner, and writes must
+  keep succeeding while it is down.
+- **Limits**: a slow or disconnected learner is not tested yet, only a stopped one.
 
 ### C-9 Promotable learners become voters on their own
 
@@ -167,12 +167,12 @@ becomes a voter once it has caught up; a `READ_ONLY` learner never does.
 - **Claim**: at any moment during an automatic promotion, each term has at most
   one leader.
 - **Conditions**: none.
-- **Evidence**: `membership-promotable` promotes learners under network partitions
-  and checks the membership the cluster reports. It does not look for two leaders
-  directly, hence **Observed**.
+- **Evidence**: `membership-promotable` promotes learners under network partitions.
+  Every scenario, this one included, reads from each node's log which node became
+  leader in which term, and fails when two nodes led the same term.
 - **Limits**: three voters with two promotable learners are promoted to five in
   one step. That the old and new majorities always overlap in that step is not
-  proven yet.
+  proven yet (#482).
 
 ### C-12 A learner that cannot be promoted is removed
 
@@ -181,8 +181,11 @@ becomes a voter once it has caught up; a `READ_ONLY` learner never does.
   because no second learner arrives to keep the voter count odd, is removed from
   the cluster without ever having been a voter.
 - **Conditions**: none.
-- **Evidence**: `membership-single-learner`.
-- **Limits**: only tested without faults.
+- **Evidence**: `membership-single-learner` (no faults).
+- **Limits**: under network partitions that keep changing the leader, the learner is
+  never removed: each new leader starts the wait from zero.
+  `membership-single-learner-partition` shows it and runs as a known failure until
+  it is fixed (#504).
 
 ### C-15 A new node can join
 
