@@ -22,6 +22,7 @@ use tracing::instrument;
 
 use super::LOG_CF;
 use super::META_CF;
+use super::RocksDBOptions;
 
 const HARD_STATE_KEY: &[u8] = b"hard_state";
 const PURGE_BOUNDARY_KEY: &[u8] = b"purge_boundary";
@@ -49,7 +50,15 @@ pub struct RocksDBStorageEngine {
 impl RocksDBStorageEngine {
     /// Opens (or creates) a dedicated RocksDB instance for log + meta storage.
     pub fn new<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
-        let db_opts = super::base_db_options();
+        Self::with_options(path, RocksDBOptions::default())
+    }
+
+    /// Like [`new`](Self::new), with `options` applied.
+    pub fn with_options<P: AsRef<Path>>(
+        path: P,
+        options: RocksDBOptions,
+    ) -> Result<Self, Error> {
+        let db_opts = super::base_db_options(options);
 
         // Small: the log is read from RocksDB only at startup; the engine serves reads from memory.
         let cache = Cache::new_lru_cache(8 * 1024 * 1024);

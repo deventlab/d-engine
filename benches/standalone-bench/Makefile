@@ -1,13 +1,9 @@
 # Benchmark Test Automation
-.PHONY: all clean build basic-write high-concurrency-write linear-read serial-read soak-test
+.PHONY: all clean build basic-write high-concurrency-write linear-read serial-read
 
 ENDPOINTS = --endpoints http://127.0.0.1:9081 \
             --endpoints http://127.0.0.1:9082 \
             --endpoints http://127.0.0.1:9083
-
-SOAK_TEST_ENDPOINTS ?= http://127.0.0.1:9083,http://127.0.0.1:9082,http://127.0.0.1:9081
-SOAK_TEST_TOTAL ?= 100
-SOAK_COMPOSE_FILE ?= docker/docker-compose.yml
 
 # On macOS with Homebrew: auto-detect compression lib paths to skip bundled C++
 # compilation of RocksDB dependencies, which fails under macOS 26 + Xcode 26
@@ -91,10 +87,3 @@ serial-read:
 		--total 10000 \
 		--key-size 8 \
 		range --consistency s
-
-build-soak-tester:
-	docker build -f docker/Dockerfile -t d-engine-soak-tester .
-
-soak-test: build-soak-tester
-	@docker compose -f $(SOAK_COMPOSE_FILE) down
-	@docker compose -f $(SOAK_COMPOSE_FILE) up -d

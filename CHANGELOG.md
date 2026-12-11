@@ -79,6 +79,7 @@ All notable changes to this project will be documented in this file.
 - **A write can be applied twice across a leader change** (#423): a client that got `NotLeader`, `ProposeFailed` or `TermOutdated` may find its write committed anyway. Retry only idempotent writes until request deduplication lands.
 - **Received snapshots are checked before they are unpacked** (#477): only regular files and directories inside the target directory, within the size limits above.
 - **Known limitation** (#455): if you keep your own clone of `RocksDBStorageEngine` after `stop()`, reopening the same directory fails until you drop the clone.
+- **RocksDB no longer uses direct I/O by default** (#490), so a data directory on a file system without it, such as tmpfs, can be opened. To turn it back on: `open_rocksdb_with_options(path, RocksDBOptions::default().direct_io(true))`, or `with_options` on `RocksDBStorageEngine` and `RocksDBStateMachine`.
 
 ---
 

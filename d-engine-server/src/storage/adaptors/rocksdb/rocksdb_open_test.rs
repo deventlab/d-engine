@@ -13,7 +13,9 @@ use d_engine_core::StorageEngine;
 use d_engine_proto::common::LogId;
 use tempfile::TempDir;
 
+use super::RocksDBOptions;
 use super::open_rocksdb;
+use super::open_rocksdb_with_options;
 use crate::StateMachine;
 
 /// open_rocksdb() on a fresh path succeeds and creates the databases.
@@ -125,4 +127,63 @@ async fn test_open_rocksdb_finds_what_the_previous_open_wrote() {
     assert_eq!(hard_state.map(|s| s.current_term), Some(5));
     assert_eq!(sm.get(b"k").expect("get"), Some(Bytes::from_static(b"v")));
     assert_eq!(sm.last_applied(), LogId { index: 1, term: 5 });
+}
+
+/// Reads `key` from the newest OPTIONS file RocksDB wrote into `db_dir`, i.e. the options the
+/// database was actually opened with.
+fn opened_option(
+    db_dir: &std::path::Path,
+    key: &str,
+) -> String {
+    let newest = std::fs::read_dir(db_dir)
+        .expect("read db dir")
+        .map(|e| e.expect("dir entry").path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("OPTIONS-"))
+        .max()
+        .expect("RocksDB writes an OPTIONS file");
+    let text = std::fs::read_to_string(newest).expect("read OPTIONS file");
+    let prefix = format!("{key}=");
+    text.lines()
+        .map(str::trim)
+        .find_map(|l| l.strip_prefix(&prefix))
+        .unwrap_or_else(|| panic!("{key} missing from OPTIONS file"))
+        .to_string()
+}
+
+/// Without options, both databases open without direct I/O, so a data directory on a file system
+/// without it, such as tmpfs, can be opened (#490).
+#[test]
+fn test_open_rocksdb_default_options_do_not_use_direct_io() {
+    let dir = TempDir::new().expect("temp dir");
+
+    let _handles = open_rocksdb(dir.path()).expect("open");
+
+    for db in ["storage", "state_machine"] {
+        let db_dir = dir.path().join(db);
+        assert_eq!(opened_option(&db_dir, "use_direct_reads"), "false", "{db}");
+        assert_eq!(
+            opened_option(&db_dir, "use_direct_io_for_flush_and_compaction"),
+            "false",
+            "{db}"
+        );
+    }
+}
+
+/// `direct_io(true)` reaches both databases (#490).
+#[test]
+fn test_open_rocksdb_with_options_direct_io_on_reaches_both_databases() {
+    let dir = TempDir::new().expect("temp dir");
+
+    let _handles = open_rocksdb_with_options(dir.path(), RocksDBOptions::default().direct_io(true))
+        .expect("open");
+
+    for db in ["storage", "state_machine"] {
+        let db_dir = dir.path().join(db);
+        assert_eq!(opened_option(&db_dir, "use_direct_reads"), "true", "{db}");
+        assert_eq!(
+            opened_option(&db_dir, "use_direct_io_for_flush_and_compaction"),
+            "true",
+            "{db}"
+        );
+    }
 }
