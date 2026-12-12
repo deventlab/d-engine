@@ -14,6 +14,13 @@
 //! | 9    | drop a stream message                                         | panics: break the stream instead         |
 //! | 10   | break a stream                                                | queued messages gone, leader sees error  |
 //! | 11   | a lost request with 2 attempts                                | node 1 retries once, then times out      |
+//! | 12   | deliver_next with nothing queued                              | None, nothing happens                    |
+//! | 13   | deliver_next, loss rate 0                                     | node 2 gets the request                  |
+//! | 14   | deliver_next, loss rate 1, on a vote request                  | lost: node 1 times out at 100ms          |
+//! | 15   | deliver_next, loss rate 1, on a stream message (2 streams)    | only that message's stream breaks        |
+//! | 16   | 6 requests queued, same seed twice                            | same order both times                    |
+//! | 17   | 3 requests queued, 32 seeds                                   | the seed changes which goes first        |
+//! | 18   | loss rate outside 0..=1                                       | panics at construction                   |
 
 use std::time::Duration;
 
@@ -27,6 +34,8 @@ use d_engine_proto::server::election::VoteResponse;
 use d_engine_proto::server::replication::AppendEntriesRequest;
 use d_engine_proto::server::replication::AppendEntriesResponse;
 use futures::StreamExt;
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -64,10 +73,46 @@ fn vote_response(term: u64) -> VoteResponse {
 
 /// A network with node 2 registered; the returned receiver is node 2's inbound channel.
 fn network() -> (SimNetwork, mpsc::Receiver<InboundEvent>) {
-    let net = SimNetwork::new();
+    network_with_loss_rate(0.0)
+}
+
+fn network_with_loss_rate(loss_rate: f64) -> (SimNetwork, mpsc::Receiver<InboundEvent>) {
+    let net = SimNetwork::with_loss_rate(loss_rate);
     let (inbound, node2) = mpsc::channel(16);
     net.register(2, inbound);
     (net, node2)
+}
+
+/// Registers nodes `2..=last` and has node 1 send each of them a vote request, in that order.
+/// The returned receivers keep the nodes' inbound channels open.
+async fn votes_to_nodes(
+    net: &SimNetwork,
+    last: u32,
+) -> Vec<mpsc::Receiver<InboundEvent>> {
+    let mut inbounds = Vec::new();
+    for to in 2..=last {
+        let (inbound, receiver) = mpsc::channel(16);
+        net.register(to, inbound);
+        inbounds.push(receiver);
+        let transport = net.transport(1);
+        tokio::spawn(async move {
+            transport.send_vote_request(to, "", vote_request(7), &retry(1)).await
+        });
+        tokio::task::yield_now().await;
+    }
+    inbounds
+}
+
+/// The nodes `deliver_next` acts on, step by step, for one seed.
+async fn order_for_seed(seed: u64) -> Vec<u32> {
+    let net = SimNetwork::new();
+    let _inbounds = votes_to_nodes(&net, 7).await;
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut order = Vec::new();
+    while let Some(message) = net.deliver_next(&mut rng).await {
+        order.push(message.to);
+    }
+    order
 }
 
 /// The next event node 2 receives. Fails instead of hanging when nothing arrives.
@@ -325,4 +370,119 @@ async fn test_network_lost_request_retried_per_policy() {
     );
     assert_eq!(status_code(error), Code::DeadlineExceeded);
     assert_eq!(start.elapsed(), Duration::from_millis(2 * TIMEOUT_MS + 10));
+}
+
+/// Catches: inventing a message, or panicking, when nothing is queued.
+#[tokio::test(start_paused = true)]
+async fn test_network_deliver_next_with_nothing_queued_returns_none() {
+    let (net, mut node2) = network();
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+
+    let acted = net.deliver_next(&mut rng).await;
+
+    assert_eq!(acted, None);
+    assert!(node2.try_recv().is_err());
+}
+
+/// Catches: losing messages on a network that must lose none, or returning another message
+/// than the one handed over.
+#[tokio::test(start_paused = true)]
+async fn test_network_deliver_next_without_loss_delivers() {
+    let (net, mut node2) = network_with_loss_rate(0.0);
+    let _sender = send_vote(&net, 1).await;
+    let queued = net.pending()[0];
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+
+    let acted = net.deliver_next(&mut rng).await;
+
+    assert_eq!(acted, Some(queued));
+    let InboundEvent::ReceiveVoteRequest(request, _) = next_event(&mut node2).await else {
+        panic!("node 2 did not get the vote request");
+    };
+    assert_eq!(request.term, 7);
+    assert!(net.pending().is_empty());
+}
+
+/// Catches: delivering on a network that must lose everything, or a lost request failing at
+/// once instead of timing out.
+#[tokio::test(start_paused = true)]
+async fn test_network_deliver_next_with_full_loss_loses_request() {
+    let (net, mut node2) = network_with_loss_rate(1.0);
+    let start = Instant::now();
+    let sender = send_vote(&net, 1).await;
+    let queued = net.pending()[0];
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+
+    let acted = net.deliver_next(&mut rng).await;
+    let error = sender.await.unwrap().expect_err("the request is lost");
+
+    assert_eq!(acted, Some(queued));
+    assert!(node2.try_recv().is_err(), "node 2 got a lost request");
+    assert_eq!(status_code(error), Code::DeadlineExceeded);
+    assert_eq!(start.elapsed(), Duration::from_millis(TIMEOUT_MS));
+}
+
+/// Catches: losing a stream message by breaking another stream, or none, for example by
+/// passing the message id where the stream id belongs.
+#[tokio::test(start_paused = true)]
+async fn test_network_deliver_next_with_full_loss_breaks_only_that_stream() {
+    let (net, _node2) = network_with_loss_rate(1.0);
+    let (inbound, _node3) = mpsc::channel(16);
+    net.register(3, inbound);
+    let idle = net.transport(1).open_replication_stream(2, "", false, 16).await.unwrap();
+    let mut busy = net.transport(1).open_replication_stream(3, "", false, 16).await.unwrap();
+    busy.sender.send(AppendEntriesRequest::default()).await.unwrap();
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+
+    let acted = net.deliver_next(&mut rng).await.expect("one stream message is queued");
+
+    assert_eq!(acted.to, 3);
+    let left = net.streams();
+    assert_eq!(left.len(), 1, "exactly one stream breaks");
+    assert_eq!(
+        (left[0].from, left[0].to),
+        (1, 2),
+        "the idle stream stays open"
+    );
+    let status = busy.receiver.next().await.unwrap().expect_err("the busy stream broke");
+    assert_eq!(status.code(), Code::Unavailable);
+    drop(idle);
+}
+
+/// Catches: choices that do not come from the seed alone, so a failing seed cannot be
+/// replayed.
+#[tokio::test(start_paused = true)]
+async fn test_network_deliver_next_same_seed_same_order() {
+    let first = order_for_seed(42).await;
+    let second = order_for_seed(42).await;
+
+    assert_eq!(first.len(), 6, "every queued request is acted on");
+    assert_eq!(first, second);
+}
+
+/// Catches: ignoring the seed, for example always taking the oldest message, which explores
+/// one order only.
+#[tokio::test(start_paused = true)]
+async fn test_network_deliver_next_seed_changes_order() {
+    let mut first_targets = std::collections::BTreeSet::new();
+    for seed in 0..32 {
+        let net = SimNetwork::new();
+        let _inbounds = votes_to_nodes(&net, 4).await;
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let first = net.deliver_next(&mut rng).await.expect("3 requests are queued");
+        first_targets.insert(first.to);
+    }
+
+    assert_eq!(
+        first_targets.len(),
+        3,
+        "over 32 seeds, each of the 3 requests should go first at least once"
+    );
+}
+
+/// Catches: accepting a loss rate that would only fail later, in the middle of a run.
+#[test]
+#[should_panic(expected = "loss_rate must be in 0..=1")]
+fn test_network_loss_rate_outside_range_panics() {
+    let _ = SimNetwork::with_loss_rate(1.5);
 }
