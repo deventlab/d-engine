@@ -20,7 +20,7 @@ You need Docker with Docker Compose. From `jepsen/`:
 ```bash
 make build                               # builds both images from this checkout
 make run-workload WORKLOAD=register FAULTS=kill
-make test                                # every scenario below, one after another
+make test                                # every scenario below, as CI runs them (about 2 hours)
 ```
 
 A run prints `PASS` or `FAIL` at the end. [Running the tests](docs/running.md)

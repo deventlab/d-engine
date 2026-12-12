@@ -58,7 +58,7 @@ make run-workload WORKLOAD=set FAULTS=kill,partition TIME_LIMIT=120 RATE=20
 ## Other targets
 
 ```bash
-make test                         # the scenarios below except durability and the controls, then a summary
+make test                         # every scenario CI runs, then a summary (about 2 hours)
 make test-five-voters             # only the five-voter scenarios
 make test-durability              # append + lazyfs + leader-and-one kill, 200 ops/s, 300 s
 make test-durability ALL_NODES=1  # the same, with power cut to every node at once
@@ -66,13 +66,14 @@ make test-scan-watch              # scan-then-watch reconnection
 make test-membership              # node4 and node5 join and are promoted
 make test-membership-readonly     # node4 and node5 join read-only, never promoted
 make test-membership-single TIME_LIMIT=420
+make test-membership-single SINGLE_FAULTS=partition TIME_LIMIT=420  # a known failure (#504)
 make view                         # open the latest linearizability report
 make clean                        # remove test output
 ```
 
-`make test` leaves out `test-durability` (both forms) and the two negative
-controls (`test-durability NO_FSYNC=1`, `run-workload LIVENESS_CONTROL=1`); CI runs
-them as separate jobs.
+`make test` runs the same scenarios as CI and judges them the same way: a negative
+control passes when the checker it names catches the broken build, and a known failure
+shows as KNOWN while it fails for exactly its known reason.
 
 `test-durability` is a statistical test: a lost write only shows up if a backlog
 of unsynced writes exists when the kill lands, so one pass says little. Run it

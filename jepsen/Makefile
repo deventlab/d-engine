@@ -108,13 +108,16 @@ expect-caught:
 	docker exec $(JEPSEN_CONTAINER) lein trampoline run -m jepsen.d_engine.expect \
 		/app/store/latest/results.edn $(CHECKER) $(KNOWN_ERROR)
 
-# Full suite: every scenario below runs, whatever the earlier ones did. Each ends as
-#   PASS          the checker accepted the history
-#   FAIL          the checker found a violation
+# Full suite: every scenario CI runs, whatever the earlier ones did. Each ends as
+#   PASS          the checker accepted the history; for a negative control, the checker
+#                 it names caught the broken build
+#   KNOWN         a known failure, failing for exactly its known reason (its issue)
+#   FAIL          the checker found a violation, or a control or known failure did not
+#                 behave as expected
 #   INCONCLUSIVE  the checker could not decide
 #   ERROR         the run left no new verdict (harness, docker or ssh failure)
 # A table with one line per scenario is printed at the end and the exit status is
-# non-zero unless every scenario passed. The table is kept in $(SUMMARY) and the
+# non-zero unless every scenario passed or failed only as known. The table is kept in $(SUMMARY) and the
 # output of each scenario in $(LOG_DIR)/NAME.log.
 SUMMARY ?= ./output/test-summary.tsv
 LOG_DIR ?= ./output/test-logs
@@ -122,16 +125,25 @@ STORE_LATEST = docker exec $(JEPSEN_CONTAINER) readlink /app/store/latest 2>/dev
 # $(call) splits its arguments on commas, so a comma inside one is written $(comma).
 comma := ,
 
-# scenario NAME NODES TARGET [PARAMETERS]: runs one make target, appends one line to the summary.
-# The verdict is only read when the run produced a new store entry, so a crashed run can not
-# inherit the verdict of the previous scenario.
+# scenario NAME NODES TARGET [EXPECT]: runs one make target, appends one line to the summary.
+# EXPECT is empty for a scenario that must pass, caught=CHECKER for a negative control, and
+# known=CHECKER:ERROR for a known failure (see expect-caught). The verdict is only read when
+# the run produced a new store entry, so a crashed run can not inherit the verdict of the
+# previous scenario.
 define scenario
 @mkdir -p $(LOG_DIR); echo "=== test: $(1) ($(2) nodes) ==="; \
 before=$$($(STORE_LATEST)); start=$$(date +%s); \
 $(MAKE) --no-print-directory $(3) 2>&1 | tee $(LOG_DIR)/$(1).log; \
 after=$$($(STORE_LATEST)); elapsed=$$(( $$(date +%s) - start )); \
-if [ -n "$$after" ] && [ "$$after" != "$$before" ]; then verdict=$$($(MAKE) -s --no-print-directory verdict 2>/dev/null | tail -1); else verdict=ERROR; fi; \
-case "$$verdict" in PASS|FAIL|INCONCLUSIVE) ;; *) verdict=ERROR;; esac; \
+expect="$(4)"; \
+if [ -z "$$after" ] || [ "$$after" = "$$before" ]; then verdict=ERROR; \
+elif [ -z "$$expect" ]; then verdict=$$($(MAKE) -s --no-print-directory verdict 2>/dev/null | tail -1); \
+elif [ "$${expect%%=*}" = caught ]; then \
+  if $(MAKE) -s --no-print-directory expect-caught CHECKER=$${expect#caught=} >/dev/null 2>&1; then verdict=PASS; else verdict=FAIL; fi; \
+else k=$${expect#known=}; \
+  if $(MAKE) -s --no-print-directory expect-caught CHECKER=$${k%%:*} KNOWN_ERROR=$${k#*:} >/dev/null 2>&1; then verdict=KNOWN; else verdict=FAIL; fi; \
+fi; \
+case "$$verdict" in PASS|KNOWN|FAIL|INCONCLUSIVE) ;; *) verdict=ERROR;; esac; \
 printf '%s\t%s\t%s\t%ss\n' "$(1)" "$(2)" "$$verdict" "$$elapsed" >> $(SUMMARY); \
 echo "=== $(1): $$verdict ($${elapsed}s) ==="
 endef
@@ -145,6 +157,13 @@ $(call scenario,scan-watch,3,test-scan-watch)
 $(call scenario,membership-promotable,3,test-membership)
 $(call scenario,membership-readonly,3,test-membership-readonly)
 $(call scenario,membership-single-learner,3,test-membership-single TIME_LIMIT=420)
+$(call scenario,membership-single-learner-partition,3,test-membership-single SINGLE_FAULTS=partition TIME_LIMIT=420,known=workload:node4-not-removed)
+$(call scenario,register-all-nodes,3,run-workload WORKLOAD=register LAZYFS=1 FAULTS=kill ALL_NODES=1 NEMESIS_INTERVAL=5 TIME_LIMIT=180)
+$(call scenario,register-lease-all-nodes,3,run-workload WORKLOAD=register-lease LAZYFS=1 FAULTS=kill ALL_NODES=1 NEMESIS_INTERVAL=5 TIME_LIMIT=180)
+$(call scenario,durability,3,test-durability)
+$(call scenario,durability-all-nodes,3,test-durability ALL_NODES=1)
+$(call scenario,durability-no-fsync,3,test-durability NO_FSYNC=1,caught=workload.rpo)
+$(call scenario,liveness-control,3,run-workload WORKLOAD=register FAULTS=partition LIVENESS_CONTROL=1 TIME_LIMIT=60,caught=liveness)
 endef
 
 # Five voters, from the start: the faults whose effect depends on the quorum size
@@ -182,9 +201,9 @@ test-five-voters:
 test-summary:
 	@echo ""; echo "=== Summary ($(SUMMARY)) ==="; \
 	awk -F'\t' 'BEGIN { printf "%-34s %-6s %-13s %s\n", "SCENARIO", "NODES", "VERDICT", "TIME" } \
-	  { printf "%-34s %-6s %-13s %s\n", $$1, $$2, $$3, $$4; if ($$3 != "PASS") bad++ } \
+	  { printf "%-34s %-6s %-13s %s\n", $$1, $$2, $$3, $$4; if ($$3 != "PASS" && $$3 != "KNOWN") bad++ } \
 	  END { if (bad > 0) { printf "\n%d of %d scenarios did not pass\n", bad, NR; exit 1 } \
-	        printf "\nAll %d scenarios passed\n", NR }' $(SUMMARY)
+	        printf "\nAll %d scenarios passed or failed only as known\n", NR }' $(SUMMARY)
 
 # Run a single workload (internal helper).
 # Override any parameter on the command line, e.g.:
