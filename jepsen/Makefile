@@ -9,8 +9,9 @@ RATE             ?= 10
 NEMESIS_INTERVAL ?= 10
 LAZYFS           ?=
 NO_FSYNC         ?=
-# ALL_NODES=1 makes every power loss of test-durability hit all nodes at once (C-6), and
-# fails the run when a write takes longer than 10 election timeouts after a restart.
+# ALL_NODES=1 makes every power loss hit all nodes at once. With test-durability it also
+# fails the run when a write takes longer than 10 election timeouts after a restart (C-6);
+# with run-workload LAZYFS=1 FAULTS=kill the reads after the restart are checked.
 ALL_NODES        ?=
 LIVENESS_CONTROL ?=
 NODE1            ?= node1
@@ -205,6 +206,7 @@ run-workload: restart-stack
 		    --nemesis-interval '"${NEMESIS_INTERVAL}"' \
 		    '"$(if $(LAZYFS),--lazyfs,)"' \
 		    '"$(if $(NO_FSYNC),--no-fsync,)"' \
+		    '"$(if $(ALL_NODES),--kill-all-nodes,)"' \
 		    '"$(if $(LIVENESS_CONTROL),--liveness-control,)"''
 	@echo "Jepsen test finished, checking result..."
 	docker exec $(JEPSEN_CONTAINER) bash -c '\
