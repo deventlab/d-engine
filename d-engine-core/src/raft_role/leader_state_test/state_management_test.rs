@@ -18,12 +18,12 @@ use tracing_test::traced_test;
 
 use crate::candidate_state::CandidateState;
 use crate::event::InboundEvent;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::node_config;
 use crate::raft_role::leader_state::LeaderState;
 use crate::role_state::RaftRoleState;
 use crate::test_utils::mock::MockTypeConfig;
 use crate::test_utils::mock::mock_raft_context;
+use tokio::sync::oneshot;
 
 // ============================================================================
 // Test Helper Functions
@@ -118,8 +118,7 @@ async fn test_handle_discover_leader_success() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
 
     let request = LeaderDiscoveryRequest {
         node_id: 100,
@@ -134,7 +133,7 @@ async fn test_handle_discover_leader_success() {
         .await
         .expect("Should handle successfully");
 
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert_eq!(response.leader_id, 1);
     assert_eq!(response.leader_address, "127.0.0.1:50051");
     assert_eq!(response.term, state.current_term());
@@ -171,8 +170,7 @@ async fn test_handle_discover_leader_metadata_not_found() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, _) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, _) = oneshot::channel();
 
     let request = LeaderDiscoveryRequest {
         node_id: 100,
@@ -226,8 +224,7 @@ async fn test_handle_discover_leader_different_terms() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
 
     // Set different terms
     state.shared_state_mut().update_current_term(5);
@@ -244,7 +241,7 @@ async fn test_handle_discover_leader_different_terms() {
         .await
         .expect("Should handle successfully");
 
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert_eq!(response.term, 5);
 }
 
@@ -287,8 +284,7 @@ async fn test_handle_discover_leader_invalid_node_id() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
 
     // Use invalid node ID (0)
     let request = LeaderDiscoveryRequest {
@@ -304,7 +300,7 @@ async fn test_handle_discover_leader_invalid_node_id() {
         .await
         .expect("Should handle successfully");
 
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert_eq!(response.leader_id, 1);
 }
 

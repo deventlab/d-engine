@@ -31,12 +31,11 @@ use crate::MockRaftLog;
 use crate::MockTransport;
 use crate::RaftRequestWithSignal;
 use crate::event::InternalEvent;
-use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::raft_role::leader_state::LeaderState;
 use crate::raft_role::role_state::RaftRoleState;
 use crate::test_utils::mock::MockTypeConfig;
 use crate::test_utils::mock::mock_raft_context;
+use tokio::sync::oneshot;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -92,7 +91,7 @@ fn stub_response() -> AppendEntriesResponse {
 
 /// A minimal one-entry write batch for `process_batch`.
 fn one_entry_batch() -> std::collections::VecDeque<RaftRequestWithSignal> {
-    let (tx, _rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx, _rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
         id: "test".into(),
         payloads: vec![EntryPayload::command(Bytes::from_static(b"cmd"))],

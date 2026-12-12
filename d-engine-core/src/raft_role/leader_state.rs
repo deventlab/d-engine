@@ -58,7 +58,6 @@ use crate::ElectionCore;
 use crate::Error;
 use crate::InboundEvent;
 use crate::InternalEvent;
-use crate::MaybeCloneOneshotSender;
 use crate::Membership;
 use crate::MembershipError;
 use crate::NetworkError;
@@ -93,18 +92,19 @@ use crate::role_state::PeerReplicationState;
 use crate::role_state::SnapshotPushId;
 use crate::role_state::schedule_and_execute_purge;
 use crate::utils::cluster_printer::print_role_transition_line;
+use tokio::sync::oneshot;
 
 // Type aliases for improved readability
 type LinearizableReadRequest = (
     ClientReadRequest,
-    MaybeCloneOneshotSender<std::result::Result<ClientResponse, Status>>,
+    oneshot::Sender<std::result::Result<ClientResponse, Status>>,
 );
 
 /// Metadata for an in-flight write batch awaiting quorum commit.
 /// Stored in `pending_client_writes` keyed by `end_log_index`.
 pub(super) struct WriteMetadata {
     pub(super) start_idx: u64,
-    pub(super) senders: Vec<MaybeCloneOneshotSender<std::result::Result<ClientResponse, Status>>>,
+    pub(super) senders: Vec<oneshot::Sender<std::result::Result<ClientResponse, Status>>>,
     pub(super) wait_for_apply: bool,
     /// Wall-clock deadline; batch is failed with deadline_exceeded if commit has not
     /// arrived by this time.  Set in execute_and_process_raft_rpc Phase 2.
@@ -116,7 +116,7 @@ pub(super) struct WriteMetadata {
 
 /// A committed write waiting for its state machine result.
 pub(super) struct PendingApply {
-    pub(super) sender: MaybeCloneOneshotSender<std::result::Result<ClientResponse, Status>>,
+    pub(super) sender: oneshot::Sender<std::result::Result<ClientResponse, Status>>,
     pub(super) proposed_at: std::time::Instant,
     pub(super) committed_at: std::time::Instant,
 }
@@ -125,7 +125,7 @@ pub(super) struct PendingApply {
 /// Stored in `pending_lease_reads` (VecDeque); drained after `update_lease_timestamp()`.
 pub(super) struct PendingLeaseRead {
     pub(super) request: ClientReadRequest,
-    pub(super) sender: MaybeCloneOneshotSender<std::result::Result<ClientResponse, Status>>,
+    pub(super) sender: oneshot::Sender<std::result::Result<ClientResponse, Status>>,
     pub(super) deadline: Instant,
 }
 
@@ -177,7 +177,7 @@ pub(super) enum PostCommitAction {
     NodeJoin {
         node_id: u32,
         addr: String,
-        sender: MaybeCloneOneshotSender<std::result::Result<JoinResponse, Status>>,
+        sender: oneshot::Sender<std::result::Result<JoinResponse, Status>>,
     },
 }
 
@@ -494,14 +494,14 @@ pub struct LeaderState<T: TypeConfig> {
     /// Processed immediately in flush_cmd_buffers if lease is valid
     pub(super) lease_read_queue: VecDeque<(
         ClientReadRequest,
-        MaybeCloneOneshotSender<std::result::Result<ClientResponse, Status>>,
+        oneshot::Sender<std::result::Result<ClientResponse, Status>>,
     )>,
 
     /// Eventual consistency read requests awaiting processing
     /// Processed immediately in flush_cmd_buffers without any verification
     pub(super) eventual_read_queue: VecDeque<(
         ClientReadRequest,
-        MaybeCloneOneshotSender<std::result::Result<ClientResponse, Status>>,
+        oneshot::Sender<std::result::Result<ClientResponse, Status>>,
     )>,
 
     // -- Client Request Tracking --
@@ -3221,7 +3221,7 @@ impl<T: TypeConfig> LeaderState<T> {
     pub async fn handle_join_cluster(
         &mut self,
         join_request: JoinRequest,
-        sender: MaybeCloneOneshotSender<std::result::Result<JoinResponse, Status>>,
+        sender: oneshot::Sender<std::result::Result<JoinResponse, Status>>,
         ctx: &RaftContext<T>,
         internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
     ) -> Result<()> {
@@ -3303,7 +3303,7 @@ impl<T: TypeConfig> LeaderState<T> {
         &self,
         node_id: u32,
         address: &str,
-        sender: MaybeCloneOneshotSender<std::result::Result<JoinResponse, Status>>,
+        sender: oneshot::Sender<std::result::Result<JoinResponse, Status>>,
         ctx: &RaftContext<T>,
     ) -> Result<()> {
         // Retrieve latest snapshot metadata, if there is
@@ -3345,7 +3345,7 @@ impl<T: TypeConfig> LeaderState<T> {
 
     async fn send_join_error(
         &self,
-        sender: MaybeCloneOneshotSender<std::result::Result<JoinResponse, Status>>,
+        sender: oneshot::Sender<std::result::Result<JoinResponse, Status>>,
         error: impl Into<Error>,
     ) -> Result<()> {
         let error = error.into();
@@ -4216,7 +4216,7 @@ impl<T: TypeConfig> LeaderState<T> {
     pub(super) async fn process_lease_read(
         &mut self,
         req: ClientReadRequest,
-        sender: MaybeCloneOneshotSender<std::result::Result<ClientResponse, Status>>,
+        sender: oneshot::Sender<std::result::Result<ClientResponse, Status>>,
         ctx: &RaftContext<T>,
         internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
     ) -> Result<()> {
@@ -4264,7 +4264,7 @@ impl<T: TypeConfig> LeaderState<T> {
     fn process_eventual_read(
         &mut self,
         req: ClientReadRequest,
-        sender: MaybeCloneOneshotSender<std::result::Result<ClientResponse, Status>>,
+        sender: oneshot::Sender<std::result::Result<ClientResponse, Status>>,
         ctx: &RaftContext<T>,
     ) {
         // Eventual consistency: serve immediately without any verification

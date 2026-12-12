@@ -30,6 +30,7 @@ watch = ["d-engine-core/watch"]
 # Enable this in `[dev-dependencies]` only.
 test-suite = ["d-engine-core/test-suite"]
 # Internal: mocks and test hooks shared inside this workspace. Not a public API.
+# It may only add code; it must never change how production code behaves.
 __test_support = ["test-suite", "d-engine-core/__test_support"]
 
 [dependencies]

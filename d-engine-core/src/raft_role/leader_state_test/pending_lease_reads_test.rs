@@ -30,22 +30,19 @@ use crate::RaftNodeConfig;
 use crate::ReadConsistencyPolicy;
 use crate::client::ClientReadRequest;
 use crate::convert::safe_kv_bytes;
-use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::raft_role::leader_state::LeaderState;
 use crate::raft_role::leader_state::PendingLeaseRead;
 use crate::raft_role::role_state::RaftRoleState;
 use crate::test_utils::MockBuilder;
 use crate::test_utils::mock::MockTypeConfig;
+use tokio::sync::oneshot;
 
 // ============================================================================
 // Helpers
 // ============================================================================
 
 fn make_lease_read_cmd(
-    sender: crate::MaybeCloneOneshotSender<
-        std::result::Result<crate::client::ClientResponse, tonic::Status>,
-    >
+    sender: oneshot::Sender<std::result::Result<crate::client::ClientResponse, tonic::Status>>
 ) -> ClientCmd {
     let req = ClientReadRequest {
         client_id: 1,
@@ -173,7 +170,7 @@ async fn test_lease_read_expired_pushes_to_pending_lease_reads() {
 
     assert!(!state.is_lease_valid(), "precondition: lease expired");
 
-    let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     state.push_client_cmd(make_lease_read_cmd(resp_tx), &context);
 
     // flush_cmd_buffers must return quickly (must not block awaiting quorum)
@@ -220,7 +217,7 @@ async fn test_pending_lease_reads_drained_on_quorum_ack() {
         },
     );
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     state.push_client_cmd(make_lease_read_cmd(resp_tx), &context);
     state.flush_cmd_buffers(&context, &internal_event_tx).await.unwrap();
 
@@ -245,7 +242,7 @@ async fn test_pending_lease_reads_drained_on_quorum_ack() {
     );
 
     // Sender must receive success response
-    let result = resp_rx.recv().await.unwrap();
+    let result = resp_rx.await.unwrap();
     assert!(
         result.is_ok(),
         "sender must receive success response after quorum ACK"
@@ -296,7 +293,7 @@ async fn test_single_voter_lease_read_served_immediately_on_expired_lease() {
     );
     assert!(!state.is_lease_valid(), "precondition: lease expired");
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     state.push_client_cmd(make_lease_read_cmd(resp_tx), &context);
     state.flush_cmd_buffers(&context, &internal_event_tx).await.unwrap();
@@ -309,7 +306,7 @@ async fn test_single_voter_lease_read_served_immediately_on_expired_lease() {
     );
 
     // Sender must receive response
-    let result = resp_rx.recv().await.unwrap();
+    let result = resp_rx.await.unwrap();
     assert!(
         result.is_ok(),
         "single-voter must serve lease read immediately"
@@ -332,7 +329,7 @@ async fn test_pending_lease_reads_timeout_on_tick() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
 
     // Inject a request with an already-expired deadline directly
     state.pending_lease_reads.push_back(PendingLeaseRead {
@@ -353,7 +350,7 @@ async fn test_pending_lease_reads_timeout_on_tick() {
     );
 
     // Sender must receive DeadlineExceeded
-    let result = resp_rx.recv().await.unwrap();
+    let result = resp_rx.await.unwrap();
     assert!(result.is_err());
     assert_eq!(
         result.unwrap_err().code(),
@@ -378,7 +375,7 @@ async fn test_pending_lease_reads_cleared_on_stepdown() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     state.pending_lease_reads.push_back(PendingLeaseRead {
         request: make_lease_read_request(),
         sender: resp_tx,
@@ -394,7 +391,7 @@ async fn test_pending_lease_reads_cleared_on_stepdown() {
         "step-down must drain pending_lease_reads"
     );
 
-    let result = resp_rx.recv().await.unwrap();
+    let result = resp_rx.await.unwrap();
     assert!(result.is_err());
     assert_eq!(
         result.unwrap_err().code(),
@@ -431,7 +428,7 @@ async fn test_multiple_lease_reads_batched_on_single_quorum_ack() {
     // Push 3 lease reads while lease is expired
     let mut receivers = vec![];
     for _ in 0..3 {
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         state.push_client_cmd(make_lease_read_cmd(resp_tx), &context);
         state.flush_cmd_buffers(&context, &internal_event_tx).await.unwrap();
         receivers.push(resp_rx);
@@ -455,8 +452,8 @@ async fn test_multiple_lease_reads_batched_on_single_quorum_ack() {
         "all 3 must be drained by one ACK"
     );
 
-    for mut rx in receivers {
-        let result = rx.recv().await.unwrap();
+    for rx in receivers {
+        let result = rx.await.unwrap();
         assert!(result.is_ok(), "each lease read must receive success");
     }
 }
@@ -505,7 +502,7 @@ async fn test_pending_lease_reads_drained_on_higher_term_stepdown() {
     );
 
     // Queue one lease read while lease is expired
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     state.push_client_cmd(make_lease_read_cmd(resp_tx), &context);
     state.flush_cmd_buffers(&context, &internal_event_tx).await.unwrap();
     assert_eq!(
@@ -548,7 +545,7 @@ async fn test_pending_lease_reads_drained_on_higher_term_stepdown() {
     );
 
     // Client must receive Unavailable — not hang forever
-    let result = resp_rx.recv().await.unwrap();
+    let result = resp_rx.await.unwrap();
     assert!(result.is_err());
     assert_eq!(
         result.unwrap_err().code(),

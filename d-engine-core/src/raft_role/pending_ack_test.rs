@@ -19,15 +19,13 @@ use super::RaftRole;
 use super::candidate_state::CandidateState;
 use super::follower_state::FollowerState;
 use super::learner_state::LearnerState;
-use crate::MaybeCloneOneshot;
-use crate::MaybeCloneOneshotReceiver;
 use crate::RaftNodeConfig;
-use crate::RaftOneshot;
 use crate::raft_role::role_state::PendingAck;
 use crate::raft_role::role_state::RaftRoleState;
 use crate::test_utils::mock::MockTypeConfig;
+use tokio::sync::oneshot;
 
-type Rx = MaybeCloneOneshotReceiver<std::result::Result<AppendEntriesResponse, Status>>;
+type Rx = oneshot::Receiver<std::result::Result<AppendEntriesResponse, Status>>;
 
 fn config() -> Arc<RaftNodeConfig> {
     Arc::new(
@@ -62,7 +60,7 @@ fn withhold(
     claimed_term: u64,
     term_when_withheld: u64,
 ) -> Rx {
-    let (tx, rx) = MaybeCloneOneshot::new();
+    let (tx, rx) = oneshot::channel();
     role.state_mut()
         .pending_append_acks_mut()
         .expect("role keeps a pending-ack queue")
@@ -137,8 +135,8 @@ fn test_resolve_rejects_stale_term_ack() {
 #[test]
 fn test_resolve_answers_every_sender_on_an_index() {
     let mut role = follower(5);
-    let (tx1, mut rx1) = MaybeCloneOneshot::new();
-    let (tx2, mut rx2) = MaybeCloneOneshot::new();
+    let (tx1, mut rx1) = oneshot::channel();
+    let (tx2, mut rx2) = oneshot::channel();
     role.state_mut().pending_append_acks_mut().unwrap().insert(
         (5, 8),
         PendingAck {

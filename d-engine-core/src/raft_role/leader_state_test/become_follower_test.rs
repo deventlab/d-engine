@@ -21,13 +21,12 @@ use tokio::sync::watch;
 use crate::RaftNodeConfig;
 use crate::event::InboundEvent;
 use crate::event::InternalEvent;
-use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::now_ms;
 use crate::raft_role::leader_state::LeaderState;
 use crate::raft_role::role_state::RaftRoleState;
 use crate::test_utils::MockBuilder;
 use crate::test_utils::mock::MockTypeConfig;
+use tokio::sync::oneshot;
 
 /// Simulates a quorum ACK of a heartbeat sent just now, with the noop already applied.
 /// Goes through the real `update_lease_timestamp`, so whatever it records (read lease,
@@ -94,7 +93,7 @@ async fn test_receive_higher_term_vote_request_with_valid_lease_is_rejected() {
     simulate_quorum_ack(&mut state);
     assert!(state.is_lease_valid(), "precondition: lease must be valid");
 
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
     let event = InboundEvent::ReceiveVoteRequest(
         VoteRequest {
@@ -111,7 +110,7 @@ async fn test_receive_higher_term_vote_request_with_valid_lease_is_rejected() {
         internal_event_rx.try_recv().is_err(),
         "a leader with a valid lease must not step down on a higher-term VoteRequest"
     );
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert!(!response.vote_granted);
     assert_eq!(response.term, leader_term);
 }
@@ -138,7 +137,7 @@ async fn test_receive_higher_term_append_entries_revokes_lease() {
         "precondition: lease must be valid"
     );
 
-    let (resp_tx, _resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
     let event = InboundEvent::AppendEntries(
         AppendEntriesRequest {
@@ -193,7 +192,7 @@ async fn test_vote_request_higher_term_with_valid_lease_leaves_term_and_lease_un
         "precondition: lease must be valid"
     );
 
-    let (resp_tx, _resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let event = InboundEvent::ReceiveVoteRequest(
         VoteRequest {
@@ -230,7 +229,7 @@ async fn test_receive_higher_term_vote_request_without_valid_lease_steps_down() 
         "precondition: lease was never renewed, so it is invalid"
     );
 
-    let (resp_tx, _resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
     let event = InboundEvent::ReceiveVoteRequest(
         VoteRequest {
@@ -270,7 +269,7 @@ async fn test_vote_request_higher_term_without_valid_lease_adopts_term_and_repla
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
     assert!(!state.is_lease_valid(), "precondition: lease invalid");
 
-    let (resp_tx, _resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
     let event = InboundEvent::ReceiveVoteRequest(
         VoteRequest {
@@ -316,7 +315,7 @@ async fn test_append_entries_higher_term_lease_revoked_before_become_follower() 
         "precondition: lease must be valid"
     );
 
-    let (resp_tx, _resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
     let event = InboundEvent::AppendEntries(
         AppendEntriesRequest {
@@ -532,7 +531,7 @@ async fn test_leader_before_noop_applied_still_rejects_higher_term_vote_request(
         "precondition: read lease withheld until the noop is applied"
     );
 
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
     let event = InboundEvent::ReceiveVoteRequest(
         VoteRequest {
@@ -550,7 +549,7 @@ async fn test_leader_before_noop_applied_still_rejects_higher_term_vote_request(
         "a leader a quorum just acknowledged must not step down on a higher-term VoteRequest"
     );
     assert_eq!(state.current_term(), leader_term, "term must not change");
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert!(!response.vote_granted);
     assert_eq!(response.term, leader_term);
 }
@@ -575,7 +574,7 @@ async fn test_leader_with_expired_quorum_ack_steps_down_on_higher_term_vote_requ
     state.test_renew_lease_from_send_ts(1, 1);
     std::thread::sleep(std::time::Duration::from_millis(5));
 
-    let (resp_tx, _resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
     let event = InboundEvent::ReceiveVoteRequest(
         VoteRequest {
@@ -628,7 +627,7 @@ async fn leader_pre_vote(
     state: &mut LeaderState<MockTypeConfig>,
     context: &crate::RaftContext<MockTypeConfig>,
 ) -> (d_engine_proto::server::election::VoteResponse, bool) {
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
     state
         .handle_inbound_event(
@@ -646,7 +645,7 @@ async fn leader_pre_vote(
         )
         .await
         .unwrap();
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     (response, internal_event_rx.try_recv().is_ok())
 }
 

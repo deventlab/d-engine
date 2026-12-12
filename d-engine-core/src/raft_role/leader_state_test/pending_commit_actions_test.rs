@@ -17,15 +17,14 @@ use tokio::sync::mpsc;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::MaybeCloneOneshot;
 use crate::event::InternalEvent;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::raft_role::leader_state::LeaderState;
 use crate::raft_role::leader_state::PostCommitAction;
 use crate::raft_role::leader_state::PostCommitEntry;
 use crate::raft_role::role_state::RaftRoleState;
 use crate::test_utils::MockBuilder;
 use crate::test_utils::mock::MockTypeConfig;
+use tokio::sync::oneshot;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -58,11 +57,11 @@ fn join_entry(
     deadline: Instant,
 ) -> (
     PostCommitEntry,
-    crate::MaybeCloneOneshotReceiver<
+    oneshot::Receiver<
         std::result::Result<d_engine_proto::server::cluster::JoinResponse, tonic::Status>,
     >,
 ) {
-    let (tx, rx) = MaybeCloneOneshot::new();
+    let (tx, rx) = oneshot::channel();
     let entry = PostCommitEntry {
         deadline,
         action: PostCommitAction::NodeJoin {

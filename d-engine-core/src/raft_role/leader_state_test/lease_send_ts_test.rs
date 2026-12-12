@@ -15,6 +15,7 @@
 //! rather than `ack_ts + lease_duration_ms`.
 
 use std::time::Duration;
+use tokio::sync::oneshot;
 
 use tokio::sync::watch;
 
@@ -320,10 +321,8 @@ async fn offer_write(
     ctx: &crate::RaftContext<MockTypeConfig>,
 ) -> Option<crate::client::ErrorCode> {
     use crate::client::ClientWriteRequest;
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    use crate::maybe_clone_oneshot::RaftOneshot;
 
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     state.push_client_cmd(
         crate::ClientCmd::propose(
             ClientWriteRequest {
@@ -337,7 +336,7 @@ async fn offer_write(
     let (internal_event_tx, _internal_event_rx) = tokio::sync::mpsc::unbounded_channel();
     state.flush_cmd_buffers(ctx, &internal_event_tx).await.unwrap();
 
-    match tokio::time::timeout(Duration::from_millis(1), resp_rx.recv()).await {
+    match tokio::time::timeout(Duration::from_millis(1), &mut resp_rx).await {
         Err(_) => None,
         Ok(answer) => Some(
             answer
@@ -586,13 +585,11 @@ async fn test_step_down_tick_does_not_leave_the_tick_branch_ready() {
 #[tokio::test]
 async fn test_step_down_answers_queued_writes_with_not_leader() {
     use crate::client::ClientWriteRequest;
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    use crate::maybe_clone_oneshot::RaftOneshot;
 
     let (mut state, ctx) = write_admission_leader().await;
     quorum_acks_now(&mut state);
 
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     state.push_client_cmd(
         crate::ClientCmd::propose(
             ClientWriteRequest {
@@ -606,7 +603,7 @@ async fn test_step_down_answers_queued_writes_with_not_leader() {
     let (internal_event_tx, _internal_event_rx) = tokio::sync::mpsc::unbounded_channel();
     state.flush_cmd_buffers(&ctx, &internal_event_tx).await.unwrap();
     assert!(
-        tokio::time::timeout(Duration::from_millis(1), resp_rx.recv()).await.is_err(),
+        tokio::time::timeout(Duration::from_millis(1), &mut resp_rx).await.is_err(),
         "precondition: the write must be accepted and queued, not answered at once"
     );
     assert_eq!(
@@ -622,7 +619,7 @@ async fn test_step_down_answers_queued_writes_with_not_leader() {
         became_follower(&events),
         "precondition: the leader must step down, got: {events:?}"
     );
-    let answer = tokio::time::timeout(Duration::from_millis(100), resp_rx.recv())
+    let answer = tokio::time::timeout(Duration::from_millis(100), &mut resp_rx)
         .await
         .expect("the queued write must be answered by the step-down, not left waiting")
         .expect("channel open")

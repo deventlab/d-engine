@@ -31,8 +31,6 @@ use crate::PrepareResult;
 use crate::RaftRequestWithSignal;
 use crate::client::ClientWriteRequest;
 use crate::event::InternalEvent;
-use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::mock_raft_context;
 use crate::raft_context::RaftContext;
 use crate::raft_role::leader_state::LeaderState;
@@ -41,6 +39,7 @@ use crate::role_state::RaftRoleState;
 use crate::test_utils::MockBuilder;
 use crate::test_utils::mock::MockTypeConfig;
 use crate::test_utils::node_config;
+use tokio::sync::oneshot;
 
 // ============================================================================
 // Test Helper Structures and Functions
@@ -57,11 +56,9 @@ struct ProcessRaftRequestTestContext {
 
 /// Verify client response succeeds
 async fn assert_client_response(
-    mut rx: crate::MaybeCloneOneshotReceiver<
-        std::result::Result<crate::client::ClientResponse, tonic::Status>,
-    >
+    rx: oneshot::Receiver<std::result::Result<crate::client::ClientResponse, tonic::Status>>
 ) {
-    match rx.recv().await {
+    match rx.await {
         Ok(Ok(response)) => assert_eq!(
             response.error,
             crate::client::ErrorCode::Success,
@@ -170,8 +167,7 @@ async fn test_process_raft_request_immediate_execution() {
         client_id: 0,
         command: Some(cmd_bytes.clone()),
     };
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (tx, rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx, rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     // When: Execute the write request (fire-and-forget replication in new arch)
@@ -257,8 +253,7 @@ async fn test_client_write_waits_for_sm_apply_not_just_commit() {
     )
     .await;
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (tx, mut rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx, mut rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     test_context
@@ -384,9 +379,8 @@ async fn test_process_raft_request_two_consecutive_forced_sends() {
         client_id: 0,
         command: Some(cmd_bytes),
     };
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (tx1, rx1) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
-    let (tx2, rx2) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx1, rx1) = oneshot::channel();
+    let (tx2, rx2) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     // When: Execute first write request (immediate execution) → pending_client_writes[5]
@@ -499,8 +493,7 @@ async fn test_process_raft_request_batching_enabled() {
         }),
     };
     use crate::ClientCmd;
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (tx, _rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx, _rx) = oneshot::channel();
     let (_internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel::<InternalEvent>();
 
     // When: Push request into buffer (batching — not immediately sent)
@@ -573,7 +566,7 @@ async fn test_drain_single_write_no_delay() {
             Bytes::from(WriteCommand::delete(Bytes::new()).encode_to_vec())
         }),
     };
-    let (tx, mut rx) = MaybeCloneOneshot::new();
+    let (tx, rx) = oneshot::channel();
 
     state.push_client_cmd(ClientCmd::propose(req, tx), &ctx);
 
@@ -607,7 +600,7 @@ async fn test_drain_single_write_no_delay() {
     }
 
     // Verify: Request succeeded
-    assert!(rx.recv().await.is_ok(), "Write should succeed");
+    assert!(rx.await.is_ok(), "Write should succeed");
 
     // Verify: No batch_timeout delay (drain architecture flushes immediately).
     // 100ms is generous enough for CI/slow hosts while still catching real regressions.
@@ -677,7 +670,7 @@ async fn test_drain_multiple_writes_natural_batch() {
                 Bytes::from(WriteCommand::delete(Bytes::new()).encode_to_vec())
             }),
         };
-        let (tx, rx) = MaybeCloneOneshot::new();
+        let (tx, rx) = oneshot::channel();
         state.push_client_cmd(ClientCmd::propose(req, tx), &ctx);
         receivers.push(rx);
     }
@@ -720,8 +713,8 @@ async fn test_drain_multiple_writes_natural_batch() {
     }
 
     // Verify: All 10 requests received responses
-    for (i, mut rx) in receivers.into_iter().enumerate() {
-        assert!(rx.recv().await.is_ok(), "Write {i} should succeed in batch");
+    for (i, rx) in receivers.into_iter().enumerate() {
+        assert!(rx.await.is_ok(), "Write {i} should succeed in batch");
     }
 
     // Note: MockReplicationCore expects 1 call - confirms single replication
@@ -766,7 +759,7 @@ async fn test_drain_max_batch_size_limit() {
                 Bytes::from(WriteCommand::delete(Bytes::new()).encode_to_vec())
             }),
         };
-        let (tx, _rx) = MaybeCloneOneshot::new();
+        let (tx, _rx) = oneshot::channel();
         state.push_client_cmd(ClientCmd::propose(req, tx), &ctx);
     }
 
@@ -859,7 +852,7 @@ async fn test_write_batch_single_replication() {
                 Bytes::from(WriteCommand::delete(Bytes::new()).encode_to_vec())
             }),
         };
-        let (tx, rx) = MaybeCloneOneshot::new();
+        let (tx, rx) = oneshot::channel();
         state.push_client_cmd(ClientCmd::propose(req, tx), &ctx);
         receivers.push(rx);
     }
@@ -888,8 +881,8 @@ async fn test_write_batch_single_replication() {
     }
 
     // Verify: All 5 writes succeeded
-    for (i, mut rx) in receivers.into_iter().enumerate() {
-        assert!(rx.recv().await.is_ok(), "Write {i} should succeed");
+    for (i, rx) in receivers.into_iter().enumerate() {
+        assert!(rx.await.is_ok(), "Write {i} should succeed");
     }
 
     // Verify: MockReplicationCore received exactly 1 call
@@ -985,7 +978,7 @@ async fn test_client_write_deferred_until_sm_apply() {
             Bytes::from(WriteCommand::delete(Bytes::new()).encode_to_vec())
         }),
     };
-    let (tx, mut rx) = MaybeCloneOneshot::new();
+    let (tx, mut rx) = oneshot::channel();
     state.push_client_cmd(ClientCmd::propose(req, tx), &ctx);
 
     // Flush: fires prepare_batch_requests, write stored in pending_client_writes
@@ -1015,7 +1008,7 @@ async fn test_client_write_deferred_until_sm_apply() {
 
     // Response must arrive after apply
     assert!(
-        rx.recv().await.is_ok(),
+        rx.await.is_ok(),
         "Client write MUST respond after StateMachine apply"
     );
 }
@@ -1069,7 +1062,7 @@ async fn test_noop_quorum_check_responds_immediately_without_sm_apply() {
 
     // Noop payload — used for leadership/quorum verification (wait_for_apply_event = false)
     let payloads = vec![EntryPayload::noop()];
-    let (tx, mut rx) = MaybeCloneOneshot::new();
+    let (tx, mut rx) = oneshot::channel();
     state
         .execute_request_immediately(
             RaftRequestWithSignal {
@@ -1159,7 +1152,7 @@ async fn test_config_change_quorum_check_responds_immediately_without_sm_apply()
         status: NodeStatus::Promotable as i32,
     });
     let payloads = vec![EntryPayload::config(change)];
-    let (tx, mut rx) = MaybeCloneOneshot::new();
+    let (tx, mut rx) = oneshot::channel();
     state
         .execute_request_immediately(
             RaftRequestWithSignal {
@@ -1197,11 +1190,9 @@ async fn test_config_change_quorum_check_responds_immediately_without_sm_apply()
 /// Helper to create a write request for testing
 fn write_request() -> (
     RaftRequestWithSignal,
-    crate::maybe_clone_oneshot::MaybeCloneOneshotReceiver<
-        std::result::Result<crate::client::ClientResponse, tonic::Status>,
-    >,
+    oneshot::Receiver<std::result::Result<crate::client::ClientResponse, tonic::Status>>,
 ) {
-    let (tx, rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx, rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
         id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads: vec![EntryPayload::command(Bytes::from_static(b"cmd"))],

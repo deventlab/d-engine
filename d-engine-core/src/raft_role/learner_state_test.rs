@@ -21,13 +21,11 @@ use crate::ClientCmd;
 use crate::Error;
 use crate::InboundEvent;
 use crate::InternalEvent;
-use crate::MaybeCloneOneshot;
 use crate::MockBuilder;
 use crate::MockMembership;
 use crate::MockPurgeExecutor;
 use crate::MockStateMachineHandler;
 use crate::NewCommitData;
-use crate::RaftOneshot;
 use crate::SnapshotApplyResult;
 use crate::StateMachineCommand;
 use crate::StateMachineCommandSender;
@@ -47,6 +45,7 @@ use crate::test_utils::mock::mock_raft_context;
 use crate::test_utils::mock::mock_raft_context_with_temp;
 use crate::test_utils::mock::mock_raft_log;
 use crate::test_utils::node_config;
+use tokio::sync::oneshot;
 
 /// Test: LearnerState drain_read_buffer returns NotLeader error
 ///
@@ -134,7 +133,7 @@ async fn test_learner_rejects_vote_request_updates_term() {
     let term_before = state.current_term();
     let request_term = term_before + 10;
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let inbound_event = InboundEvent::ReceiveVoteRequest(
         VoteRequest {
@@ -163,7 +162,7 @@ async fn test_learner_rejects_vote_request_updates_term() {
     );
 
     // Verify: Vote rejected
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert!(!response.vote_granted, "Learner should never grant votes");
 }
 
@@ -187,7 +186,7 @@ async fn test_learner_rejects_cluster_conf_request() {
 
     let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let inbound_event = InboundEvent::ClusterConf(MetadataRequest {}, resp_tx);
 
@@ -201,7 +200,7 @@ async fn test_learner_rejects_cluster_conf_request() {
     );
 
     // Verify: PermissionDenied
-    let status = resp_rx.recv().await.unwrap().unwrap_err();
+    let status = resp_rx.await.unwrap().unwrap_err();
     assert_eq!(
         status.code(),
         Code::PermissionDenied,
@@ -266,7 +265,7 @@ async fn test_learner_handles_append_entries_success() {
         entries: vec![],
         leader_commit_index: 0,
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_request, vec![resp_tx]);
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
 
@@ -297,7 +296,7 @@ async fn test_learner_handles_append_entries_success() {
     let (flush_tx, _flush_rx) = mpsc::unbounded_channel();
     state.handle_log_flushed(1, &context, &flush_tx).await;
 
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert!(response.is_success());
 }
 
@@ -334,7 +333,7 @@ async fn test_learner_rejects_append_entries_stale_term() {
         entries: vec![],
         leader_commit_index: 0,
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_request, vec![resp_tx]);
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
 
@@ -352,7 +351,7 @@ async fn test_learner_rejects_append_entries_stale_term() {
     );
     assert_eq!(state.current_term(), learner_term);
 
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert!(response.is_higher_term());
 }
 
@@ -397,7 +396,7 @@ async fn test_learner_handles_append_entries_handler_error() {
         entries: vec![],
         leader_commit_index: 0,
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_request, vec![resp_tx]);
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
 
@@ -417,7 +416,7 @@ async fn test_learner_handles_append_entries_handler_error() {
 
     assert_eq!(state.current_term(), leader_term);
 
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert!(!response.is_success());
 }
 
@@ -442,7 +441,7 @@ async fn test_learner_rejects_client_write_request() {
 
     let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::propose(
         ClientWriteRequest {
             client_id: 1,
@@ -456,7 +455,7 @@ async fn test_learner_rejects_client_write_request() {
     // Non-leader: push_client_cmd will immediately reject
     state.push_client_cmd(cmd, &context);
 
-    let result = resp_rx.recv().await.expect("channel should not be closed");
+    let result = resp_rx.await.expect("channel should not be closed");
     match result {
         Ok(ClientResponse { error, .. }) => assert_eq!(error, ErrorCode::NotLeader),
         Err(status) => panic!(
@@ -488,13 +487,13 @@ async fn test_learner_rejects_client_read_request() {
         keys: vec![],
     };
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
     // Non-leader: push_client_cmd will immediately reject
     state.push_client_cmd(cmd, &context);
 
-    let result = resp_rx.recv().await.expect("channel should not be closed");
+    let result = resp_rx.await.expect("channel should not be closed");
     match result {
         Ok(ClientResponse { error, .. }) => assert_eq!(error, ErrorCode::NotLeader),
         Err(status) => panic!(
@@ -517,7 +516,7 @@ async fn test_learner_rejects_join_cluster() {
         node_role: d_engine_proto::common::NodeRole::Learner.into(),
         address: "127.0.0.1:9090".to_string(),
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::JoinCluster(request, resp_tx);
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
@@ -529,7 +528,7 @@ async fn test_learner_rejects_join_cluster() {
         "handle_inbound_event should return error"
     );
 
-    let response = resp_rx.recv().await.expect("should receive response");
+    let response = resp_rx.await.expect("should receive response");
     assert!(response.is_err());
     let status = response.unwrap_err();
     assert_eq!(status.code(), Code::PermissionDenied);
@@ -557,7 +556,7 @@ async fn test_learner_rejects_leader_discovery() {
         node_id: 2,
         requester_address: "127.0.0.1:9090".to_string(),
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::DiscoverLeader(request, resp_tx);
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
@@ -569,7 +568,7 @@ async fn test_learner_rejects_leader_discovery() {
         "handle_inbound_event should succeed"
     );
 
-    let response = resp_rx.recv().await.expect("should receive response");
+    let response = resp_rx.await.expect("should receive response");
     assert!(response.is_err());
     let status = response.unwrap_err();
     assert_eq!(status.code(), Code::PermissionDenied);
@@ -1777,7 +1776,7 @@ async fn test_learner_serves_eventual_read_locally() {
     let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
 
     // Send EventualConsistency read request
-    let (response_tx, mut response_rx) = MaybeCloneOneshot::new();
+    let (response_tx, response_rx) = oneshot::channel();
     let read_req = ClientReadRequest {
         client_id: 1,
         keys: vec![bytes::Bytes::from("eventual_key")],
@@ -1790,7 +1789,7 @@ async fn test_learner_serves_eventual_read_locally() {
     state.push_client_cmd(ClientCmd::Read(read_req, response_tx), &context);
 
     // Verify: Response ready immediately
-    let result = response_rx.recv().await;
+    let result = response_rx.await;
     let elapsed = start.elapsed();
 
     assert!(result.is_ok(), "Eventual read should return response");
@@ -2025,7 +2024,7 @@ async fn test_learner_rejects_install_snapshot_from_stale_leader_term() {
     let higher_term = 5;
     state.update_current_term(higher_term);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (tx, rx) = mpsc::channel(32);
     tx.send(SnapshotChunk {
@@ -2046,7 +2045,7 @@ async fn test_learner_rejects_install_snapshot_from_stale_leader_term() {
         .await
         .unwrap();
 
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s")
         .expect("recv must not fail")
@@ -2108,7 +2107,7 @@ async fn test_learner_install_snapshot_reports_success_after_all_chunks_applied(
     let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
     state.update_current_term(2);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let (tx, rx) = mpsc::channel(32);
@@ -2130,7 +2129,7 @@ async fn test_learner_install_snapshot_reports_success_after_all_chunks_applied(
         .unwrap();
 
     // Response must arrive (apply is done before reply)
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s") // timeout
         .expect("recv must not fail") // RecvError
@@ -2184,7 +2183,7 @@ async fn test_learner_install_snapshot_purges_to_snapshot_boundary_on_success() 
     let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
     state.update_current_term(2);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (tx, rx) = mpsc::channel(32);
     tx.send(SnapshotChunk {
@@ -2204,7 +2203,7 @@ async fn test_learner_install_snapshot_purges_to_snapshot_boundary_on_success() 
         .await
         .unwrap();
 
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s");
     // mock drop verifies execute_purge was called exactly once with expected_boundary
@@ -2259,7 +2258,7 @@ async fn test_learner_install_snapshot_advances_commit_index_to_boundary() {
     state.update_current_term(2);
     state.update_commit_index(10).unwrap();
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (tx, rx) = mpsc::channel(32);
     tx.send(SnapshotChunk {
@@ -2279,7 +2278,7 @@ async fn test_learner_install_snapshot_advances_commit_index_to_boundary() {
         .await
         .unwrap();
 
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s");
 
@@ -2331,7 +2330,7 @@ async fn test_learner_install_snapshot_does_not_report_success_on_mid_chunk_fail
     let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
     state.update_current_term(2);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let (tx, rx) = mpsc::channel(32);
@@ -2354,7 +2353,7 @@ async fn test_learner_install_snapshot_does_not_report_success_on_mid_chunk_fail
 
     // The ACK handler may or may not have sent a response (depends on whether
     // the spawned task ran). If it did respond, it must NOT be success:true.
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv()).await;
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx).await;
     if let Ok(Ok(Ok(r))) = response {
         assert!(
             !r.success,
@@ -2412,7 +2411,7 @@ async fn test_learner_install_snapshot_reports_failure_when_apply_fails_after_tr
     let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
     state.update_current_term(2);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let (tx, rx) = mpsc::channel(32);
@@ -2433,7 +2432,7 @@ async fn test_learner_install_snapshot_reports_failure_when_apply_fails_after_tr
         )
         .await;
 
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s")
         .expect("recv must not fail")
@@ -2474,7 +2473,7 @@ async fn test_learner_install_snapshot_replies_before_returning_when_stream_clos
 
     let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (tx, rx) = mpsc::channel::<SnapshotChunk>(32);
     drop(tx); // stream closes before any chunk arrives
@@ -2493,7 +2492,7 @@ async fn test_learner_install_snapshot_replies_before_returning_when_stream_clos
          must not propagate an error"
     );
 
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s")
         .expect("recv must not fail")
@@ -2542,7 +2541,7 @@ async fn test_learner_install_snapshot_non_fatal_apply_error_does_not_propagate(
     let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
     state.update_current_term(2);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let (tx, rx) = mpsc::channel(32);
@@ -2568,7 +2567,7 @@ async fn test_learner_install_snapshot_non_fatal_apply_error_does_not_propagate(
         "a non-fatal apply error must be absorbed (warn + continue), not propagated"
     );
 
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv()).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx).await;
 }
 
 /// Regression test (PR #442 review, point C — found during review, not in the original
@@ -2597,7 +2596,7 @@ async fn test_learner_install_snapshot_stream_prepare_failure_does_not_propagate
     let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
     state.update_current_term(2);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let (tx, rx) = mpsc::channel(32);
@@ -2623,7 +2622,7 @@ async fn test_learner_install_snapshot_stream_prepare_failure_does_not_propagate
         "a non-fatal prepare_snapshot_stream failure must not propagate an error"
     );
 
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s")
         .expect("recv must not fail")
@@ -2698,7 +2697,7 @@ async fn test_learner_pre_vote_is_denied_without_consulting_the_handler() {
     let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
     let term_before = state.current_term();
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = tokio::sync::mpsc::unbounded_channel();
     state
         .handle_inbound_event(
@@ -2717,7 +2716,7 @@ async fn test_learner_pre_vote_is_denied_without_consulting_the_handler() {
         .await
         .unwrap();
 
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert!(!response.vote_granted);
     assert_eq!(response.term, term_before);
     assert_eq!(state.current_term(), term_before);
@@ -2737,7 +2736,7 @@ async fn test_learner_higher_term_vote_request_adopts_term_and_denies() {
         .with_db_path("/tmp/test_learner_higher_term_vote_request")
         .build_context();
     let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = tokio::sync::mpsc::unbounded_channel();
 
     state
@@ -2758,5 +2757,5 @@ async fn test_learner_higher_term_vote_request_adopts_term_and_denies() {
         .unwrap();
 
     assert_eq!(state.current_term(), 9);
-    assert!(!resp_rx.recv().await.unwrap().unwrap().vote_granted);
+    assert!(!resp_rx.await.unwrap().unwrap().vote_granted);
 }

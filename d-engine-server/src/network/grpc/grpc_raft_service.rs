@@ -3,8 +3,6 @@
 //! log replication, and cluster configuration management.
 
 use d_engine_core::InboundEvent;
-use d_engine_core::MaybeCloneOneshot;
-use d_engine_core::RaftOneshot;
 use d_engine_core::TypeConfig;
 #[cfg(feature = "watch")]
 use d_engine_core::WatchError;
@@ -41,6 +39,7 @@ use std::pin::Pin;
 use std::time::Duration;
 use tokio::select;
 use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tonic::Request;
@@ -100,7 +99,7 @@ where
             return Err(Status::unavailable("Service is not ready"));
         }
 
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         let event = match rpc {
             ElectionRpc::PreVote => InboundEvent::ReceivePreVoteRequest(request, resp_tx),
             ElectionRpc::Vote => InboundEvent::ReceiveVoteRequest(request, resp_tx),
@@ -138,7 +137,7 @@ where
             return Err(Status::unavailable("Service is not ready"));
         }
 
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         self.event_tx
             .send(InboundEvent::AppendEntries(
                 request.into_inner(),
@@ -217,7 +216,7 @@ where
                     result = in_stream.next(), if inbound_open && pending.len() < max_pending => {
                         match result {
                             Some(Ok(req)) => {
-                                let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+                                let (resp_tx, resp_rx) = oneshot::channel();
                                 if event_tx.send(InboundEvent::AppendEntries(req, vec![resp_tx])).await.is_err() {
                                     debug!("[stream_append_entries|recv] event_tx closed");
                                     break;
@@ -294,7 +293,7 @@ where
             return Err(Status::unavailable("Service is not ready"));
         }
 
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
 
         let mut tonic_stream = request.into_inner();
         let (tx, rx) = mpsc::channel(32);
@@ -344,7 +343,7 @@ where
             return Err(Status::unavailable("Service is not ready"));
         }
 
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         self.event_tx
             .send(InboundEvent::ClusterConf(request.into_inner(), resp_tx))
             .await
@@ -367,7 +366,7 @@ where
             return Err(Status::unavailable("Service is not ready"));
         }
 
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         self.event_tx
             .send(InboundEvent::JoinCluster(request.into_inner(), resp_tx))
             .await
@@ -389,7 +388,7 @@ where
             return Err(Status::unavailable("Service is not ready"));
         }
 
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         self.event_tx
             .send(InboundEvent::DiscoverLeader(request.into_inner(), resp_tx))
             .await
@@ -444,7 +443,7 @@ where
             }
             let core_req = proto_convert::to_core_write_req(proto_req);
 
-            let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+            let (resp_tx, resp_rx) = oneshot::channel();
             let t0 = std::time::Instant::now();
             cmd_tx
                 .send(d_engine_core::ClientCmd::propose(core_req, resp_tx))
@@ -531,7 +530,7 @@ where
         }
 
         // cmd_tx path: Linearizable or unrecognized policy.
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         let t0 = std::time::Instant::now();
         self.read_handle
             .cmd_tx
@@ -562,7 +561,7 @@ where
         }
 
         let req = request.into_inner();
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         let t0 = std::time::Instant::now();
         self.cmd_tx
             .send(d_engine_core::ClientCmd::Scan(req.prefix, resp_tx))

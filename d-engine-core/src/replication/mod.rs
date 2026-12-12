@@ -24,11 +24,11 @@ use tonic::Status;
 
 use super::LeaderStateSnapshot;
 use super::StateSnapshot;
-use crate::MaybeCloneOneshotSender;
 use crate::Result;
 use crate::TypeConfig;
 use crate::alias::ROF;
 use crate::client::ClientResponse;
+use tokio::sync::oneshot;
 
 /// Request with response channel that can handle all Raft payload types
 #[derive(Debug)]
@@ -38,7 +38,7 @@ pub struct RaftRequestWithSignal {
     pub payloads: Vec<EntryPayload>,
     /// Multiple senders for merged requests (1 sender per payload, matched by index)
     /// Invariant: senders.len() == payloads.len()
-    pub senders: Vec<MaybeCloneOneshotSender<std::result::Result<ClientResponse, Status>>>,
+    pub senders: Vec<oneshot::Sender<std::result::Result<ClientResponse, Status>>>,
 
     /// Does this request need to wait for StateMachine's ApplyCompleted event?
     ///

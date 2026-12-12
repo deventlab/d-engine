@@ -11,8 +11,6 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use d_engine_core::Error;
-use d_engine_core::MaybeCloneOneshot;
-use d_engine_core::RaftOneshot;
 use d_engine_core::client::ClientApiError;
 use d_engine_core::client::ClientApiResult;
 use d_engine_core::client::ClientReadRequest;
@@ -185,7 +183,7 @@ impl ReadHandle {
             keys: keys.to_vec(),
             consistency_policy: Some(consistency),
         };
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         self.cmd_tx
             .send(d_engine_core::ClientCmd::Read(request, resp_tx))
             .await

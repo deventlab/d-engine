@@ -28,7 +28,8 @@ tag = false
 test-suite = []
 
 # Internal: mocks and test helpers shared inside this workspace.
-# This is not a public API and may change without notice
+# This is not a public API and may change without notice.
+# It may only add code; it must never change how production code behaves.
 __test_support = ["test-suite", "mockall", "tonic-health", "tracing-subscriber"]
 
 # Experimental: Watch API for key change notifications
