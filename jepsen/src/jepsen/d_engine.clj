@@ -76,8 +76,11 @@
                 {:linear   (checker/linearizable {:model     (model/cas-register)
                                                   :algorithm :auto})
                  :timeline (timeline/html)}))
+    ;; One key after another for as long as the run lasts: with a fixed set of keys the
+    ;; 40 operations each ran out after about 50 s, and the faults after that went
+    ;; unchecked. Knossos checks each key on its own, so the cost grows only linearly.
     :generator (independent/concurrent-generator
-                 3 (range 3)
+                 3 (range)
                  (fn [k]
                    (->> (gen/mix [r w])
                         (gen/stagger 1/2)
