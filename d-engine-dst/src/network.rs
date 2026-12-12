@@ -53,6 +53,8 @@ use d_engine_proto::server::replication::AppendEntriesResponse;
 use d_engine_proto::server::storage::SnapshotChunk;
 use futures::StreamExt;
 use futures::stream::BoxStream;
+use rand::Rng;
+use rand::seq::IndexedRandom;
 use rand_chacha::ChaCha8Rng;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
@@ -157,6 +159,8 @@ struct State {
     /// Reply channels of lost messages, kept open so the sender times out instead of failing
     /// at once.
     lost: Vec<oneshot::Sender<VoteReply>>,
+
+    loss_rate: f64,
 }
 
 impl State {
@@ -203,7 +207,18 @@ pub struct SimNetwork {
 
 impl SimNetwork {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_loss_rate(0.0)
+    }
+
+    /// A network that loses each message it acts on with probability `loss_rate`.
+    pub fn with_loss_rate(loss_rate: f64) -> Self {
+        assert!(
+            (0.0..=1.0).contains(&loss_rate),
+            "loss_rate must be in 0..=1, got {loss_rate}"
+        );
+        let net = Self::default();
+        net.lock().loss_rate = loss_rate;
+        net
     }
 
     /// The transport node `node_id` sends through.
@@ -447,15 +462,26 @@ impl SimNetwork {
         &self,
         rng: &mut ChaCha8Rng,
     ) -> Option<MessageInfo> {
-        // TODO(owner): decide which pending message goes next, and whether it is lost instead.
-        //  - Call `self.collect()` first, so ready answers and new stream requests are queued.
-        //  - `self.pending()` lists only what may go next; streams already keep their order.
-        //  - `self.deliver(id)` hands one over. `self.drop_message(id)` loses an election
-        //    request or reply; `self.break_stream(id)` is the only way to lose stream messages.
-        //  - How often to lose or break: keep it rare, or elections never settle.
-        //  - Return the message acted on, or `None` when nothing is pending.
-        let _ = rng;
-        todo!("owner: choose the next message from the seed")
+        self.collect();
+        let messages = self.pending();
+        let message: Option<&MessageInfo> = messages.choose(rng);
+        if let Some(msg) = message {
+            let loss_rate = self.lock().loss_rate;
+            if rng.random_bool(1.0 - loss_rate) {
+                self.deliver(msg.id).await;
+            } else {
+                match msg.kind {
+                    MessageKind::Request(_) | MessageKind::Reply(_) => {
+                        self.drop_message(msg.id);
+                    }
+
+                    MessageKind::StreamReply(stream) | MessageKind::StreamRequest(stream) => {
+                        self.break_stream(stream);
+                    }
+                }
+            }
+        }
+        message.copied()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
