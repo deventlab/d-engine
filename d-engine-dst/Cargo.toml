@@ -7,3 +7,16 @@ license.workspace = true
 publish = false
 
 [dependencies]
+d-engine-core = { workspace = true, features = ["__test_support"] }
+d-engine-server = { workspace = true, features = ["__test_support"] }
+rand = { workspace = true }
+rand_chacha = "0.9"
+tokio = { workspace = true }
+async-trait = "0.1"
+d-engine-proto = { workspace = true }
+futures = { workspace = true }
+tokio-stream = "0.1.16"
+tonic = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "test-util"] }

@@ -538,6 +538,18 @@ dependencies = [
 [[package]]
 name = "d-engine-dst"
 version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "d-engine-core",
+ "d-engine-proto",
+ "d-engine-server",
+ "futures",
+ "rand",
+ "rand_chacha",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+]
 
 [[package]]
 name = "d-engine-proto"
