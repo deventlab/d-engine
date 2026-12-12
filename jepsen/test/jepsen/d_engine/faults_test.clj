@@ -154,3 +154,14 @@
                      (filter #{:kill-leader-plus-one :kill-every-node})
                      first)]
     (is (= :kill-every-node kill-op))))
+
+;; ---- register workload: operations for the whole run ----
+
+(deftest the-register-workload-keeps-going-past-its-first-keys
+  ;; Three keys of 40 operations ran out after about 50 s of a 120 s run, and the faults
+  ;; after that were never checked. Keys now follow one another for the whole run.
+  (let [gen (gen/limit 300 (:generator (d-engine/register-workload {:endpoints []})))
+        ops (->> (gt/perfect* (gt/n+nemesis-context 3) (gen/clients gen))
+                 (filter #(= :invoke (:type %))))]
+    (is (= 300 (count ops)))
+    (is (< 3 (count (distinct (map (comp first :value) ops)))))))

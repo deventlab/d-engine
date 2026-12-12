@@ -84,7 +84,8 @@
     Error$ErrorCode/LEADER_CHANGED
     Error$ErrorCode/CONNECTION_TIMEOUT
     Error$ErrorCode/RETRY_REQUIRED
-    Error$ErrorCode/PROPOSE_FAILED})
+    Error$ErrorCode/PROPOSE_FAILED
+    Error$ErrorCode/TERM_OUTDATED})
 
 (defn- classify-error-code [^Error$ErrorCode code]
   (cond

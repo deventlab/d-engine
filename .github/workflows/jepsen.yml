@@ -86,6 +86,10 @@ jobs:
           - { name: register-lease-leader-pause-5v, run: "run-workload FIVE=1 WORKLOAD=register-lease FAULTS=leader-pause", time: 120 }
           - { name: durability, run: "test-durability", time: 300 }
           - { name: durability-all-nodes, run: "test-durability ALL_NODES=1", time: 300 }
+          # Every node loses power at once, so the leader elected afterwards has just
+          # restarted: neither linearizable nor lease reads may return stale data.
+          - { name: register-all-nodes, run: "run-workload WORKLOAD=register LAZYFS=1 FAULTS=kill ALL_NODES=1 NEMESIS_INTERVAL=5", time: 180 }
+          - { name: register-lease-all-nodes, run: "run-workload WORKLOAD=register-lease LAZYFS=1 FAULTS=kill ALL_NODES=1 NEMESIS_INTERVAL=5", time: 180 }
           - { name: durability-no-fsync, run: "test-durability NO_FSYNC=1", time: 300, expect-caught-by: workload.rpo }
           - { name: liveness-control, run: "run-workload WORKLOAD=register FAULTS=partition LIVENESS_CONTROL=1", time: 60, expect-caught-by: liveness }
 

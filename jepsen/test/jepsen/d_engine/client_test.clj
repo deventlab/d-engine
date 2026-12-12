@@ -96,3 +96,12 @@
 (deftest propose-failed-is-never-a-sure-rejection
   (let [code d_engine.error.Error$ErrorCode/PROPOSE_FAILED]
     (is (not (:not-applied? (write-error (response code nil) code))))))
+
+(deftest term-outdated-write-has-an-unknown-outcome
+  ;; A leader that steps down answers its pending writes with TERM_OUTDATED, yet
+  ;; those writes are already in its log and the next leader may commit them
+  ;; (#423). Recording :fail would tell the checker the write never happened.
+  (let [code d_engine.error.Error$ErrorCode/TERM_OUTDATED
+        res  (write-error (response code nil) code)]
+    (is (= :info (:type res)))
+    (is (not (:not-applied? res)))))
