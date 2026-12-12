@@ -52,8 +52,6 @@ use crate::MockStateMachine;
 use crate::MockTransport;
 use crate::RaftRequestWithSignal;
 use crate::event::InternalEvent;
-use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::raft_role::leader_state::LeaderState;
 use crate::raft_role::role_state::PeerReplicationState;
 use crate::raft_role::role_state::RaftRoleState;
@@ -61,6 +59,7 @@ use crate::raft_role::role_state::SnapshotPushId;
 use crate::test_utils::mock::MockTypeConfig;
 use crate::test_utils::mock::mock_raft_context;
 use crate::test_utils::mock::mock_state_machine_handler_with_snapshot;
+use tokio::sync::oneshot;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -114,7 +113,7 @@ fn state_machine_with_snapshot() -> MockStateMachine {
 }
 
 fn one_entry_batch() -> std::collections::VecDeque<RaftRequestWithSignal> {
-    let (tx, _rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx, _rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
         id: "test".into(),
         payloads: vec![EntryPayload::command(bytes::Bytes::from_static(b"cmd"))],

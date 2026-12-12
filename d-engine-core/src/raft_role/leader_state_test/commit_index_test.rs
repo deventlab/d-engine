@@ -26,12 +26,11 @@ use crate::MockMembership;
 use crate::MockRaftLog;
 use crate::PeerUpdate;
 use crate::RaftRequestWithSignal;
-use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::raft_role::leader_state::LeaderState;
 use crate::role_state::RaftRoleState;
 use crate::test_utils::mock::MockTypeConfig;
 use crate::test_utils::mock::mock_raft_context;
+use tokio::sync::oneshot;
 
 fn success_response(
     term: u64,
@@ -62,11 +61,9 @@ fn voter_meta(id: u32) -> NodeMeta {
 
 fn write_request() -> (
     RaftRequestWithSignal,
-    crate::maybe_clone_oneshot::MaybeCloneOneshotReceiver<
-        std::result::Result<crate::client::ClientResponse, tonic::Status>,
-    >,
+    oneshot::Receiver<std::result::Result<crate::client::ClientResponse, tonic::Status>>,
 ) {
-    let (tx, rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx, rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
         id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads: vec![EntryPayload::command(Bytes::from_static(b"cmd"))],

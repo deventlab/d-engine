@@ -19,10 +19,9 @@ use crate::MockMembership;
 use crate::MockTypeConfig;
 use crate::ReadConsistencyPolicy;
 use crate::client::ClientReadRequest;
-use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::role_state::RaftRoleState;
 use crate::test_utils::MockBuilder;
+use tokio::sync::oneshot;
 
 /// Test: Leader handles FatalError and propagates error
 ///
@@ -144,7 +143,7 @@ async fn test_fatal_error_drains_all_pending_queues() {
     leader.init_cluster_metadata(&Arc::new(membership)).await.unwrap();
 
     // -- Setup: linearizable read in buffer --
-    let (lin_tx, mut lin_rx) = MaybeCloneOneshot::new();
+    let (lin_tx, lin_rx) = oneshot::channel();
     let lin_req = ClientReadRequest {
         client_id: 1,
         keys: vec![Bytes::from_static(b"k1")],
@@ -158,7 +157,7 @@ async fn test_fatal_error_drains_all_pending_queues() {
     );
 
     // -- Setup: lease read in queue --
-    let (lease_tx, mut lease_rx) = MaybeCloneOneshot::new();
+    let (lease_tx, lease_rx) = oneshot::channel();
     let lease_req = ClientReadRequest {
         client_id: 2,
         keys: vec![Bytes::from_static(b"k2")],
@@ -173,7 +172,7 @@ async fn test_fatal_error_drains_all_pending_queues() {
     );
 
     // -- Setup: eventual read in queue --
-    let (ev_tx, mut ev_rx) = MaybeCloneOneshot::new();
+    let (ev_tx, ev_rx) = oneshot::channel();
     let ev_req = ClientReadRequest {
         client_id: 3,
         keys: vec![Bytes::from_static(b"k3")],
@@ -204,17 +203,17 @@ async fn test_fatal_error_drains_all_pending_queues() {
     assert!(matches!(result.unwrap_err(), crate::Error::Fatal(_)));
 
     // Verify: linearizable read buffer notified
-    let lin_resp = lin_rx.recv().await;
+    let lin_resp = lin_rx.await;
     assert!(lin_resp.is_ok(), "linearizable read oneshot should fire");
     assert_eq!(lin_resp.unwrap().unwrap_err().code(), Code::Internal);
 
     // Verify: lease read queue notified
-    let lease_resp = lease_rx.recv().await;
+    let lease_resp = lease_rx.await;
     assert!(lease_resp.is_ok(), "lease read oneshot should fire");
     assert_eq!(lease_resp.unwrap().unwrap_err().code(), Code::Internal);
 
     // Verify: eventual read queue notified
-    let ev_resp = ev_rx.recv().await;
+    let ev_resp = ev_rx.await;
     assert!(ev_resp.is_ok(), "eventual read oneshot should fire");
     assert_eq!(ev_resp.unwrap().unwrap_err().code(), Code::Internal);
 }

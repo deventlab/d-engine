@@ -28,8 +28,6 @@ use crate::Error;
 use crate::HardState;
 use crate::InboundEvent;
 use crate::InternalEvent;
-use crate::MaybeCloneOneshot;
-use crate::MaybeCloneOneshotSender;
 use crate::MockElectionCore;
 use crate::MockMembership;
 use crate::MockPurgeExecutor;
@@ -40,7 +38,6 @@ use crate::NetworkError;
 use crate::NewCommitData;
 use crate::RaftContext;
 use crate::RaftLog;
-use crate::RaftOneshot;
 use crate::SnapshotApplyResult;
 use crate::StateMachineCommand;
 use crate::StateMachineCommandSender;
@@ -64,6 +61,7 @@ use crate::test_utils::mock::mock_raft_context;
 use crate::test_utils::mock::mock_raft_context_with_temp;
 use crate::test_utils::mock::mock_raft_log;
 use crate::test_utils::node_config;
+use tokio::sync::oneshot;
 
 // ============================================================================
 // Helper Functions
@@ -107,7 +105,7 @@ fn mock_context_with_leader_address(
 fn create_vote_request_event(
     term: u64,
     candidate_id: u32,
-    resp_tx: MaybeCloneOneshotSender<std::result::Result<VoteResponse, Status>>,
+    resp_tx: oneshot::Sender<std::result::Result<VoteResponse, Status>>,
 ) -> InboundEvent {
     InboundEvent::ReceiveVoteRequest(
         VoteRequest {
@@ -303,7 +301,7 @@ async fn test_handle_vote_request_rejects_when_handler_returns_none() {
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
     let term_before = state.current_term();
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
     let inbound_event = create_vote_request_event(1, 1, resp_tx);
 
@@ -314,7 +312,7 @@ async fn test_handle_vote_request_rejects_when_handler_returns_none() {
             .is_ok()
     );
 
-    let r = resp_rx.recv().await.unwrap().unwrap();
+    let r = resp_rx.await.unwrap().unwrap();
     assert!(!r.vote_granted, "Should reject vote");
     assert!(internal_event_rx.try_recv().is_err(), "No role change");
     assert_eq!(term_before, state.current_term(), "Term unchanged");
@@ -359,7 +357,7 @@ async fn test_handle_vote_request_grants_and_updates_term() {
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
     let inbound_event = create_vote_request_event(1, 1, resp_tx);
 
@@ -370,7 +368,7 @@ async fn test_handle_vote_request_grants_and_updates_term() {
             .is_ok()
     );
 
-    let r = resp_rx.recv().await.unwrap().unwrap();
+    let r = resp_rx.await.unwrap().unwrap();
     assert!(r.vote_granted, "Should grant vote");
     assert!(
         internal_event_rx.try_recv().is_err(),
@@ -416,7 +414,7 @@ async fn test_handle_vote_request_grants_vote_persists_hard_state_before_respond
         });
     context.handlers.election_handler = election_handler;
 
-    let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let resp_rx = Arc::new(std::sync::Mutex::new(resp_rx));
     let resp_rx_for_ordering_check = Arc::clone(&resp_rx);
 
@@ -432,7 +430,7 @@ async fn test_handle_vote_request_grants_vote_persists_hard_state_before_respond
             // Ordering proof: at the moment save_hard_state runs, the vote-granted
             // response must not have been sent yet — try_recv() on the still-empty
             // broadcast channel returns Err. Mirrors the candidate_state.rs tests;
-            // MaybeCloneOneshotReceiver exposes a non-blocking try_recv() in test
+            // oneshot::Receiver exposes a non-blocking try_recv() in test
             // builds, so the same channel-peek technique applies here too.
             assert!(
                 resp_rx_for_ordering_check.lock().unwrap().try_recv().is_err(),
@@ -464,7 +462,7 @@ async fn test_handle_vote_request_grants_vote_persists_hard_state_before_respond
     );
 
     // By this point handle_inbound_event has fully completed, so the response (if any)
-    // was already broadcast synchronously — try_recv() should find it immediately.
+    // was already sent synchronously — try_recv() should find it immediately.
     let r = resp_rx.lock().unwrap().try_recv().unwrap().unwrap();
     assert!(r.vote_granted, "Should grant vote");
     assert!(
@@ -524,7 +522,7 @@ async fn test_handle_vote_request_grants_vote_resets_election_timer() {
         "precondition: timer must start out expired"
     );
 
-    let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let inbound_event = create_vote_request_event(1, 1, resp_tx);
 
@@ -574,7 +572,7 @@ async fn test_handle_vote_request_rejected_does_not_reset_timer() {
 
     let deadline_before = state.timer.next_deadline;
 
-    let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let inbound_event = create_vote_request_event(1, 1, resp_tx);
 
@@ -672,7 +670,7 @@ async fn test_handle_append_entries_persists_before_leader_discovered_notificati
         entries: vec![],
         leader_commit_index: 0,
     };
-    let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
 
     assert!(
@@ -720,7 +718,7 @@ async fn test_handle_vote_request_returns_error_on_handler_failure() {
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
     let term_before = state.current_term();
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let inbound_event = create_vote_request_event(1, 1, resp_tx);
 
@@ -731,7 +729,7 @@ async fn test_handle_vote_request_returns_error_on_handler_failure() {
             .is_err()
     );
 
-    let r = resp_rx.recv().await.unwrap().unwrap();
+    let r = resp_rx.await.unwrap().unwrap();
     assert!(!r.vote_granted, "Should reject on error");
     assert_eq!(state.current_term(), term_before, "Term unchanged");
 }
@@ -763,7 +761,7 @@ async fn test_handle_cluster_conf_metadata_request() {
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let inbound_event = InboundEvent::ClusterConf(MetadataRequest {}, resp_tx);
 
@@ -774,7 +772,7 @@ async fn test_handle_cluster_conf_metadata_request() {
             .is_ok()
     );
 
-    let m = resp_rx.recv().await.unwrap().unwrap();
+    let m = resp_rx.await.unwrap().unwrap();
     assert_eq!(m.nodes, vec![]);
 }
 
@@ -881,7 +879,7 @@ async fn test_handle_append_entries_success_from_new_leader() {
         entries: vec![],
         leader_commit_index: 0,
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
 
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
@@ -927,7 +925,7 @@ async fn test_handle_append_entries_success_from_new_leader() {
     state.handle_log_flushed(1, &context, &flush_tx).await;
 
     // Verify: Response with success=true
-    let response = resp_rx.recv().await.expect("should receive response").unwrap();
+    let response = resp_rx.await.expect("should receive response").unwrap();
     assert!(response.is_success(), "Response should indicate success");
 }
 
@@ -984,7 +982,7 @@ async fn test_handle_append_entries_response_reports_updated_term_not_stale_snap
         entries: vec![],
         leader_commit_index: 0,
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
@@ -998,7 +996,7 @@ async fn test_handle_append_entries_response_reports_updated_term_not_stale_snap
 
     // No claimed log entry in this batch, so RPO=0 withhold doesn't apply — response is
     // available immediately.
-    let response = resp_rx.recv().await.expect("should receive response").unwrap();
+    let response = resp_rx.await.expect("should receive response").unwrap();
     assert_eq!(
         response.term, new_leader_term,
         "AppendEntriesResponse must report the follower's just-updated term ({new_leader_term}), \
@@ -1053,7 +1051,7 @@ async fn test_handle_append_entries_rejects_stale_term() {
         entries: vec![],
         leader_commit_index: 0,
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
 
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
@@ -1081,7 +1079,7 @@ async fn test_handle_append_entries_rejects_stale_term() {
     );
 
     // Verify: Response with is_higher_term=true
-    let response = resp_rx.recv().await.expect("should receive response").unwrap();
+    let response = resp_rx.await.expect("should receive response").unwrap();
     assert!(
         response.is_higher_term(),
         "Response should indicate higher term"
@@ -1127,7 +1125,7 @@ async fn test_handle_append_entries_rejects_stale_term_does_not_reset_timer() {
         entries: vec![],
         leader_commit_index: 0,
     };
-    let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
@@ -1194,7 +1192,7 @@ async fn test_handle_append_entries_with_handler_error() {
         entries: vec![],
         leader_commit_index: 0,
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
 
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
@@ -1231,7 +1229,7 @@ async fn test_handle_append_entries_with_handler_error() {
     );
 
     // Verify: Response with success=false
-    let response = resp_rx.recv().await.expect("should receive response").unwrap();
+    let response = resp_rx.await.expect("should receive response").unwrap();
     assert!(!response.is_success(), "Response should indicate failure");
 }
 
@@ -1267,7 +1265,7 @@ async fn test_handle_client_write_request_redirects_to_leader() {
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
     state.shared_state().set_current_leader(2);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::propose(
         ClientWriteRequest {
             client_id: 1,
@@ -1282,7 +1280,7 @@ async fn test_handle_client_write_request_redirects_to_leader() {
     state.push_client_cmd(cmd, &context);
 
     // Verify: NOT_LEADER response, structured so the caller can redirect
-    let result = resp_rx.recv().await.expect("channel should not be closed");
+    let result = resp_rx.await.expect("channel should not be closed");
     match result {
         Ok(ClientResponse {
             error, leader_hint, ..
@@ -1378,12 +1376,12 @@ async fn test_scan_cmd_follower_rejects_with_not_leader() {
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Scan(Bytes::from("/services/"), resp_tx);
 
     state.push_client_cmd(cmd, &context);
 
-    let result = resp_rx.recv().await.expect("channel should not be closed");
+    let result = resp_rx.await.expect("channel should not be closed");
     match result {
         Ok(ClientResponse { error, .. }) => {
             assert_eq!(error, ErrorCode::NotLeader);
@@ -1422,14 +1420,14 @@ async fn test_handle_client_read_request_linearizable_redirects_to_leader() {
         keys: vec![],
     };
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
     // Action: Handle ClientReadRequest
     state.push_client_cmd(cmd, &context);
 
     // Verify: Response with NOT_LEADER error
-    let result = resp_rx.recv().await.expect("channel should not be closed");
+    let result = resp_rx.await.expect("channel should not be closed");
     match result {
         Ok(ClientResponse { error, .. }) => {
             assert_eq!(error, ErrorCode::NotLeader);
@@ -1478,14 +1476,14 @@ async fn test_handle_client_read_request_eventual_consistency_succeeds() {
         consistency_policy: Some(ReadConsistencyPolicy::EventualConsistency),
         keys: vec![],
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
     // Action: Handle ClientReadRequest
     state.push_client_cmd(cmd, &context);
 
     // Verify: Response with SUCCESS
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert_eq!(
         response.error,
         ErrorCode::Success,
@@ -1515,7 +1513,7 @@ async fn test_follower_eventual_read_reports_state_machine_failure_as_error() {
 
         let mut state =
             FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
-        let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         let cmd = ClientCmd::Read(
             ClientReadRequest {
                 client_id: 1,
@@ -1527,7 +1525,7 @@ async fn test_follower_eventual_read_reports_state_machine_failure_as_error() {
 
         state.push_client_cmd(cmd, &context);
 
-        let response = resp_rx.recv().await.unwrap().unwrap();
+        let response = resp_rx.await.unwrap().unwrap();
         assert_eq!(
             response.error, expected,
             "a failed read must be reported, not answered as an empty result"
@@ -1550,7 +1548,7 @@ async fn test_handle_join_cluster_rejects_on_follower() {
         node_role: NodeRole::Learner.into(),
         address: "127.0.0.1:9090".to_string(),
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::JoinCluster(request, resp_tx);
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
@@ -1564,7 +1562,7 @@ async fn test_handle_join_cluster_rejects_on_follower() {
     );
 
     // Verify: Response with PermissionDenied
-    let response = resp_rx.recv().await.expect("Should receive response");
+    let response = resp_rx.await.expect("Should receive response");
     assert!(response.is_err(), "Response should be error");
     let status = response.unwrap_err();
     assert_eq!(
@@ -1598,7 +1596,7 @@ async fn test_discover_leader_returns_unavailable_when_leader_unknown() {
         node_id: 2,
         requester_address: "127.0.0.1:9090".to_string(),
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::DiscoverLeader(request, resp_tx);
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
@@ -1606,7 +1604,7 @@ async fn test_discover_leader_returns_unavailable_when_leader_unknown() {
 
     assert!(result.is_ok(), "handle_inbound_event must not be fatal");
 
-    let response = resp_rx.recv().await.expect("Should receive response");
+    let response = resp_rx.await.expect("Should receive response");
     assert!(response.is_err());
     assert_eq!(
         response.unwrap_err().code(),
@@ -1660,7 +1658,7 @@ async fn test_discover_leader_returns_known_leader_address() {
         node_id: 2,
         requester_address: "127.0.0.1:9090".to_string(),
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let result = state
@@ -1672,7 +1670,7 @@ async fn test_discover_leader_returns_known_leader_address() {
         .await;
 
     assert!(result.is_ok());
-    let response = resp_rx.recv().await.expect("Should receive response").unwrap();
+    let response = resp_rx.await.expect("Should receive response").unwrap();
     assert_eq!(response.leader_id, 3);
     assert_eq!(response.leader_address, "10.0.0.3:50051");
     assert_eq!(
@@ -1706,7 +1704,7 @@ async fn test_discover_leader_returns_not_found_when_metadata_missing() {
         node_id: 2,
         requester_address: "127.0.0.1:9090".to_string(),
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let result = state
@@ -1718,7 +1716,7 @@ async fn test_discover_leader_returns_not_found_when_metadata_missing() {
         .await;
 
     assert!(result.is_ok());
-    let response = resp_rx.recv().await.expect("Should receive response");
+    let response = resp_rx.await.expect("Should receive response");
     assert_eq!(
         response.unwrap_err().code(),
         Code::NotFound,
@@ -2031,12 +2029,12 @@ mod handle_client_read_request {
             keys: vec![safe_kv_bytes(1)],
         };
 
-        let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
         state.push_client_cmd(cmd, &context);
 
-        let result = resp_rx.recv().await.expect("channel should not be closed");
+        let result = resp_rx.await.expect("channel should not be closed");
         match result {
             Ok(ClientResponse { error, .. }) => {
                 assert_eq!(
@@ -2085,12 +2083,12 @@ mod handle_client_read_request {
             keys: vec![safe_kv_bytes(1)],
         };
 
-        let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
         state.push_client_cmd(cmd, &context);
 
-        let result = resp_rx.recv().await.expect("channel should not be closed");
+        let result = resp_rx.await.expect("channel should not be closed");
         match result {
             Ok(ClientResponse { error, .. }) => {
                 assert_eq!(
@@ -2140,12 +2138,12 @@ mod handle_client_read_request {
             keys: vec![safe_kv_bytes(1)],
         };
 
-        let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
         state.push_client_cmd(cmd, &context);
 
-        let response = resp_rx.recv().await.unwrap().unwrap();
+        let response = resp_rx.await.unwrap().unwrap();
         assert_eq!(
             response.error,
             ErrorCode::Success,
@@ -2190,13 +2188,13 @@ mod handle_client_read_request {
             keys: vec![safe_kv_bytes(1)],
         };
 
-        let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
         state.push_client_cmd(cmd, &context);
 
         // Follower must serve successfully using server default (EventualConsistency)
-        let response = resp_rx.recv().await.unwrap().unwrap();
+        let response = resp_rx.await.unwrap().unwrap();
         assert_eq!(
             response.error,
             ErrorCode::Success,
@@ -2241,13 +2239,13 @@ mod handle_client_read_request {
             keys: vec![safe_kv_bytes(1)],
         };
 
-        let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
         state.push_client_cmd(cmd, &context);
 
         // Follower must reject: server default is LinearizableRead which requires leader
-        let result = resp_rx.recv().await.expect("channel should not be closed");
+        let result = resp_rx.await.expect("channel should not be closed");
         match result {
             Ok(ClientResponse { error, .. }) => {
                 assert_eq!(
@@ -2532,7 +2530,7 @@ async fn test_follower_rejects_strong_consistency_reads() {
 
     // Test 1: Lease read should be rejected
     {
-        let (response_tx, mut response_rx) = MaybeCloneOneshot::new();
+        let (response_tx, response_rx) = oneshot::channel();
         let read_req = ClientReadRequest {
             client_id: 1,
             keys: vec![bytes::Bytes::from("lease_key")],
@@ -2543,7 +2541,7 @@ async fn test_follower_rejects_strong_consistency_reads() {
 
         state.push_client_cmd(ClientCmd::Read(read_req, response_tx), &context);
 
-        let result = response_rx.recv().await;
+        let result = response_rx.await;
         let elapsed = start.elapsed();
 
         assert!(result.is_ok(), "Should receive response from Follower");
@@ -2569,7 +2567,7 @@ async fn test_follower_rejects_strong_consistency_reads() {
 
     // Test 2: Linearizable read should be rejected
     {
-        let (response_tx, mut response_rx) = MaybeCloneOneshot::new();
+        let (response_tx, response_rx) = oneshot::channel();
         let read_req = ClientReadRequest {
             client_id: 1,
             keys: vec![bytes::Bytes::from("linear_key")],
@@ -2580,7 +2578,7 @@ async fn test_follower_rejects_strong_consistency_reads() {
 
         state.push_client_cmd(ClientCmd::Read(read_req, response_tx), &context);
 
-        let result = response_rx.recv().await;
+        let result = response_rx.await;
         let elapsed = start.elapsed();
 
         assert!(result.is_ok(), "Should receive response from Follower");
@@ -2652,7 +2650,7 @@ async fn test_follower_withholds_ack_until_durable() {
         entries: vec![],
         leader_commit_index: 0,
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_request, vec![resp_tx]);
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
@@ -2723,7 +2721,7 @@ async fn test_multiple_requests_at_same_threshold_all_receive_response() {
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     // First request lands on threshold=5 and gets withheld.
-    let (resp_tx1, mut resp_rx1) = MaybeCloneOneshot::new();
+    let (resp_tx1, mut resp_rx1) = oneshot::channel();
     state
         .handle_inbound_event(
             InboundEvent::AppendEntries(append_request.clone(), vec![resp_tx1]),
@@ -2734,7 +2732,7 @@ async fn test_multiple_requests_at_same_threshold_all_receive_response() {
         .unwrap();
 
     // A second, independent request (e.g. leader retry) also claims index 5.
-    let (resp_tx2, mut resp_rx2) = MaybeCloneOneshot::new();
+    let (resp_tx2, mut resp_rx2) = oneshot::channel();
     state
         .handle_inbound_event(
             InboundEvent::AppendEntries(append_request, vec![resp_tx2]),
@@ -2823,7 +2821,7 @@ async fn test_newer_term_request_on_same_index_is_not_failed_by_stale_pending_ac
     };
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
-    let (tx_old, mut rx_old) = MaybeCloneOneshot::new();
+    let (tx_old, mut rx_old) = oneshot::channel();
     state
         .handle_inbound_event(
             InboundEvent::AppendEntries(request(2), vec![tx_old]),
@@ -2835,7 +2833,7 @@ async fn test_newer_term_request_on_same_index_is_not_failed_by_stale_pending_ac
 
     // A new leader takes over at term 3 before index 5 is durable. The term bump
     // must come from the request itself (via `commit_hard_state`), as in production.
-    let (tx_new, mut rx_new) = MaybeCloneOneshot::new();
+    let (tx_new, mut rx_new) = oneshot::channel();
     state
         .handle_inbound_event(
             InboundEvent::AppendEntries(request(3), vec![tx_new]),
@@ -2891,7 +2889,7 @@ async fn test_follower_acks_immediately_for_heartbeat() {
         entries: vec![],
         leader_commit_index: 0,
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_request, vec![resp_tx]);
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
@@ -2945,7 +2943,7 @@ async fn test_follower_commit_index_and_ack_both_sent_immediately() {
         entries: vec![],
         leader_commit_index: new_commit,
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_request, vec![resp_tx]);
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
@@ -3032,7 +3030,7 @@ async fn test_follower_install_snapshot_reports_success_when_apply_succeeds() {
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (tx, rx) = mpsc::channel(32);
     tx.send(SnapshotChunk {
@@ -3052,7 +3050,7 @@ async fn test_follower_install_snapshot_reports_success_when_apply_succeeds() {
         .await
         .unwrap();
 
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s")
         .expect("recv must not fail")
@@ -3102,7 +3100,7 @@ async fn test_follower_install_snapshot_announces_the_leader_it_learns_from_the_
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), Some(restored), None);
 
-    let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
     let (tx, rx) = mpsc::channel(32);
     tx.send(SnapshotChunk {
@@ -3195,7 +3193,7 @@ async fn test_follower_install_snapshot_rearms_timer_and_guard_after_a_long_tran
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
 
-    let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (tx, rx) = mpsc::channel(32);
     tx.send(SnapshotChunk {
@@ -3256,7 +3254,7 @@ async fn test_follower_rejects_install_snapshot_from_stale_leader_term() {
     let higher_term = 5;
     state.shared_state_mut().update_current_term(higher_term);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (tx, rx) = mpsc::channel(32);
     tx.send(SnapshotChunk {
@@ -3277,7 +3275,7 @@ async fn test_follower_rejects_install_snapshot_from_stale_leader_term() {
         .await
         .unwrap();
 
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s")
         .expect("recv must not fail")
@@ -3343,7 +3341,7 @@ async fn test_follower_install_snapshot_purges_to_snapshot_boundary_on_success()
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (tx, rx) = mpsc::channel(32);
     tx.send(SnapshotChunk {
@@ -3363,7 +3361,7 @@ async fn test_follower_install_snapshot_purges_to_snapshot_boundary_on_success()
         .await
         .unwrap();
 
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s");
     // mock drop verifies purge_logs_up_to was called exactly once with expected_boundary
@@ -3417,7 +3415,7 @@ async fn test_follower_install_snapshot_advances_commit_index_to_boundary() {
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
     state.update_commit_index(10).unwrap();
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (tx, rx) = mpsc::channel(32);
     tx.send(SnapshotChunk {
@@ -3437,7 +3435,7 @@ async fn test_follower_install_snapshot_advances_commit_index_to_boundary() {
         .await
         .unwrap();
 
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s");
 
@@ -3496,7 +3494,7 @@ async fn test_follower_install_snapshot_reports_failure_when_apply_fails_after_t
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     // Follower absorbs the error and continues (does not propagate)
@@ -3517,7 +3515,7 @@ async fn test_follower_install_snapshot_reports_failure_when_apply_fails_after_t
         )
         .await;
 
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s")
         .expect("recv must not fail")
@@ -3565,7 +3563,7 @@ async fn test_follower_install_snapshot_fatal_error_propagates() {
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let (tx, rx) = mpsc::channel(32);
@@ -3587,7 +3585,7 @@ async fn test_follower_install_snapshot_fatal_error_propagates() {
         .await;
 
     // The leader still gets a failure response before the error propagates.
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s");
 
@@ -3640,7 +3638,7 @@ async fn test_follower_install_snapshot_does_not_reply_before_worker_responds() 
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (chunk_tx, chunk_rx) = mpsc::channel(32);
     chunk_tx
@@ -3672,7 +3670,7 @@ async fn test_follower_install_snapshot_does_not_reply_before_worker_responds() 
 
     // Release the fake Worker — only now should the reply follow.
     let _ = release_tx.send(());
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s")
         .expect("recv must not fail")
@@ -3716,7 +3714,7 @@ async fn test_follower_install_snapshot_channel_closed_does_not_panic() {
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (chunk_tx, chunk_rx) = mpsc::channel(32);
     chunk_tx
@@ -3738,7 +3736,7 @@ async fn test_follower_install_snapshot_channel_closed_does_not_panic() {
         )
         .await;
 
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s")
         .expect("recv must not fail")
@@ -3782,7 +3780,7 @@ async fn test_follower_install_snapshot_does_not_purge_on_apply_failure() {
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (chunk_tx, chunk_rx) = mpsc::channel(32);
     chunk_tx
@@ -3803,7 +3801,7 @@ async fn test_follower_install_snapshot_does_not_purge_on_apply_failure() {
         )
         .await;
 
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv()).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx).await;
     // mock drop verifies execute_purge was never called
 }
 
@@ -3829,7 +3827,7 @@ async fn test_follower_install_snapshot_replies_before_returning_when_stream_clo
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (tx, rx) = mpsc::channel::<SnapshotChunk>(32);
     drop(tx); // stream closes before any chunk arrives
@@ -3848,7 +3846,7 @@ async fn test_follower_install_snapshot_replies_before_returning_when_stream_clo
          must not propagate an error"
     );
 
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s")
         .expect("recv must not fail")
@@ -3894,7 +3892,7 @@ async fn test_follower_install_snapshot_non_fatal_apply_error_does_not_propagate
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (tx, rx) = mpsc::channel(32);
     tx.send(SnapshotChunk {
@@ -3919,7 +3917,7 @@ async fn test_follower_install_snapshot_non_fatal_apply_error_does_not_propagate
         "a non-fatal apply error must be absorbed (warn + continue), not propagated"
     );
 
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv()).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx).await;
 }
 
 /// Regression/pin test (PR #442 review, point C): a non-fatal `prepare_snapshot_stream`
@@ -3945,7 +3943,7 @@ async fn test_follower_install_snapshot_stream_prepare_failure_does_not_propagat
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (tx, rx) = mpsc::channel(32);
     tx.send(SnapshotChunk {
@@ -3970,7 +3968,7 @@ async fn test_follower_install_snapshot_stream_prepare_failure_does_not_propagat
         "a non-fatal prepare_snapshot_stream failure must not propagate an error"
     );
 
-    let response = tokio::time::timeout(std::time::Duration::from_secs(2), resp_rx.recv())
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), &mut resp_rx)
         .await
         .expect("response must arrive within 2s")
         .expect("recv must not fail")
@@ -4024,7 +4022,7 @@ async fn test_follower_cluster_conf_always_exposes_current_leader() {
     // Simulate: follower learned about leader 3 via AppendEntries (leader already past noop)
     state.shared_state.set_current_leader(3);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     assert!(
         state
@@ -4036,7 +4034,7 @@ async fn test_follower_cluster_conf_always_exposes_current_leader() {
             .await
             .is_ok()
     );
-    let m = resp_rx.recv().await.unwrap().unwrap();
+    let m = resp_rx.await.unwrap().unwrap();
     assert_eq!(
         m.current_leader_id,
         Some(3),
@@ -4170,7 +4168,7 @@ async fn follower_hears_leader(
         entries: vec![],
         leader_commit_index: 0,
     };
-    let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     state
         .handle_inbound_event(
             InboundEvent::AppendEntries(request, vec![resp_tx]),
@@ -4188,7 +4186,7 @@ async fn send_vote_request(
     term: u64,
     candidate_id: u32,
 ) -> VoteResponse {
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     state
         .handle_inbound_event(
@@ -4198,7 +4196,7 @@ async fn send_vote_request(
         )
         .await
         .unwrap();
-    resp_rx.recv().await.unwrap().unwrap()
+    resp_rx.await.unwrap().unwrap()
 }
 
 fn grant_update(
@@ -4368,7 +4366,7 @@ async fn send_pre_vote_request(
     term: u64,
     candidate_id: u32,
 ) -> VoteResponse {
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     state
         .handle_inbound_event(
@@ -4386,7 +4384,7 @@ async fn send_pre_vote_request(
         )
         .await
         .unwrap();
-    resp_rx.recv().await.unwrap().unwrap()
+    resp_rx.await.unwrap().unwrap()
 }
 
 /// An election mock that expects exactly one PreVote and records the `leader_active` it got.
@@ -4613,7 +4611,7 @@ async fn test_handle_client_propose_redirects_to_leader() {
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
     state.shared_state().set_current_leader(2);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::propose(
         ClientWriteRequest {
             client_id: 1,
@@ -4625,7 +4623,7 @@ async fn test_handle_client_propose_redirects_to_leader() {
     );
     state.push_client_cmd(cmd, &context);
 
-    let result = resp_rx.recv().await.expect("channel should not be closed");
+    let result = resp_rx.await.expect("channel should not be closed");
     assert_eq!(result.expect("Ok response").error, ErrorCode::NotLeader);
 }
 
@@ -4714,7 +4712,7 @@ async fn push_snapshot(
     crate::Result<()>,
     Option<d_engine_proto::server::storage::SnapshotResponse>,
 ) {
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (tx, rx) = mpsc::channel(32);
     tx.send(SnapshotChunk {
@@ -4733,7 +4731,7 @@ async fn push_snapshot(
             internal_event_tx,
         )
         .await;
-    let response = tokio::time::timeout(std::time::Duration::from_millis(500), resp_rx.recv())
+    let response = tokio::time::timeout(std::time::Duration::from_millis(500), &mut resp_rx)
         .await
         .ok()
         .and_then(|r| r.ok())

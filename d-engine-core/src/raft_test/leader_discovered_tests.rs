@@ -13,6 +13,7 @@
 //! - Event deduplication and watch channel behavior
 //! - InternalEvent::LeaderDiscovered creation and serialization
 
+use tokio::sync::oneshot;
 use tokio::sync::watch;
 
 use crate::InternalEvent;
@@ -221,8 +222,6 @@ async fn test_restarted_candidate_stepping_down_to_its_leader_announces_it() {
     use crate::InboundEvent;
     use crate::MockReplicationCore;
     use crate::RaftRole;
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    use crate::maybe_clone_oneshot::RaftOneshot;
     use crate::raft_role::follower_state::FollowerState;
     use crate::test_utils::node_config;
 
@@ -273,7 +272,7 @@ async fn test_restarted_candidate_stepping_down_to_its_leader_announces_it() {
     );
 
     // Leader 3's heartbeat arrives (same term).
-    let (tx, _rx) = MaybeCloneOneshot::new();
+    let (tx, _rx) = oneshot::channel();
     raft.buffered_inbound_event.push_back(InboundEvent::AppendEntries(
         AppendEntriesRequest {
             term: 3,

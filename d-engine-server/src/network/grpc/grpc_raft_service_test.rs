@@ -2,15 +2,12 @@ use std::time::Duration;
 
 use d_engine_core::AppendResponseWithUpdates;
 use d_engine_core::InternalEvent;
-use d_engine_core::MaybeCloneOneshot;
-use d_engine_core::MaybeCloneOneshotReceiver;
 use d_engine_core::MockElectionCore;
 use d_engine_core::MockMembership;
 use d_engine_core::MockRaftLog;
 use d_engine_core::MockReplicationCore;
 use d_engine_core::MockTypeConfig;
 use d_engine_core::RaftNodeConfig;
-use d_engine_core::RaftOneshot;
 use d_engine_core::convert::safe_kv_bytes;
 use d_engine_proto::client::ClientReadRequest;
 use d_engine_proto::client::ClientWriteRequest;
@@ -30,6 +27,7 @@ use d_engine_proto::server::replication::AppendEntriesRequest;
 use d_engine_proto::server::replication::AppendEntriesResponse;
 use d_engine_proto::server::replication::raft_replication_service_server::RaftReplicationService;
 use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 use tokio::sync::watch;
 use tokio::time;
 use tonic::Code;
@@ -611,9 +609,8 @@ async fn test_handle_client_scan_not_leader_carries_leader_hint_in_metadata() {
 #[tokio::test]
 async fn test_ordered_forwarder_head_of_line_blocking() {
     let (out_tx, mut out_rx) = mpsc::channel::<Result<AppendEntriesResponse, tonic::Status>>(128);
-    let (ordered_tx, mut ordered_rx) = mpsc::channel::<
-        MaybeCloneOneshotReceiver<Result<AppendEntriesResponse, tonic::Status>>,
-    >(128);
+    let (ordered_tx, mut ordered_rx) =
+        mpsc::channel::<oneshot::Receiver<Result<AppendEntriesResponse, tonic::Status>>>(128);
 
     // Mirrors grpc_raft_service.rs's forwarder loop.
     tokio::spawn(async move {
@@ -630,12 +627,12 @@ async fn test_ordered_forwarder_head_of_line_blocking() {
     });
 
     // First item: never resolved — stands in for a response withheld pending durable_index.
-    let (_stuck_tx, stuck_rx) = MaybeCloneOneshot::new();
+    let (_stuck_tx, stuck_rx) = oneshot::channel();
     ordered_tx.send(stuck_rx).await.unwrap();
 
     // Second item: already resolved — stands in for an unrelated, ready-to-send response
     // (e.g. a heartbeat) that arrived right after.
-    let (ready_tx, ready_rx) = MaybeCloneOneshot::new();
+    let (ready_tx, ready_rx) = oneshot::channel();
     ordered_tx.send(ready_rx).await.unwrap();
     ready_tx.send(Ok(AppendEntriesResponse::success(1, 1, None))).unwrap();
 

@@ -20,6 +20,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use tokio::sync::oneshot;
 
 use bytes::Bytes;
 use d_engine_proto::common::Entry;
@@ -1619,8 +1620,6 @@ async fn test_commit_advanced_by_inbound_append_entries_is_delivered_in_the_same
     use crate::AppendResponseWithUpdates;
     use crate::InboundEvent;
     use crate::MockReplicationCore;
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    use crate::maybe_clone_oneshot::RaftOneshot;
 
     let new_commit = 5;
     let mut parts = build_parts(log_entries(None), 0, false);
@@ -1655,7 +1654,7 @@ async fn test_commit_advanced_by_inbound_append_entries_is_delivered_in_the_same
     let _loop = tokio::spawn(async move { raft.run().await });
 
     let append_entries = || {
-        let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, _resp_rx) = oneshot::channel();
         InboundEvent::AppendEntries(
             AppendEntriesRequest {
                 term: 1,

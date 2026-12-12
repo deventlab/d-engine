@@ -25,10 +25,9 @@ use crate::InternalEvent;
 use crate::MockElectionCore;
 use crate::MockReplicationCore;
 use crate::StateUpdate;
-use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::mock_entries;
 use crate::test_utils::MockBuilder;
+use tokio::sync::oneshot;
 
 // -----------------------------------------------------------------------
 // Helpers
@@ -60,7 +59,7 @@ fn make_request(
 }
 
 fn make_ae_event(req: AppendEntriesRequest) -> InboundEvent {
-    let (tx, _rx) = MaybeCloneOneshot::new();
+    let (tx, _rx) = oneshot::channel();
     InboundEvent::AppendEntries(req, vec![tx])
 }
 
@@ -72,7 +71,7 @@ fn make_fatal_event() -> InternalEvent {
 }
 
 fn make_vr_event() -> InboundEvent {
-    let (tx, _rx) = MaybeCloneOneshot::new();
+    let (tx, _rx) = oneshot::channel();
     InboundEvent::ReceiveVoteRequest(
         VoteRequest {
             term: 1,
@@ -316,8 +315,8 @@ async fn test_shutdown_drops_pending_events_without_responding() {
     let (graceful_tx, graceful_rx) = watch::channel(());
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
-    let (tx1, rx1) = MaybeCloneOneshot::new();
-    let (tx2, rx2) = MaybeCloneOneshot::new();
+    let (tx1, rx1) = oneshot::channel();
+    let (tx2, rx2) = oneshot::channel();
     let mut queue = VecDeque::new();
     queue.push_back(InboundEvent::AppendEntries(
         make_request(5, 9, 5, 1),
@@ -450,7 +449,7 @@ async fn test_read_queued_during_snapshot_install_is_answered_from_new_state() {
         .await
         .unwrap();
     drop(chunk_tx);
-    let (install_resp_tx, _install_resp_rx) = MaybeCloneOneshot::new();
+    let (install_resp_tx, _install_resp_rx) = oneshot::channel();
     event_tx
         .send(InboundEvent::InstallSnapshotChunk(
             chunk_rx,
@@ -461,7 +460,7 @@ async fn test_read_queued_during_snapshot_install_is_answered_from_new_state() {
     install_started_rx.await.expect("the install must reach the worker");
 
     // A read arrives while the install is running.
-    let (read_tx, mut read_rx) = MaybeCloneOneshot::new();
+    let (read_tx, mut read_rx) = oneshot::channel();
     cmd_tx
         .send(ClientCmd::Read(
             ClientReadRequest {
@@ -475,11 +474,11 @@ async fn test_read_queued_during_snapshot_install_is_answered_from_new_state() {
         .unwrap();
 
     assert!(
-        tokio::time::timeout(INSTALL_TIME / 4, read_rx.recv()).await.is_err(),
+        tokio::time::timeout(INSTALL_TIME / 4, &mut read_rx).await.is_err(),
         "the read must wait behind the install, not be answered from the old state"
     );
 
-    let response = tokio::time::timeout(Duration::from_secs(5), read_rx.recv())
+    let response = tokio::time::timeout(Duration::from_secs(5), &mut read_rx)
         .await
         .expect("the queued read must be answered once the install is done")
         .expect("the response channel must stay open")

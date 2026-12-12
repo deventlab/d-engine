@@ -22,8 +22,6 @@ use std::time::Duration;
 use bytes::Bytes;
 use d_engine_core::BatchOp;
 use d_engine_core::InboundEvent;
-use d_engine_core::MaybeCloneOneshot;
-use d_engine_core::RaftOneshot;
 use d_engine_core::client::ClientApi;
 use d_engine_core::client::ClientApiError;
 use d_engine_core::client::ClientApiResult;
@@ -35,6 +33,7 @@ use d_engine_core::types::ScanResults;
 #[cfg(feature = "watch")]
 use d_engine_core::watch::WatchRegistry;
 use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 
 pub(crate) use super::read_handle::channel_closed_error;
 pub(crate) use super::read_handle::server_error;
@@ -117,7 +116,7 @@ impl EmbeddedClient {
             })),
         };
 
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
 
         self.read_handle
             .cmd_tx
@@ -286,7 +285,7 @@ impl EmbeddedClient {
             })),
         };
 
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
 
         self.read_handle
             .cmd_tx
@@ -502,7 +501,7 @@ impl EmbeddedClient {
         &self,
         prefix: impl AsRef<[u8]>,
     ) -> ClientApiResult<ScanResults> {
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
 
         self.read_handle
             .cmd_tx
@@ -543,7 +542,7 @@ impl EmbeddedClient {
     ) -> ClientApiResult<d_engine_proto::server::cluster::ClusterMembership> {
         let request = d_engine_proto::server::cluster::MetadataRequest {};
 
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
 
         self.event_tx
             .send(InboundEvent::ClusterConf(request, resp_tx))
@@ -610,7 +609,7 @@ impl ClientApi for EmbeddedClient {
             })),
         };
 
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
 
         self.read_handle
             .cmd_tx
@@ -675,7 +674,7 @@ impl ClientApi for EmbeddedClient {
             )),
         };
 
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
 
         self.read_handle
             .cmd_tx

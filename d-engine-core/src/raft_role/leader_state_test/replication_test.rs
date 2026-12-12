@@ -27,7 +27,6 @@ use tonic::Status;
 use tracing_test::traced_test;
 
 use crate::Error;
-use crate::MaybeCloneOneshot;
 use crate::MockMembership;
 use crate::MockRaftLog;
 use crate::MockReplicationCore;
@@ -36,13 +35,13 @@ use crate::RaftContext;
 use crate::RaftRequestWithSignal;
 use crate::client::ClientResponse;
 use crate::event::InternalEvent;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::raft_role::leader_state::LeaderState;
 use crate::role_state::PeerReplicationState;
 use crate::role_state::RaftRoleState;
 use crate::test_utils::mock::MockBuilder;
 use crate::test_utils::mock::MockTypeConfig;
 use crate::test_utils::mock::mock_raft_context;
+use tokio::sync::oneshot;
 
 // ============================================================================
 // Test Helper Structures and Functions
@@ -121,9 +120,7 @@ async fn setup_process_batch_test_context(
 
 type ClientResponseResult = std::result::Result<ClientResponse, Status>;
 
-fn mock_request(
-    sender: crate::MaybeCloneOneshotSender<ClientResponseResult>
-) -> RaftRequestWithSignal {
+fn mock_request(sender: oneshot::Sender<ClientResponseResult>) -> RaftRequestWithSignal {
     RaftRequestWithSignal {
         id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads: vec![EntryPayload::command(Bytes::from_static(b"cmd"))],
@@ -195,9 +192,8 @@ async fn test_process_batch_quorum_achieved() {
     context.raft_context.storage.raft_log = Arc::new(raft_log);
 
     // Prepare batch of 2 requests
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (tx1, rx1) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
-    let (tx2, rx2) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx1, rx1) = oneshot::channel();
+    let (tx2, rx2) = oneshot::channel();
     let batch = VecDeque::from(vec![mock_request(tx1), mock_request(tx2)]);
     let receivers = vec![rx1, rx2];
 
@@ -221,8 +217,8 @@ async fn test_process_batch_quorum_achieved() {
     assert_eq!(context.state.shared_state().commit_index, 6);
 
     // Verify client responses
-    for mut rx in receivers {
-        let response = rx.recv().await.unwrap().unwrap();
+    for rx in receivers {
+        let response = rx.await.unwrap().unwrap();
         assert!(response.is_write_success());
     }
 }
@@ -265,9 +261,8 @@ async fn test_process_batch_quorum_failed_verifiable() {
     raft_log.expect_last_entry_id().returning(|| 4);
     context.raft_context.storage.raft_log = Arc::new(raft_log);
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (tx1, mut rx1) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
-    let (tx2, mut rx2) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx1, mut rx1) = oneshot::channel();
+    let (tx2, mut rx2) = oneshot::channel();
     let batch = VecDeque::from(vec![mock_request(tx1), mock_request(tx2)]);
     let result = context
         .state
@@ -326,9 +321,8 @@ async fn test_process_batch_quorum_non_verifiable_failure() {
     raft_log.expect_last_entry_id().returning(|| 4);
     context.raft_context.storage.raft_log = Arc::new(raft_log);
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (tx1, mut rx1) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
-    let (tx2, mut rx2) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx1, mut rx1) = oneshot::channel();
+    let (tx2, mut rx2) = oneshot::channel();
     let batch = VecDeque::from(vec![mock_request(tx1), mock_request(tx2)]);
 
     let result = context
@@ -381,8 +375,7 @@ async fn test_process_batch_higher_term() {
     raft_log.expect_save_hard_state().returning(|_| Ok(()));
     context.raft_context.storage.raft_log = Arc::new(raft_log);
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (tx1, mut rx1) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx1, rx1) = oneshot::channel();
     let batch = VecDeque::from(vec![mock_request(tx1)]);
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
 
@@ -417,7 +410,7 @@ async fn test_process_batch_higher_term() {
     ));
 
     // Pending write receives TermOutdated error
-    let response = rx1.recv().await.unwrap().unwrap();
+    let response = rx1.await.unwrap().unwrap();
     assert!(response.is_term_outdated());
 }
 
@@ -456,8 +449,7 @@ async fn test_process_batch_partial_timeouts() {
     raft_log.expect_last_entry_id().returning(|| 4);
     context.raft_context.storage.raft_log = Arc::new(raft_log);
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (tx1, mut rx1) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx1, mut rx1) = oneshot::channel();
     let batch = VecDeque::from(vec![mock_request(tx1)]);
     let result = context
         .state
@@ -507,8 +499,7 @@ async fn test_process_batch_all_timeout() {
     raft_log.expect_last_entry_id().returning(|| 4);
     context.raft_context.storage.raft_log = Arc::new(raft_log);
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (tx1, mut rx1) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx1, mut rx1) = oneshot::channel();
     let batch = VecDeque::from(vec![mock_request(tx1)]);
     let result = context
         .state
@@ -558,8 +549,7 @@ async fn test_process_batch_fatal_error() {
     raft_log.expect_last_entry_id().returning(|| 4);
     context.raft_context.storage.raft_log = Arc::new(raft_log);
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (tx1, mut rx1) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx1, rx1) = oneshot::channel();
     let batch = VecDeque::from(vec![mock_request(tx1)]);
     let result = context
         .state
@@ -568,7 +558,7 @@ async fn test_process_batch_fatal_error() {
 
     assert!(result.is_err());
 
-    let response = rx1.recv().await.unwrap().unwrap();
+    let response = rx1.await.unwrap().unwrap();
     assert!(response.is_propose_failure());
 }
 
@@ -700,7 +690,7 @@ async fn test_single_node_cluster_commit_index() {
         .returning(move || last_entry_id_clone.load(Ordering::Relaxed));
     context.raft_context.storage.raft_log = Arc::new(raft_log);
 
-    let (tx1, rx1) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx1, rx1) = oneshot::channel();
     let batch = VecDeque::from(vec![mock_request(tx1)]);
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
@@ -724,8 +714,8 @@ async fn test_single_node_cluster_commit_index() {
         "Single-node: commit_index should advance to last_entry_id after LogFlushed"
     );
 
-    let mut rx = rx1;
-    let response = rx.recv().await.unwrap().unwrap();
+    let rx = rx1;
+    let response = rx.await.unwrap().unwrap();
     assert!(response.is_write_success());
 }
 
@@ -767,8 +757,7 @@ async fn test_multi_node_cluster_empty_peer_updates_commit_index() {
     raft_log.expect_last_entry_id().returning(|| 9);
     context.raft_context.storage.raft_log = Arc::new(raft_log);
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (tx1, rx1) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx1, rx1) = oneshot::channel();
     let batch = VecDeque::from(vec![mock_request(tx1)]);
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
 
@@ -849,9 +838,8 @@ async fn test_multi_node_cluster_with_peer_updates_commit_index() {
     raft_log.expect_calculate_majority_matched_index().returning(|_, _, _| Some(6));
     context.raft_context.storage.raft_log = Arc::new(raft_log);
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (tx1, rx1) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
-    let (tx2, rx2) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx1, rx1) = oneshot::channel();
+    let (tx2, rx2) = oneshot::channel();
     let batch = VecDeque::from(vec![mock_request(tx1), mock_request(tx2)]);
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
@@ -875,12 +863,12 @@ async fn test_multi_node_cluster_with_peer_updates_commit_index() {
 
     assert_eq!(context.state.shared_state().commit_index, 6);
 
-    let mut rx = rx1;
-    let response = rx.recv().await.unwrap().unwrap();
+    let rx = rx1;
+    let response = rx.await.unwrap().unwrap();
     assert!(response.is_write_success());
 
-    let mut rx = rx2;
-    let response = rx.recv().await.unwrap().unwrap();
+    let rx = rx2;
+    let response = rx.await.unwrap().unwrap();
     assert!(response.is_write_success());
 }
 
@@ -945,7 +933,7 @@ async fn test_verify_internal_quorum_success() {
     state.init_cluster_metadata(&raft_context.membership).await.unwrap();
     assert!(state.cluster_metadata.single_voter);
 
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
         id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads,
@@ -966,7 +954,7 @@ async fn test_verify_internal_quorum_success() {
     assert_eq!(state.shared_state().commit_index, 5);
 
     // Response received: write_success
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert!(response.is_write_success());
 }
 
@@ -1012,7 +1000,7 @@ async fn test_verify_internal_quorum_verifiable_failure() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, raft_context.node_config());
 
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
         id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads,
@@ -1104,7 +1092,7 @@ async fn test_verify_internal_quorum_non_verifiable_failure() {
     let mut state = LeaderState::<MockTypeConfig>::new(1, raft_context.node_config());
     state.init_cluster_metadata(&raft_context.membership).await.unwrap();
 
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
         id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads,
@@ -1165,7 +1153,7 @@ async fn test_verify_internal_quorum_partial_timeouts() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, raft_context.node_config());
 
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
         id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads,
@@ -1223,7 +1211,7 @@ async fn test_verify_internal_quorum_all_timeouts() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, raft_context.node_config());
 
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
         id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads,
@@ -1289,7 +1277,7 @@ async fn test_verify_internal_quorum_higher_term() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, raft_context.node_config());
 
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
         id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads,
@@ -1320,7 +1308,7 @@ async fn test_verify_internal_quorum_higher_term() {
     ));
 
     // Pending write receives TermOutdated error
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert!(response.is_term_outdated());
 }
 
@@ -1364,7 +1352,7 @@ async fn test_verify_internal_quorum_critical_failure() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, raft_context.node_config());
 
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
         id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads,
@@ -1382,7 +1370,7 @@ async fn test_verify_internal_quorum_critical_failure() {
     ));
 
     // Client receives ProposeFailed immediately (sender notified in error path)
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert!(response.is_propose_failure());
 }
 
@@ -1432,7 +1420,7 @@ async fn test_execute_and_process_raft_rpc_multi_node_empty_peer_updates() {
     raft_log.expect_last_entry_id().returning(|| 10);
     context.raft_context.storage.raft_log = Arc::new(raft_log);
 
-    let (tx_write, rx_write) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx_write, rx_write) = oneshot::channel();
     let batch = VecDeque::from(vec![mock_request(tx_write)]);
 
     // Initialize the monotonic clock before process_batch so now_ms() returns > 0 when
@@ -1509,7 +1497,7 @@ async fn test_merge_batch_to_write_metadata_empty_payload_with_senders() {
     use crate::raft_role::leader_state::LeaderState;
 
     // Create a sender to simulate internal quorum check
-    let (tx, _rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx, _rx) = oneshot::channel();
 
     // Simulate verify_internal_quorum scenario: empty payload, non-empty sender
     let batch = vec![RaftRequestWithSignal {
@@ -2799,7 +2787,7 @@ async fn test_queued_reads_wait_for_a_real_quorum() {
         consistency_policy: Some(policy),
         keys: vec![safe_kv_bytes(1)],
     };
-    let (linearizable_tx, mut linearizable_rx) = MaybeCloneOneshot::new();
+    let (linearizable_tx, mut linearizable_rx) = oneshot::channel();
     let mut requests = VecDeque::new();
     requests.push_back((
         read(ReadConsistencyPolicy::LinearizableRead),
@@ -2812,7 +2800,7 @@ async fn test_queued_reads_wait_for_a_real_quorum() {
             requests,
         },
     );
-    let (lease_tx, mut lease_rx) = MaybeCloneOneshot::new();
+    let (lease_tx, mut lease_rx) = oneshot::channel();
     context.state.pending_lease_reads.push_back(PendingLeaseRead {
         request: read(ReadConsistencyPolicy::LeaseRead),
         sender: lease_tx,
@@ -2832,11 +2820,11 @@ async fn test_queued_reads_wait_for_a_real_quorum() {
         "2 of 5: lease read must wait"
     );
     assert!(
-        tokio::time::timeout(Duration::from_millis(20), linearizable_rx.recv())
+        tokio::time::timeout(Duration::from_millis(20), &mut linearizable_rx)
             .await
             .is_err()
     );
-    assert!(tokio::time::timeout(Duration::from_millis(20), lease_rx.recv()).await.is_err());
+    assert!(tokio::time::timeout(Duration::from_millis(20), &mut lease_rx).await.is_err());
 
     peer_answers_a_new_round(&mut context, 3).await;
 
@@ -2848,8 +2836,8 @@ async fn test_queued_reads_wait_for_a_real_quorum() {
         context.state.pending_lease_reads.is_empty(),
         "3 of 5: lease read is served"
     );
-    assert!(linearizable_rx.recv().await.unwrap().is_ok());
-    assert!(lease_rx.recv().await.unwrap().is_ok());
+    assert!(linearizable_rx.await.unwrap().is_ok());
+    assert!(lease_rx.await.unwrap().is_ok());
 }
 
 /// Learners never count toward the quorum, whatever they reply.

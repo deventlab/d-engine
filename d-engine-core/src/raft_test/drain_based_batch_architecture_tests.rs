@@ -24,9 +24,8 @@
 //! - I4: Performance validation (3 tests) - P1 performance targets
 //!
 
-use crate::RaftOneshot;
+use tokio::sync::oneshot;
 use crate::client::{ClientReadRequest, ClientWriteRequest, ReadConsistencyPolicy};
-use crate::maybe_clone_oneshot::MaybeCloneOneshot;
 use crate::{
     MockBuilder,
     buffers::BatchBuffer,
@@ -196,7 +195,7 @@ async fn test_p0_leader_single_command_drain_immediately() {
 
     // **Step 1**: Send single write command
 
-    let (response_tx, _response_rx) = MaybeCloneOneshot::new();
+    let (response_tx, _response_rx) = oneshot::channel();
     let write_cmd = WriteCommand {
         operation: Some(Operation::Insert(
             d_engine_proto::client::write_command::Insert {
@@ -300,7 +299,7 @@ async fn test_p0_leader_high_load_max_batch_cap() {
         for round in 0..ROUNDS {
             // Push exactly MAX_BATCH_SIZE commands (simulating drain loop cap)
             for i in 0..MAX_BATCH_SIZE {
-                let (response_tx, _response_rx) = MaybeCloneOneshot::new();
+                let (response_tx, _response_rx) = oneshot::channel();
                 let write_cmd = WriteCommand {
                     operation: Some(Operation::Insert(
                         d_engine_proto::client::write_command::Insert {
@@ -391,7 +390,7 @@ async fn test_p0_follower_eventual_read_local_processing() {
     assert!(matches!(raft.role, RaftRole::Follower(_)));
 
     // **Step 1**: Send Eventual read request to Follower
-    let (response_tx, mut response_rx) = MaybeCloneOneshot::new();
+    let (response_tx, mut response_rx) = oneshot::channel();
     let read_req = ClientReadRequest {
         client_id: 1,
         keys: vec![bytes::Bytes::from("test_key")],
@@ -457,7 +456,7 @@ async fn test_p0_follower_write_request_rejection() {
 
     // **Step 1**: Send write request to Follower
 
-    let (response_tx, mut response_rx) = MaybeCloneOneshot::new();
+    let (response_tx, mut response_rx) = oneshot::channel();
     let write_cmd = WriteCommand {
         operation: Some(Operation::Insert(
             d_engine_proto::client::write_command::Insert {
@@ -554,7 +553,7 @@ async fn test_p0_candidate_commands_handling() {
 
     // **Test 1**: Write request should be rejected
     {
-        let (response_tx, mut response_rx) = MaybeCloneOneshot::new();
+        let (response_tx, mut response_rx) = oneshot::channel();
         let write_cmd = WriteCommand {
             operation: Some(Operation::Insert(
                 d_engine_proto::client::write_command::Insert {
@@ -594,7 +593,7 @@ async fn test_p0_candidate_commands_handling() {
 
     // **Test 2**: Linear read should be rejected
     {
-        let (response_tx, mut response_rx) = MaybeCloneOneshot::new();
+        let (response_tx, mut response_rx) = oneshot::channel();
         let read_req = ClientReadRequest {
             client_id: 1,
             keys: vec![bytes::Bytes::from("linear_key")],
@@ -628,7 +627,7 @@ async fn test_p0_candidate_commands_handling() {
 
     // **Test 3**: Eventual read should succeed (new behavior)
     {
-        let (response_tx, mut response_rx) = MaybeCloneOneshot::new();
+        let (response_tx, mut response_rx) = oneshot::channel();
         let read_req = ClientReadRequest {
             client_id: 1,
             keys: vec![bytes::Bytes::from("eventual_key")],
@@ -736,7 +735,7 @@ async fn test_p1_medium_load_natural_batching() {
         batch_sizes.lock().unwrap().clear();
 
         for i in 0..TOTAL_COMMANDS {
-            let (response_tx, _response_rx) = MaybeCloneOneshot::new();
+            let (response_tx, _response_rx) = oneshot::channel();
             let write_cmd = WriteCommand {
                 operation: Some(Operation::Insert(
                     d_engine_proto::client::write_command::Insert {
@@ -841,7 +840,7 @@ async fn test_p1_mixed_workload_read_write_coexistence() {
     if let RaftRole::Leader(ref mut leader) = raft.role {
         // Send 10 write requests
         for i in 0..10 {
-            let (response_tx, _response_rx) = MaybeCloneOneshot::new();
+            let (response_tx, _response_rx) = oneshot::channel();
             let write_cmd = WriteCommand {
                 operation: Some(Operation::Insert(
                     d_engine_proto::client::write_command::Insert {
@@ -859,7 +858,7 @@ async fn test_p1_mixed_workload_read_write_coexistence() {
 
         // Send 5 Eventual read requests
         for i in 0..5 {
-            let (response_tx, _response_rx) = MaybeCloneOneshot::new();
+            let (response_tx, _response_rx) = oneshot::channel();
             let read_req = ClientReadRequest {
                 client_id: 1,
                 keys: vec![Bytes::from(format!("read_key_{i}"))],
@@ -871,7 +870,7 @@ async fn test_p1_mixed_workload_read_write_coexistence() {
 
         // Send 5 Lease read requests (simpler than LinearizableRead)
         for i in 0..5 {
-            let (response_tx, _response_rx) = MaybeCloneOneshot::new();
+            let (response_tx, _response_rx) = oneshot::channel();
             let read_req = ClientReadRequest {
                 client_id: 1,
                 keys: vec![Bytes::from(format!("lease_key_{i}"))],
@@ -947,7 +946,7 @@ async fn test_p1_burst_load_recovery_after_spike() {
         // **Step 1**: Burst load - 200 commands rapidly
         const BURST_SIZE: usize = 200;
         for i in 0..BURST_SIZE {
-            let (response_tx, _response_rx) = MaybeCloneOneshot::new();
+            let (response_tx, _response_rx) = oneshot::channel();
             let write_cmd = WriteCommand {
                 operation: Some(Operation::Insert(
                     d_engine_proto::client::write_command::Insert {
@@ -978,7 +977,7 @@ async fn test_p1_burst_load_recovery_after_spike() {
         // **Step 3**: Trickle load - 10 commands with spacing
         const TRICKLE_SIZE: usize = 10;
         for i in 0..TRICKLE_SIZE {
-            let (response_tx, _response_rx) = MaybeCloneOneshot::new();
+            let (response_tx, _response_rx) = oneshot::channel();
             let write_cmd = WriteCommand {
                 operation: Some(Operation::Insert(
                     d_engine_proto::client::write_command::Insert {

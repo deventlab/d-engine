@@ -2,13 +2,12 @@ use d_engine_proto::common::EntryPayload;
 use tonic::Status;
 
 use super::propose_batch_buffer::ProposeBatchBuffer;
-use crate::MaybeCloneOneshot;
-use crate::RaftOneshot;
 use crate::client::ClientResponse;
+use tokio::sync::oneshot;
 
 // Helper: create a dummy sender, discarding the receiver.
-fn make_sender() -> crate::MaybeCloneOneshotSender<Result<ClientResponse, Status>> {
-    let (tx, _rx) = MaybeCloneOneshot::new();
+fn make_sender() -> oneshot::Sender<Result<ClientResponse, Status>> {
+    let (tx, _rx) = oneshot::channel();
     tx
 }
 

@@ -57,7 +57,6 @@ pub mod config;
 mod election;
 mod errors;
 mod event;
-mod maybe_clone_oneshot;
 mod membership;
 mod network;
 mod purge;
@@ -87,8 +86,6 @@ pub use election::*;
 pub use errors::*;
 #[doc(hidden)]
 pub use event::*;
-#[doc(hidden)]
-pub use maybe_clone_oneshot::*;
 // Stable extension points — types developers need when implementing custom
 // storage engines, state machines, or transport layers.
 pub use membership::Membership;
@@ -122,9 +119,6 @@ pub use type_config::*;
 pub use utils::*;
 #[cfg(feature = "watch")]
 pub use watch::*;
-
-#[cfg(test)]
-mod maybe_clone_oneshot_test;
 
 #[cfg(test)]
 mod errors_test;

@@ -7,15 +7,14 @@ use tokio::sync::watch;
 
 use crate::ClientCmd;
 use crate::InternalEvent;
-use crate::MaybeCloneOneshot;
 use crate::MockBuilder;
-use crate::RaftOneshot;
 use crate::RaftRole;
 use crate::client::ClientResponse;
 use crate::client::ClientWriteRequest;
 use crate::client::ErrorCode;
 use crate::raft_role::role_state::RaftRoleState;
 use crate::test_utils::mock::mock_membership;
+use tokio::sync::oneshot;
 
 // ============================================================================
 // Role-Specific Behavior Tests
@@ -87,7 +86,7 @@ async fn test_leader_stepdown_clears_pending_write_buffer() {
     // Send 5 write requests to Leader (buffered, not yet flushed)
     if let RaftRole::Leader(ref mut leader) = raft.role {
         for i in 0..5 {
-            let (response_tx, response_rx) = MaybeCloneOneshot::new();
+            let (response_tx, response_rx) = oneshot::channel();
             response_receivers.push(response_rx);
 
             let write_req = ClientWriteRequest {
@@ -133,7 +132,7 @@ async fn test_leader_stepdown_clears_pending_write_buffer() {
 
     for (i, mut rx) in response_receivers.into_iter().enumerate() {
         // Try to receive response (may timeout if buffer was silently dropped)
-        let result = tokio::time::timeout(std::time::Duration::from_millis(100), rx.recv()).await;
+        let result = tokio::time::timeout(std::time::Duration::from_millis(100), &mut rx).await;
 
         match result {
             Ok(Ok(Err(status))) => {
@@ -168,7 +167,7 @@ async fn test_leader_stepdown_clears_pending_write_buffer() {
 
     // Verify: New Follower rejects subsequent writes
     if let RaftRole::Follower(ref mut follower) = raft.role {
-        let (response_tx, mut response_rx) = MaybeCloneOneshot::new();
+        let (response_tx, mut response_rx) = oneshot::channel();
         let write_req = ClientWriteRequest {
             client_id: 1,
             command: Some(Bytes::from(
@@ -183,10 +182,9 @@ async fn test_leader_stepdown_clears_pending_write_buffer() {
         let cmd = ClientCmd::propose(write_req, response_tx);
         follower.push_client_cmd(cmd, &raft.ctx);
 
-        let result =
-            tokio::time::timeout(std::time::Duration::from_millis(100), response_rx.recv())
-                .await
-                .expect("Timed out waiting for Follower rejection response");
+        let result = tokio::time::timeout(std::time::Duration::from_millis(100), &mut response_rx)
+            .await
+            .expect("Timed out waiting for Follower rejection response");
         assert!(result.is_ok(), "Should receive response");
 
         match result {

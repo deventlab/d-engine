@@ -15,11 +15,11 @@ use d_engine_proto::server::storage::SnapshotResponse;
 use tonic::Status;
 
 use crate::ApplyResult;
-use crate::MaybeCloneOneshotSender;
 use crate::Result;
 use crate::client::ClientReadRequest;
 use crate::client::ClientResponse;
 use crate::client::ClientWriteRequest;
+use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewCommitData {
@@ -35,15 +35,15 @@ pub enum ClientCmd {
     Propose(
         ClientWriteRequest,
         tokio::time::Instant,
-        MaybeCloneOneshotSender<std::result::Result<ClientResponse, Status>>,
+        oneshot::Sender<std::result::Result<ClientResponse, Status>>,
     ),
     Read(
         ClientReadRequest,
-        MaybeCloneOneshotSender<std::result::Result<ClientResponse, Status>>,
+        oneshot::Sender<std::result::Result<ClientResponse, Status>>,
     ),
     Scan(
         bytes::Bytes,
-        MaybeCloneOneshotSender<std::result::Result<ClientResponse, Status>>,
+        oneshot::Sender<std::result::Result<ClientResponse, Status>>,
     ),
 }
 impl ClientCmd {
@@ -51,7 +51,7 @@ impl ClientCmd {
     /// timestamp-less twin to forget handling.
     pub fn propose(
         request: ClientWriteRequest,
-        sender: MaybeCloneOneshotSender<std::result::Result<ClientResponse, Status>>,
+        sender: oneshot::Sender<std::result::Result<ClientResponse, Status>>,
     ) -> Self {
         Self::Propose(request, tokio::time::Instant::now(), sender)
     }
@@ -172,38 +172,38 @@ pub enum InternalEvent {
 pub enum InboundEvent {
     ReceiveVoteRequest(
         VoteRequest,
-        MaybeCloneOneshotSender<std::result::Result<VoteResponse, Status>>,
+        oneshot::Sender<std::result::Result<VoteResponse, Status>>,
     ),
 
     ReceivePreVoteRequest(
         VoteRequest,
-        MaybeCloneOneshotSender<std::result::Result<VoteResponse, Status>>,
+        oneshot::Sender<std::result::Result<VoteResponse, Status>>,
     ),
 
     ClusterConf(
         MetadataRequest,
-        MaybeCloneOneshotSender<std::result::Result<ClusterMembership, Status>>,
+        oneshot::Sender<std::result::Result<ClusterMembership, Status>>,
     ),
 
     AppendEntries(
         AppendEntriesRequest,
-        Vec<MaybeCloneOneshotSender<std::result::Result<AppendEntriesResponse, Status>>>,
+        Vec<oneshot::Sender<std::result::Result<AppendEntriesResponse, Status>>>,
     ),
 
     // Response snapshot stream from Leader
     InstallSnapshotChunk(
         tokio::sync::mpsc::Receiver<SnapshotChunk>,
-        MaybeCloneOneshotSender<std::result::Result<SnapshotResponse, Status>>,
+        oneshot::Sender<std::result::Result<SnapshotResponse, Status>>,
     ),
 
     JoinCluster(
         JoinRequest,
-        MaybeCloneOneshotSender<std::result::Result<JoinResponse, Status>>,
+        oneshot::Sender<std::result::Result<JoinResponse, Status>>,
     ),
 
     DiscoverLeader(
         LeaderDiscoveryRequest,
-        MaybeCloneOneshotSender<std::result::Result<LeaderDiscoveryResponse, Status>>,
+        oneshot::Sender<std::result::Result<LeaderDiscoveryResponse, Status>>,
     ),
 
     /// State machine apply failed - node must shutdown.

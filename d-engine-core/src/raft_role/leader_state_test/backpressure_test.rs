@@ -4,8 +4,6 @@ use tokio::sync::watch;
 
 use crate::BackpressureConfig;
 use crate::ClientCmd;
-use crate::MaybeCloneOneshot;
-use crate::RaftOneshot;
 use crate::client::ClientReadRequest;
 use crate::client::ClientWriteRequest;
 use crate::config::ReadConsistencyPolicy;
@@ -14,6 +12,7 @@ use crate::role_state::RaftRoleState;
 use crate::test_utils::MetricsCapture;
 use crate::test_utils::mock::MockTypeConfig;
 use crate::test_utils::mock::mock_raft_context;
+use tokio::sync::oneshot;
 
 /// Test: Leader rejects write requests when buffer is full
 ///
@@ -39,7 +38,7 @@ async fn test_backpressure_write_limit_enforcement() {
 
     // Push first two writes - should succeed
     for i in 1..=2 {
-        let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, _resp_rx) = oneshot::channel();
         let cmd = ClientCmd::propose(
             ClientWriteRequest {
                 client_id: i,
@@ -60,7 +59,7 @@ async fn test_backpressure_write_limit_enforcement() {
     );
 
     // Push third write - should be rejected
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::propose(
         ClientWriteRequest {
             client_id: 3,
@@ -74,7 +73,7 @@ async fn test_backpressure_write_limit_enforcement() {
     leader.push_client_cmd(cmd, &ctx);
 
     // Verify rejection
-    let response = resp_rx.recv().await.unwrap();
+    let response = resp_rx.await.unwrap();
     let err = response.unwrap_err();
     assert_eq!(
         err.code(),
@@ -112,7 +111,7 @@ async fn test_backpressure_read_limit_enforcement() {
 
     // Push first three reads - should succeed
     for i in 1..=3 {
-        let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, _resp_rx) = oneshot::channel();
         let cmd = ClientCmd::Read(
             ClientReadRequest {
                 client_id: i,
@@ -131,7 +130,7 @@ async fn test_backpressure_read_limit_enforcement() {
     );
 
     // Push fourth read - should be rejected
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(
         ClientReadRequest {
             client_id: 4,
@@ -143,7 +142,7 @@ async fn test_backpressure_read_limit_enforcement() {
     leader.push_client_cmd(cmd, &ctx);
 
     // Verify rejection
-    let response = resp_rx.recv().await.unwrap();
+    let response = resp_rx.await.unwrap();
     let err = response.unwrap_err();
     assert_eq!(
         err.code(),
@@ -180,7 +179,7 @@ async fn test_backpressure_unlimited_when_zero() {
 
     // Push many writes - all should succeed
     for i in 1..=100 {
-        let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, _resp_rx) = oneshot::channel();
         let cmd = ClientCmd::propose(
             ClientWriteRequest {
                 client_id: i,
@@ -225,7 +224,7 @@ async fn test_backpressure_write_and_read_independent() {
 
     // Fill write buffer
     for i in 1..=2 {
-        let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, _resp_rx) = oneshot::channel();
         let cmd = ClientCmd::propose(
             ClientWriteRequest {
                 client_id: i,
@@ -240,7 +239,7 @@ async fn test_backpressure_write_and_read_independent() {
     }
 
     // Writes should be rejected
-    let (write_tx, mut write_rx) = MaybeCloneOneshot::new();
+    let (write_tx, write_rx) = oneshot::channel();
     let write_cmd = ClientCmd::propose(
         ClientWriteRequest {
             client_id: 99,
@@ -253,7 +252,7 @@ async fn test_backpressure_write_and_read_independent() {
     );
     leader.push_client_cmd(write_cmd, &ctx);
 
-    let write_response = write_rx.recv().await.unwrap();
+    let write_response = write_rx.await.unwrap();
     let write_err = write_response.unwrap_err();
     assert_eq!(
         write_err.code(),
@@ -262,7 +261,7 @@ async fn test_backpressure_write_and_read_independent() {
     );
 
     // Reads should still be accepted
-    let (read_tx, _read_rx) = MaybeCloneOneshot::new();
+    let (read_tx, _read_rx) = oneshot::channel();
     let read_cmd = ClientCmd::Read(
         ClientReadRequest {
             client_id: 99,
@@ -304,7 +303,7 @@ async fn test_backpressure_all_read_policies() {
 
     // Test LeaseRead backpressure
     for i in 1..=2 {
-        let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, _resp_rx) = oneshot::channel();
         let cmd = ClientCmd::Read(
             ClientReadRequest {
                 client_id: i,
@@ -319,7 +318,7 @@ async fn test_backpressure_all_read_policies() {
     assert_eq!(leader.lease_read_queue.len(), 2);
 
     // Third LeaseRead should be rejected
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(
         ClientReadRequest {
             client_id: 3,
@@ -330,7 +329,7 @@ async fn test_backpressure_all_read_policies() {
     );
     leader.push_client_cmd(cmd, &ctx);
 
-    let response = resp_rx.recv().await.unwrap();
+    let response = resp_rx.await.unwrap();
     let err = response.unwrap_err();
     assert_eq!(
         err.code(),
@@ -343,7 +342,7 @@ async fn test_backpressure_all_read_policies() {
 
     // Test EventualConsistency backpressure
     for i in 1..=2 {
-        let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, _resp_rx) = oneshot::channel();
         let cmd = ClientCmd::Read(
             ClientReadRequest {
                 client_id: i,
@@ -358,7 +357,7 @@ async fn test_backpressure_all_read_policies() {
     assert_eq!(leader.eventual_read_queue.len(), 2);
 
     // Third EventualConsistency read should be rejected
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(
         ClientReadRequest {
             client_id: 3,
@@ -369,7 +368,7 @@ async fn test_backpressure_all_read_policies() {
     );
     leader.push_client_cmd(cmd, &ctx);
 
-    let response = resp_rx.recv().await.unwrap();
+    let response = resp_rx.await.unwrap();
     let err = response.unwrap_err();
     assert_eq!(
         err.code(),
@@ -393,7 +392,7 @@ async fn test_propose_records_issue_wait() {
     let mut leader = LeaderState::<MockTypeConfig>::new(1, ctx.node_config.clone());
 
     let issued_at = tokio::time::Instant::now() - std::time::Duration::from_millis(20);
-    let (resp_tx, _resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Propose(
         ClientWriteRequest {
             client_id: 1,

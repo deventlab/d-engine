@@ -31,7 +31,6 @@ use crate::config::RaftNodeConfig;
 use crate::config::ReadConsistencyPolicy;
 use crate::event::InboundEvent;
 use crate::event::InternalEvent;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::raft_role::leader_state::LeaderState;
 use crate::role_state::RaftRoleState;
 use crate::test_utils::create_test_chunk;
@@ -39,6 +38,7 @@ use crate::test_utils::mock::MockBuilder;
 use crate::test_utils::mock::MockTypeConfig;
 use crate::test_utils::mock::mock_raft_context;
 use crate::utils::convert::safe_kv_bytes;
+use tokio::sync::oneshot;
 
 // ============================================================================
 // Test Helper Functions
@@ -53,7 +53,7 @@ fn create_mock_membership() -> crate::MockMembership<MockTypeConfig> {
 
 /// Helper to create VoteRequest event
 fn setup_handle_inbound_event_case1_params(
-    resp_tx: crate::MaybeCloneOneshotSender<std::result::Result<VoteResponse, Status>>,
+    resp_tx: oneshot::Sender<std::result::Result<VoteResponse, Status>>,
     term: u64,
 ) -> InboundEvent {
     InboundEvent::ReceiveVoteRequest(
@@ -103,8 +103,7 @@ async fn test_handle_vote_request_reject_same_term() {
     let request_term = term_before;
 
     // Prepare function params
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
     let inbound_event = setup_handle_inbound_event_case1_params(resp_tx, request_term);
 
@@ -116,7 +115,7 @@ async fn test_handle_vote_request_reject_same_term() {
     );
 
     // Receive response with vote_granted = false
-    assert!(!resp_rx.recv().await.unwrap().unwrap().vote_granted);
+    assert!(!resp_rx.await.unwrap().unwrap().vote_granted);
 
     // No internal event receives
     assert!(internal_event_rx.try_recv().is_err());
@@ -157,8 +156,7 @@ async fn test_handle_vote_request_step_down_on_higher_term() {
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
     // Prepare function params
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
     let inbound_event = setup_handle_inbound_event_case1_params(resp_tx, updated_term);
 
@@ -181,7 +179,7 @@ async fn test_handle_vote_request_step_down_on_higher_term() {
     // Make sure this assert is at the end of the test function.
     // Because we should wait handle_inbound_event fun finish running after the role
     // events been consumed above.
-    assert!(resp_rx.recv().await.is_err());
+    assert!(resp_rx.await.is_err());
 }
 
 // ============================================================================
@@ -226,8 +224,7 @@ async fn test_handle_cluster_conf_metadata_request() {
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
     // Prepare function params
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let inbound_event = InboundEvent::ClusterConf(MetadataRequest {}, resp_tx);
 
@@ -238,7 +235,7 @@ async fn test_handle_cluster_conf_metadata_request() {
             .is_ok()
     );
 
-    let m = resp_rx.recv().await.unwrap().unwrap();
+    let m = resp_rx.await.unwrap().unwrap();
     assert_eq!(m.nodes, vec![]);
 }
 
@@ -317,8 +314,7 @@ async fn test_handle_append_entries_reject_same_term() {
         entries: vec![],
         leader_commit_index: 0,
     };
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
 
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -330,7 +326,7 @@ async fn test_handle_append_entries_reject_same_term() {
         .expect("should succeed");
 
     // Validate request should receive AppendEntriesResponse with success = false
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert!(response.is_higher_term());
 }
 
@@ -381,8 +377,7 @@ async fn test_handle_append_entries_step_down_on_higher_term() {
         entries: vec![],
         leader_commit_index: 0,
     };
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
 
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
@@ -406,7 +401,7 @@ async fn test_handle_append_entries_step_down_on_higher_term() {
     ));
 
     // Validate no response received
-    assert!(resp_rx.recv().await.is_err());
+    assert!(resp_rx.await.is_err());
 }
 
 // ============================================================================
@@ -455,8 +450,7 @@ async fn test_handle_client_propose_success() {
     );
 
     // Handle inbound event
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, _resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, _resp_rx) = oneshot::channel();
     let cmd = ClientCmd::propose(
         ClientWriteRequest {
             client_id: 1,
@@ -524,8 +518,7 @@ async fn test_handle_client_read_linearizable_failure() {
         keys,
         consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead),
     };
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -537,7 +530,7 @@ async fn test_handle_client_read_linearizable_failure() {
     state.flush_cmd_buffers(&context, &internal_event_tx).await.ok();
 
     // Client receives error via response channel
-    let e = resp_rx.recv().await.unwrap().unwrap_err();
+    let e = resp_rx.await.unwrap().unwrap_err();
     assert_eq!(e.code(), Code::FailedPrecondition);
 }
 
@@ -613,8 +606,7 @@ async fn test_handle_client_read_linearizable_success() {
         consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead),
         keys,
     };
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -649,7 +641,7 @@ async fn test_handle_client_read_linearizable_success() {
         .expect("ApplyCompleted should succeed");
 
     // Validation criteria 2: resp_rx receives Ok() (released by ApplyCompleted)
-    assert!(resp_rx.recv().await.unwrap().is_ok());
+    assert!(resp_rx.await.unwrap().is_ok());
 }
 
 /// Test handling ClientReadRequest encountering higher term during replication
@@ -702,8 +694,7 @@ async fn test_handle_client_read_encounters_higher_term() {
         consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead),
         keys,
     };
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
@@ -734,7 +725,7 @@ async fn test_handle_client_read_encounters_higher_term() {
     state.drain_read_buffer().expect("drain should succeed");
 
     // Validation criteria 3: Client receives error via response channel
-    assert!(resp_rx.recv().await.unwrap().is_err());
+    assert!(resp_rx.await.unwrap().is_err());
 }
 
 // ============================================================================
@@ -767,8 +758,7 @@ async fn test_handle_install_snapshot_returns_permission_denied() {
         .build_context();
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config());
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
 
     let (tx, rx) = mpsc::channel(32);
     tx.send(create_test_chunk(0, b"chunk0", 1, 1, 2)).await.unwrap();
@@ -785,7 +775,7 @@ async fn test_handle_install_snapshot_returns_permission_denied() {
 
     // Validation criteria 1: The response should return an error
     // Assert that resp_rx receives permission_denied
-    let e = resp_rx.recv().await.unwrap().unwrap_err();
+    let e = resp_rx.await.unwrap().unwrap_err();
     assert!(matches!(e.code(), Code::PermissionDenied));
 
     // Validation criteria 2: No internal event should be triggered
@@ -844,8 +834,7 @@ async fn test_drain_read_buffer_clears_pending_reads_on_stepdown() {
 
     // Push a linearizable read and flush: quorum succeeds, last_applied(0) < read_index(3)
     // → read enters pending_reads (slow path), no ApplyCompleted will arrive
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(
         ClientReadRequest {
             client_id: 1,
@@ -881,7 +870,7 @@ async fn test_drain_read_buffer_clears_pending_reads_on_stepdown() {
     );
 
     // Then: client receives Unavailable (not a hang)
-    let err = resp_rx.recv().await.unwrap().unwrap_err();
+    let err = resp_rx.await.unwrap().unwrap_err();
     assert_eq!(
         err.code(),
         Code::Unavailable,
@@ -964,8 +953,7 @@ async fn test_cluster_conf_hides_leader_id_when_noop_not_committed() {
     state.shared_state.set_current_leader(1);
     // noop_log_id = None (default) — noop not yet committed
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     assert!(
         state
@@ -977,7 +965,7 @@ async fn test_cluster_conf_hides_leader_id_when_noop_not_committed() {
             .await
             .is_ok()
     );
-    let _ = resp_rx.recv().await.unwrap().unwrap();
+    let _ = resp_rx.await.unwrap().unwrap();
     // If mock assertion passes (no panic), the fix is working correctly
 }
 
@@ -1018,8 +1006,7 @@ async fn test_cluster_conf_exposes_leader_id_after_noop_committed() {
     state.shared_state.set_current_leader(1);
     state.noop_log_id = Some(1); // noop committed
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     assert!(
         state
@@ -1031,7 +1018,7 @@ async fn test_cluster_conf_exposes_leader_id_after_noop_committed() {
             .await
             .is_ok()
     );
-    let m = resp_rx.recv().await.unwrap().unwrap();
+    let m = resp_rx.await.unwrap().unwrap();
     assert_eq!(
         m.current_leader_id,
         Some(1),
@@ -1089,11 +1076,10 @@ async fn test_cluster_conf_leader_id_transitions_after_noop_commits() {
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
     state.shared_state.set_current_leader(1);
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     // Call 1: noop_log_id = None (pre-noop)
-    let (resp_tx1, mut resp_rx1) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx1, resp_rx1) = oneshot::channel();
     assert!(
         state
             .handle_inbound_event(
@@ -1104,7 +1090,7 @@ async fn test_cluster_conf_leader_id_transitions_after_noop_commits() {
             .await
             .is_ok()
     );
-    let m1 = resp_rx1.recv().await.unwrap().unwrap();
+    let m1 = resp_rx1.await.unwrap().unwrap();
     assert_eq!(
         m1.current_leader_id, None,
         "leader must be hidden before noop commits"
@@ -1114,7 +1100,7 @@ async fn test_cluster_conf_leader_id_transitions_after_noop_commits() {
     state.noop_log_id = Some(1);
 
     // Call 2: noop_log_id = Some(1) (post-noop)
-    let (resp_tx2, mut resp_rx2) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx2, resp_rx2) = oneshot::channel();
     assert!(
         state
             .handle_inbound_event(
@@ -1125,7 +1111,7 @@ async fn test_cluster_conf_leader_id_transitions_after_noop_commits() {
             .await
             .is_ok()
     );
-    let m2 = resp_rx2.recv().await.unwrap().unwrap();
+    let m2 = resp_rx2.await.unwrap().unwrap();
     assert_eq!(
         m2.current_leader_id,
         Some(1),
@@ -1146,8 +1132,6 @@ async fn test_cluster_conf_leader_id_transitions_after_noop_commits() {
 async fn test_leader_join_cluster_dispatched_via_handle_inbound_event() {
     use d_engine_proto::server::cluster::JoinRequest;
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let mut context =
         mock_raft_context("/tmp/test_leader_join_cluster_dispatch", graceful_rx, None);
@@ -1159,7 +1143,7 @@ async fn test_leader_join_cluster_dispatched_via_handle_inbound_event() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config());
 
-    let (resp_tx, mut resp_rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let request = JoinRequest {
         node_id: 5,
         address: "10.0.0.5:50051".to_string(),
@@ -1182,7 +1166,7 @@ async fn test_leader_join_cluster_dispatched_via_handle_inbound_event() {
         "NodeAlreadyExists must propagate out of handle_inbound_event"
     );
 
-    let response = resp_rx.recv().await.expect("sender must reply");
+    let response = resp_rx.await.expect("sender must reply");
     assert!(response.is_err(), "client must receive an error response");
     assert_eq!(response.unwrap_err().code(), Code::FailedPrecondition);
 }

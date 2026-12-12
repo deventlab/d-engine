@@ -12,9 +12,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use tonic::Code;
 
-use crate::MaybeCloneOneshot;
 use crate::client::ClientReadRequest;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::raft_role::leader_state::LeaderState;
 use crate::raft_role::leader_state::PendingLeaseRead;
 use crate::raft_role::leader_state::PendingReadBatch;
@@ -24,6 +22,7 @@ use crate::raft_role::leader_state::WriteMetadata;
 use crate::role_state::RaftRoleState;
 use crate::test_utils::MockBuilder;
 use crate::test_utils::mock::MockTypeConfig;
+use tokio::sync::oneshot;
 
 // ============================================================================
 // Helpers
@@ -58,13 +57,8 @@ fn far_future() -> Instant {
     Instant::now() + Duration::from_secs(3600)
 }
 
-fn write_metadata(
-    deadline: Instant
-) -> (
-    WriteMetadata,
-    crate::MaybeCloneOneshotReceiver<WriteResponse>,
-) {
-    let (tx, rx) = MaybeCloneOneshot::new();
+fn write_metadata(deadline: Instant) -> (WriteMetadata, oneshot::Receiver<WriteResponse>) {
+    let (tx, rx) = oneshot::channel();
     let meta = WriteMetadata {
         start_idx: 1,
         senders: vec![tx],
@@ -75,13 +69,8 @@ fn write_metadata(
     (meta, rx)
 }
 
-fn read_batch(
-    deadline: Instant
-) -> (
-    PendingReadBatch,
-    crate::MaybeCloneOneshotReceiver<ReadResponse>,
-) {
-    let (tx, rx) = MaybeCloneOneshot::new();
+fn read_batch(deadline: Instant) -> (PendingReadBatch, oneshot::Receiver<ReadResponse>) {
+    let (tx, rx) = oneshot::channel();
     let req = ClientReadRequest {
         client_id: 0,
         keys: vec![],
@@ -103,13 +92,13 @@ fn read_batch(
 async fn test_tick_drains_expired_pending_write() {
     let (mut state, ctx, internal_event_tx, raft_tx) = setup().await;
 
-    let (meta, mut rx) = write_metadata(expired());
+    let (meta, rx) = write_metadata(expired());
     state.pending_client_writes.insert(1, meta);
 
     state.tick(&internal_event_tx, &raft_tx, &ctx).await.unwrap();
 
     // Sender must have received deadline_exceeded.
-    let result = rx.recv().await.expect("channel closed");
+    let result = rx.await.expect("channel closed");
     let status = result.expect_err("expected Err(Status)");
     assert_eq!(status.code(), Code::DeadlineExceeded, "wrong status code");
 
@@ -153,12 +142,12 @@ async fn test_tick_keeps_non_expired_pending_write() {
 async fn test_tick_drains_expired_pending_read() {
     let (mut state, ctx, internal_event_tx, raft_tx) = setup().await;
 
-    let (batch, mut rx) = read_batch(expired());
+    let (batch, rx) = read_batch(expired());
     state.pending_reads.insert(10, batch);
 
     state.tick(&internal_event_tx, &raft_tx, &ctx).await.unwrap();
 
-    let result = rx.recv().await.expect("channel closed");
+    let result = rx.await.expect("channel closed");
     let status = result.expect_err("expected Err(Status)");
     assert_eq!(status.code(), Code::DeadlineExceeded, "wrong status code");
 
@@ -198,7 +187,7 @@ async fn test_tick_keeps_non_expired_pending_read() {
 async fn test_tick_drains_expired_pending_lease_read() {
     let (mut state, ctx, internal_event_tx, raft_tx) = setup().await;
 
-    let (tx, mut rx) = MaybeCloneOneshot::new();
+    let (tx, rx) = oneshot::channel();
     state.pending_lease_reads.push_back(PendingLeaseRead {
         request: ClientReadRequest {
             client_id: 0,
@@ -211,7 +200,7 @@ async fn test_tick_drains_expired_pending_lease_read() {
 
     state.tick(&internal_event_tx, &raft_tx, &ctx).await.unwrap();
 
-    let result = rx.recv().await.expect("channel closed");
+    let result = rx.await.expect("channel closed");
     assert_eq!(
         result.expect_err("expected Err(Status)").code(),
         Code::DeadlineExceeded,
@@ -228,7 +217,7 @@ async fn test_tick_drains_expired_pending_lease_read() {
 async fn test_tick_keeps_non_expired_pending_lease_read() {
     let (mut state, ctx, internal_event_tx, raft_tx) = setup().await;
 
-    let (tx, mut rx) = MaybeCloneOneshot::new();
+    let (tx, mut rx) = oneshot::channel();
     state.pending_lease_reads.push_back(PendingLeaseRead {
         request: ClientReadRequest {
             client_id: 0,
@@ -254,8 +243,8 @@ async fn test_tick_keeps_non_expired_pending_lease_read() {
 async fn test_tick_drains_only_expired_lease_reads_in_mixed_queue() {
     let (mut state, ctx, internal_event_tx, raft_tx) = setup().await;
 
-    let (exp_tx, mut exp_rx) = MaybeCloneOneshot::new();
-    let (live_tx, mut live_rx) = MaybeCloneOneshot::new();
+    let (exp_tx, exp_rx) = oneshot::channel();
+    let (live_tx, mut live_rx) = oneshot::channel();
 
     state.pending_lease_reads.push_back(PendingLeaseRead {
         request: ClientReadRequest {
@@ -279,7 +268,7 @@ async fn test_tick_drains_only_expired_lease_reads_in_mixed_queue() {
     state.tick(&internal_event_tx, &raft_tx, &ctx).await.unwrap();
 
     assert_eq!(
-        exp_rx.recv().await.expect("channel closed").expect_err("expected Err").code(),
+        exp_rx.await.expect("channel closed").expect_err("expected Err").code(),
         Code::DeadlineExceeded,
     );
     assert!(
@@ -302,7 +291,7 @@ async fn test_tick_drains_only_expired_lease_reads_in_mixed_queue() {
 async fn test_tick_drains_expired_node_join_commit_action() {
     let (mut state, ctx, internal_event_tx, raft_tx) = setup().await;
 
-    let (tx, mut rx) = MaybeCloneOneshot::new();
+    let (tx, rx) = oneshot::channel();
     state.pending_commit_actions.insert(
         42,
         PostCommitEntry {
@@ -317,7 +306,7 @@ async fn test_tick_drains_expired_node_join_commit_action() {
 
     state.tick(&internal_event_tx, &raft_tx, &ctx).await.unwrap();
 
-    let result = rx.recv().await.expect("channel closed");
+    let result = rx.await.expect("channel closed");
     assert_eq!(
         result.expect_err("expected Err(Status)").code(),
         Code::DeadlineExceeded,
@@ -334,7 +323,7 @@ async fn test_tick_drains_expired_node_join_commit_action() {
 async fn test_tick_keeps_non_expired_node_join_commit_action() {
     let (mut state, ctx, internal_event_tx, raft_tx) = setup().await;
 
-    let (tx, mut rx) = MaybeCloneOneshot::new();
+    let (tx, mut rx) = oneshot::channel();
     state.pending_commit_actions.insert(
         42,
         PostCommitEntry {
@@ -398,7 +387,7 @@ async fn test_tick_expired_leader_noop_triggers_step_down() {
 async fn test_tick_drains_only_expired_writes_in_mixed_map() {
     let (mut state, ctx, internal_event_tx, raft_tx) = setup().await;
 
-    let (expired_meta, mut expired_rx) = write_metadata(expired());
+    let (expired_meta, expired_rx) = write_metadata(expired());
     let (live_meta, mut live_rx) = write_metadata(far_future());
 
     state.pending_client_writes.insert(1, expired_meta);
@@ -407,7 +396,7 @@ async fn test_tick_drains_only_expired_writes_in_mixed_map() {
     state.tick(&internal_event_tx, &raft_tx, &ctx).await.unwrap();
 
     // Expired entry notified.
-    let result = expired_rx.recv().await.expect("channel closed");
+    let result = expired_rx.await.expect("channel closed");
     assert_eq!(
         result.expect_err("expected Err(Status)").code(),
         Code::DeadlineExceeded,

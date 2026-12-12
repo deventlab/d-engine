@@ -33,7 +33,6 @@ use crate::ConsensusError;
 use crate::Error;
 use crate::InboundEvent;
 use crate::InternalEvent;
-use crate::MaybeCloneOneshotSender;
 use crate::Membership;
 use crate::MembershipError;
 use crate::NetworkError;
@@ -56,6 +55,7 @@ use crate::client::LeaderHint;
 use crate::event::ClientCmd;
 use crate::scoped_timer::ScopedTimer;
 use crate::utils::cluster::error;
+use tokio::sync::oneshot;
 
 /// Identifies one snapshot push: the leader term it was dispatched in, and its
 /// sequence number within that term. A completion settles a push only if its id
@@ -108,8 +108,7 @@ pub(crate) struct PendingAck {
     /// When this ACK was first withheld — diffed against release time to measure
     /// how long the follower sat waiting for its own fsync before it could reply.
     pub(crate) withheld_at: std::time::Instant,
-    pub(crate) senders:
-        Vec<MaybeCloneOneshotSender<std::result::Result<AppendEntriesResponse, Status>>>,
+    pub(crate) senders: Vec<oneshot::Sender<std::result::Result<AppendEntriesResponse, Status>>>,
 }
 
 /// Withheld ACKs keyed by `(term withheld under, claimed index)`.
@@ -430,7 +429,7 @@ pub(crate) trait RaftRoleState: Send + Sync + 'static {
     fn deny_pre_vote(
         &self,
         ctx: &RaftContext<Self::T>,
-        sender: MaybeCloneOneshotSender<
+        sender: oneshot::Sender<
             std::result::Result<d_engine_proto::server::election::VoteResponse, Status>,
         >,
     ) -> Result<()> {
@@ -530,7 +529,7 @@ pub(crate) trait RaftRoleState: Send + Sync + 'static {
     fn process_eventual_read_local(
         &self,
         req: ClientReadRequest,
-        sender: crate::MaybeCloneOneshotSender<std::result::Result<ClientResponse, tonic::Status>>,
+        sender: oneshot::Sender<std::result::Result<ClientResponse, tonic::Status>>,
         ctx: &RaftContext<Self::T>,
     ) {
         // Read directly from local state machine without any consistency checks
@@ -681,7 +680,7 @@ pub(crate) trait RaftRoleState: Send + Sync + 'static {
     async fn handle_append_entries_request_workflow(
         &mut self,
         append_entries_request: AppendEntriesRequest,
-        senders: Vec<MaybeCloneOneshotSender<std::result::Result<AppendEntriesResponse, Status>>>,
+        senders: Vec<oneshot::Sender<std::result::Result<AppendEntriesResponse, Status>>>,
         ctx: &RaftContext<Self::T>,
         internal_event_tx: mpsc::UnboundedSender<InternalEvent>,
         state_snapshot: &StateSnapshot,
@@ -869,7 +868,7 @@ pub(crate) trait RaftRoleState: Send + Sync + 'static {
     async fn handle_install_snapshot_chunk_workflow(
         &mut self,
         mut stream: mpsc::Receiver<SnapshotChunk>,
-        sender: MaybeCloneOneshotSender<std::result::Result<SnapshotResponse, Status>>,
+        sender: oneshot::Sender<std::result::Result<SnapshotResponse, Status>>,
         ctx: &RaftContext<Self::T>,
         internal_event_tx: mpsc::UnboundedSender<InternalEvent>,
     ) -> Result<()> {

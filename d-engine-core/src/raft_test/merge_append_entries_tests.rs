@@ -27,12 +27,10 @@ use d_engine_proto::server::replication::AppendEntriesResponse;
 use tokio::sync::watch;
 
 use crate::InboundEvent;
-use crate::MaybeCloneOneshotReceiver;
 use crate::RaftNodeConfig;
-use crate::RaftOneshot;
-use crate::maybe_clone_oneshot::MaybeCloneOneshot;
 use crate::mock_entries;
 use crate::test_utils::MockBuilder;
+use tokio::sync::oneshot;
 
 // -----------------------------------------------------------------------
 // Helpers
@@ -64,17 +62,17 @@ fn make_event(
     req: AppendEntriesRequest
 ) -> (
     InboundEvent,
-    MaybeCloneOneshotReceiver<Result<AppendEntriesResponse, tonic::Status>>,
+    oneshot::Receiver<Result<AppendEntriesResponse, tonic::Status>>,
 ) {
-    let (tx, rx) = MaybeCloneOneshot::new();
+    let (tx, rx) = oneshot::channel();
     (InboundEvent::AppendEntries(req, vec![tx]), rx)
 }
 
 fn make_none_append_entries_event() -> (
     InboundEvent,
-    MaybeCloneOneshotReceiver<Result<VoteResponse, tonic::Status>>,
+    oneshot::Receiver<Result<VoteResponse, tonic::Status>>,
 ) {
-    let (tx, rx) = MaybeCloneOneshot::new();
+    let (tx, rx) = oneshot::channel();
     (
         InboundEvent::ReceiveVoteRequest(
             VoteRequest {
@@ -590,7 +588,7 @@ async fn test_all_senders_collected_in_merge_order() {
     };
     assert_eq!(senders.len(), 3);
 
-    for (i, sender) in senders.iter().enumerate() {
+    for (i, sender) in senders.into_iter().enumerate() {
         let matched = (i as u64 + 1) * 10; // 10, 20, 30
         sender
             .send(Ok(AppendEntriesResponse::success(

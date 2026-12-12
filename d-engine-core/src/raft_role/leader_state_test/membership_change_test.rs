@@ -30,13 +30,13 @@ use crate::MockMembership;
 use crate::MockStateMachineHandler;
 use crate::MockTransport;
 use crate::RaftContext;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::node_config;
 use crate::raft_role::leader_state::LeaderState;
 use crate::raft_role::role_state::RaftRoleState;
 use crate::state_machine_handler::StateMachineHandler;
 use crate::test_utils::mock::MockTypeConfig;
 use crate::test_utils::mock::mock_raft_context;
+use tokio::sync::oneshot;
 
 // ============================================================================
 // Test Helper Functions
@@ -109,8 +109,7 @@ async fn test_join_cluster_precondition_checks() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, raft_context.node_config.clone());
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (sender, _receiver) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (sender, _receiver) = oneshot::channel();
 
     // Note: This will timeout due to verification, but that's not what we're testing here.
     // We're testing that precondition checks (can_rejoin) are executed correctly.
@@ -203,8 +202,7 @@ async fn test_join_cluster_creates_correct_config_change() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, raft_context.node_config.clone());
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (sender, _receiver) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (sender, _receiver) = oneshot::channel();
 
     // Call handle_join_cluster (will timeout waiting for commit, but we don't care)
     let _ = state
@@ -330,8 +328,7 @@ async fn test_join_cluster_triggers_verification() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, raft_context.node_config.clone());
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (sender, _receiver) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (sender, _receiver) = oneshot::channel();
 
     let _ = state
         .handle_join_cluster(
@@ -389,8 +386,7 @@ async fn test_handle_join_cluster_node_exists() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (sender, mut receiver) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (sender, receiver) = oneshot::channel();
     let result = state
         .handle_join_cluster(
             JoinRequest {
@@ -406,7 +402,7 @@ async fn test_handle_join_cluster_node_exists() {
         .await;
 
     assert!(result.is_err());
-    let status = receiver.recv().await.unwrap().unwrap_err();
+    let status = receiver.await.unwrap().unwrap_err();
     assert_eq!(status.code(), Code::FailedPrecondition);
     assert!(status.message().contains("already been added into cluster config"));
 }
@@ -462,8 +458,7 @@ async fn test_handle_join_cluster_quorum_failed() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (sender, mut receiver) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (sender, receiver) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let (raft_tx, _raft_rx) = mpsc::channel::<InboundEvent>(1);
 
@@ -499,7 +494,7 @@ async fn test_handle_join_cluster_quorum_failed() {
     state.tick(&internal_event_tx, &raft_tx, &context).await.unwrap();
 
     // Client receives deadline_exceeded: join never committed (no quorum)
-    let status = receiver.recv().await.unwrap().unwrap_err();
+    let status = receiver.await.unwrap().unwrap_err();
     assert_eq!(
         status.code(),
         Code::DeadlineExceeded,
@@ -563,8 +558,7 @@ async fn test_handle_join_cluster_quorum_error() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-    let (sender, mut receiver) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (sender, receiver) = oneshot::channel();
     let result = state
         .handle_join_cluster(
             JoinRequest {
@@ -580,7 +574,7 @@ async fn test_handle_join_cluster_quorum_error() {
         .await;
 
     assert!(result.is_err());
-    let status = receiver.recv().await.unwrap().unwrap_err();
+    let status = receiver.await.unwrap().unwrap_err();
     assert_eq!(status.code(), Code::FailedPrecondition);
 }
 

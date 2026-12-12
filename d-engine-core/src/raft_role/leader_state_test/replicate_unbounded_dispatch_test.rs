@@ -42,13 +42,12 @@ use crate::MockMembership;
 use crate::MockRaftLog;
 use crate::RaftRequestWithSignal;
 use crate::event::InternalEvent;
-use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::raft_role::leader_state::LeaderState;
 use crate::raft_role::role_state::PeerReplicationState;
 use crate::raft_role::role_state::RaftRoleState;
 use crate::test_utils::mock::MockTypeConfig;
 use crate::test_utils::mock::mock_raft_context;
+use tokio::sync::oneshot;
 
 /// Two-voter membership (peers 2 & 3) — same shape as `probe_backpressure_test.rs`'s, duplicated
 /// here rather than shared: these helpers are private to their own test module.
@@ -90,7 +89,7 @@ fn stub_probe_request() -> AppendEntriesRequest {
 
 /// A single one-entry write batch, matching the shape `process_batch` expects.
 fn one_entry_batch() -> VecDeque<RaftRequestWithSignal> {
-    let (tx, _rx) = <MaybeCloneOneshot as RaftOneshot<_>>::new();
+    let (tx, _rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
         id: "test".into(),
         payloads: vec![EntryPayload::command(Bytes::from_static(b"cmd"))],

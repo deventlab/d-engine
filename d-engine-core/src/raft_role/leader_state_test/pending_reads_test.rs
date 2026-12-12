@@ -50,14 +50,13 @@ use crate::ReadConsistencyPolicy;
 use crate::client::ClientReadRequest;
 use crate::convert::safe_kv_bytes;
 use crate::event::InboundEvent;
-use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::raft_role::leader_state::LeaderState;
 use crate::raft_role::leader_state::PendingReadBatch;
 use crate::raft_role::role_state::RaftRoleState;
 use crate::test_utils::MockBuilder;
 use crate::test_utils::mock::MockTypeConfig;
 use crate::test_utils::mock::mock_raft_builder::mock_state_machine;
+use tokio::sync::oneshot;
 
 // ============================================================================
 // Shared helpers
@@ -65,9 +64,7 @@ use crate::test_utils::mock::mock_raft_builder::mock_state_machine;
 
 /// Build a LinearizableRead client command wired to the given sender.
 fn linear_read_cmd(
-    sender: crate::MaybeCloneOneshotSender<
-        std::result::Result<crate::client::ClientResponse, tonic::Status>,
-    >
+    sender: oneshot::Sender<std::result::Result<crate::client::ClientResponse, tonic::Status>>
 ) -> ClientCmd {
     ClientCmd::Read(
         ClientReadRequest {
@@ -223,7 +220,7 @@ async fn test_multi_voter_fast_path_linear_read_is_queued() {
     // last_applied(0) >= read_index(0) → this is the fast-path that used to be a bug
     state.noop_log_id = Some(0);
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     state.push_client_cmd(linear_read_cmd(resp_tx), &context);
     state
         .flush_cmd_buffers(&context, &internal_event_tx)
@@ -287,7 +284,7 @@ async fn test_pending_reads_drained_by_quorum_ack() {
     .await;
 
     // Inject a queued read directly — avoids coupling to T1's flush path.
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let mut requests = VecDeque::new();
     requests.push_back((
         ClientReadRequest {
@@ -321,7 +318,7 @@ async fn test_pending_reads_drained_by_quorum_ack() {
     );
 
     // Client must receive a successful response.
-    let result = resp_rx.recv().await.unwrap();
+    let result = resp_rx.await.unwrap();
     assert!(
         result.is_ok(),
         "client must receive Ok after quorum ACK drains pending_reads"
@@ -358,7 +355,7 @@ async fn test_pending_reads_slow_path_drained_by_apply_completed() {
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
     // Inject a read queued at read_index=5 (SM not yet caught up at enqueue time).
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let mut requests = VecDeque::new();
     requests.push_back((
         ClientReadRequest {
@@ -392,7 +389,7 @@ async fn test_pending_reads_slow_path_drained_by_apply_completed() {
         "pending_reads must be drained by handle_apply_completed"
     );
 
-    let result = resp_rx.recv().await.unwrap();
+    let result = resp_rx.await.unwrap();
     assert!(
         result.is_ok(),
         "client must receive Ok after SM applies up to read_index"
@@ -430,7 +427,7 @@ async fn test_pending_reads_partition_scenario_times_out() {
 
     // Inject a read with an already-expired deadline to simulate the partition
     // window having elapsed.
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let mut requests = VecDeque::new();
     requests.push_back((
         ClientReadRequest {
@@ -464,7 +461,7 @@ async fn test_pending_reads_partition_scenario_times_out() {
     );
 
     // Client must receive DeadlineExceeded — not hang forever.
-    let result = resp_rx.recv().await.unwrap();
+    let result = resp_rx.await.unwrap();
     assert!(result.is_err(), "expired read must produce an error");
     assert_eq!(
         result.unwrap_err().code(),
@@ -499,7 +496,7 @@ async fn test_pending_reads_cleared_on_stepdown() {
     // Using distinct keys because BTreeMap overwrites on duplicate key.
     let mut senders = vec![];
     for read_index in [5u64, 10u64] {
-        let (resp_tx, resp_rx) = MaybeCloneOneshot::new();
+        let (resp_tx, resp_rx) = oneshot::channel();
         let mut requests = VecDeque::new();
         requests.push_back((
             ClientReadRequest {
@@ -530,8 +527,8 @@ async fn test_pending_reads_cleared_on_stepdown() {
     );
 
     // Each client must receive Unavailable — not hang.
-    for mut rx in senders {
-        let result = rx.recv().await.unwrap();
+    for rx in senders {
+        let result = rx.await.unwrap();
         assert!(
             result.is_err(),
             "step-down must send an error to pending reads"
@@ -591,7 +588,7 @@ async fn test_linearizable_read_served_immediately_with_valid_lease_in_multi_vot
     // operation where the leader received a quorum ACK within lease_duration_ms.
     state.test_update_lease_timestamp();
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     state.push_client_cmd(linear_read_cmd(resp_tx), &context);
     state
         .flush_cmd_buffers(&context, &internal_event_tx)
@@ -663,7 +660,7 @@ async fn test_linearizable_read_queued_when_sm_behind_despite_valid_lease() {
     // Lease is valid — but SM is behind, so the fast path must not trigger.
     state.test_update_lease_timestamp();
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     state.push_client_cmd(linear_read_cmd(resp_tx), &context);
     state
         .flush_cmd_buffers(&context, &internal_event_tx)
@@ -733,7 +730,7 @@ async fn test_linearizable_read_not_served_when_lease_expired_in_multi_voter() {
     // Intentionally do NOT call test_update_lease_timestamp() — simulates a
     // partitioned leader that has not received a majority ACK recently.
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     state.push_client_cmd(linear_read_cmd(resp_tx), &context);
     state
         .flush_cmd_buffers(&context, &internal_event_tx)

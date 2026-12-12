@@ -27,12 +27,12 @@ use rand::distr::SampleString;
 use tokio::time::Instant;
 use tonic::Status;
 
-use crate::MaybeCloneOneshotSender;
 use crate::RaftRequestWithSignal;
 use crate::client::ClientResponse;
+use tokio::sync::oneshot;
 
 /// Sender type alias for readability.
-type ProposeSender = MaybeCloneOneshotSender<std::result::Result<ClientResponse, Status>>;
+type ProposeSender = oneshot::Sender<std::result::Result<ClientResponse, Status>>;
 
 /// SoA buffer that accumulates client propose requests until flush.
 ///

@@ -24,14 +24,13 @@ use crate::client::ClientReadRequest;
 use crate::client::ClientResponsePayload;
 use crate::client::ErrorCode;
 use crate::convert::safe_kv_bytes;
-use crate::maybe_clone_oneshot::MaybeCloneOneshot;
-use crate::maybe_clone_oneshot::RaftOneshot;
 use crate::mock_state_machine;
 use crate::raft_role::leader_state::LeaderState;
 use crate::raft_role::role_state::RaftRoleState;
 use crate::test_utils::MockBuilder;
 use crate::test_utils::mock::MockTypeConfig;
 use crate::test_utils::node_config;
+use tokio::sync::oneshot;
 
 // ============================================================================
 // Unit Tests for LinearizableRead Core Functions
@@ -438,7 +437,7 @@ async fn test_linearizable_read_quorum_failure() {
         keys,
         consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead),
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -450,7 +449,7 @@ async fn test_linearizable_read_quorum_failure() {
     state.flush_cmd_buffers(&context, &internal_event_tx).await.ok();
 
     // Then: Client receives error via response channel
-    let e = resp_rx.recv().await.unwrap().unwrap_err();
+    let e = resp_rx.await.unwrap().unwrap_err();
     assert_eq!(e.code(), Code::FailedPrecondition);
 }
 
@@ -537,7 +536,7 @@ async fn test_linearizable_read_quorum_success() {
         consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead),
         keys,
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -566,7 +565,7 @@ async fn test_linearizable_read_quorum_success() {
         .expect("ApplyCompleted should succeed");
 
     // Then: Client receives successful response (released by ApplyCompleted)
-    assert!(resp_rx.recv().await.unwrap().is_ok());
+    assert!(resp_rx.await.unwrap().is_ok());
 
     // Note: the commit index is advanced by handle_append_result, not by flush_cmd_buffers.
     // This test focuses on the read path completion.
@@ -640,7 +639,7 @@ async fn test_linearizable_read_encounters_higher_term() {
         consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead),
         keys,
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -657,7 +656,7 @@ async fn test_linearizable_read_encounters_higher_term() {
     // The BecomeFollower event would be sent when workers respond with higher term.
 
     // Then: Client receives error via response channel (Fatal error from prepare phase)
-    assert!(resp_rx.recv().await.unwrap().is_err());
+    assert!(resp_rx.await.unwrap().is_err());
 }
 
 // ============================================================================
@@ -723,7 +722,7 @@ async fn test_lease_read_with_valid_lease() {
         consistency_policy: Some(ReadConsistencyPolicy::LeaseRead),
         keys: vec![safe_kv_bytes(1)],
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -733,7 +732,7 @@ async fn test_lease_read_with_valid_lease() {
         .await
         .expect("should succeed");
 
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert_eq!(response.error, ErrorCode::Success);
 }
 
@@ -821,7 +820,7 @@ async fn test_expired_lease_single_voter_refreshed_immediately() {
         consistency_policy: Some(ReadConsistencyPolicy::LeaseRead),
         keys: vec![safe_kv_bytes(1)],
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -835,7 +834,7 @@ async fn test_expired_lease_single_voter_refreshed_immediately() {
     );
 
     // Sender must receive success response
-    let result = resp_rx.recv().await.unwrap();
+    let result = resp_rx.await.unwrap();
     assert!(
         result.is_ok(),
         "Single-voter expired lease read must succeed immediately"
@@ -911,7 +910,7 @@ async fn test_unspecified_policy_defaults_to_linearizable_read() {
         consistency_policy: None, // Use server default (LinearizableRead)
         keys: vec![safe_kv_bytes(1)],
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -928,7 +927,7 @@ async fn test_unspecified_policy_defaults_to_linearizable_read() {
         .await
         .expect("ApplyCompleted should succeed");
 
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert_eq!(response.error, ErrorCode::Success);
 }
 
@@ -980,7 +979,7 @@ async fn test_eventual_consistency_serves_immediately() {
         consistency_policy: Some(ReadConsistencyPolicy::EventualConsistency),
         keys: vec![safe_kv_bytes(1)],
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -990,7 +989,7 @@ async fn test_eventual_consistency_serves_immediately() {
         .await
         .expect("should succeed");
 
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert_eq!(response.error, ErrorCode::Success);
     // Should succeed immediately without any verification
 }
@@ -1043,7 +1042,7 @@ async fn test_server_default_overrides_client_policy() {
         consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead), // Should be ignored
         keys: vec![safe_kv_bytes(1)],
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -1053,7 +1052,7 @@ async fn test_server_default_overrides_client_policy() {
         .await
         .expect("should succeed");
 
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert_eq!(response.error, ErrorCode::Success);
     // Should use server default (EventualConsistency) and succeed immediately
 }
@@ -1119,7 +1118,7 @@ async fn test_linearizable_read_batch_shared_quorum() {
         keys: vec![Bytes::from_static(b"key1")],
         consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead),
     };
-    let (tx1, mut rx1) = MaybeCloneOneshot::new();
+    let (tx1, rx1) = oneshot::channel();
     state.push_client_cmd(ClientCmd::Read(req1, tx1), &ctx);
 
     let req2 = ClientReadRequest {
@@ -1127,7 +1126,7 @@ async fn test_linearizable_read_batch_shared_quorum() {
         keys: vec![Bytes::from_static(b"key2")],
         consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead),
     };
-    let (tx2, mut rx2) = MaybeCloneOneshot::new();
+    let (tx2, rx2) = oneshot::channel();
     state.push_client_cmd(ClientCmd::Read(req2, tx2), &ctx);
 
     let req3 = ClientReadRequest {
@@ -1135,7 +1134,7 @@ async fn test_linearizable_read_batch_shared_quorum() {
         keys: vec![Bytes::from_static(b"key3")],
         consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead),
     };
-    let (tx3, mut rx3) = MaybeCloneOneshot::new();
+    let (tx3, rx3) = oneshot::channel();
     state.push_client_cmd(ClientCmd::Read(req3, tx3), &ctx);
 
     // Action: Flush buffers (simulating drain-triggered flush)
@@ -1149,9 +1148,9 @@ async fn test_linearizable_read_batch_shared_quorum() {
     );
 
     // Verify: All requests receive responses
-    assert!(rx1.recv().await.is_ok(), "Request 1 should succeed");
-    assert!(rx2.recv().await.is_ok(), "Request 2 should succeed");
-    assert!(rx3.recv().await.is_ok(), "Request 3 should succeed");
+    assert!(rx1.await.is_ok(), "Request 1 should succeed");
+    assert!(rx2.await.is_ok(), "Request 2 should succeed");
+    assert!(rx3.await.is_ok(), "Request 3 should succeed");
 
     drop(_shutdown_tx);
 }
@@ -1235,12 +1234,12 @@ async fn test_lease_reuse_after_linearizable_read_refresh() {
         keys: vec![Bytes::from_static(b"key1")],
         consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead),
     };
-    let (tx1, mut rx1) = MaybeCloneOneshot::new();
+    let (tx1, rx1) = oneshot::channel();
     state.push_client_cmd(ClientCmd::Read(req1, tx1), &ctx);
     state.flush_cmd_buffers(&ctx, &internal_event_tx).await.unwrap();
 
     // Verify: Request succeeded
-    assert!(rx1.recv().await.is_ok(), "LinearizableRead should succeed");
+    assert!(rx1.await.is_ok(), "LinearizableRead should succeed");
 
     // Verify: Lease is now valid (refreshed by LinearizableRead)
     // After flush in single-voter: lease refreshed via handle_log_flushed
@@ -1267,15 +1266,12 @@ async fn test_lease_reuse_after_linearizable_read_refresh() {
         keys: vec![Bytes::from_static(b"key2")],
         consistency_policy: Some(ReadConsistencyPolicy::LeaseRead),
     };
-    let (tx2, mut rx2) = MaybeCloneOneshot::new();
+    let (tx2, rx2) = oneshot::channel();
     state.push_client_cmd(ClientCmd::Read(req2, tx2), &ctx);
     state.flush_cmd_buffers(&ctx, &internal_event_tx).await.unwrap();
 
     // Verify: Request succeeded (reused lease, no quorum check)
-    assert!(
-        rx2.recv().await.is_ok(),
-        "LeaseRead should reuse refreshed lease"
-    );
+    assert!(rx2.await.is_ok(), "LeaseRead should reuse refreshed lease");
 
     // Note: MockReplicationCore expects exactly 1 call - test fails if LeaseRead triggers quorum
 
@@ -1338,13 +1334,13 @@ async fn test_eventual_consistency_ignores_stale_lease() {
         keys: vec![Bytes::from_static(b"key1")],
         consistency_policy: Some(ReadConsistencyPolicy::EventualConsistency),
     };
-    let (tx, mut rx) = MaybeCloneOneshot::new();
+    let (tx, rx) = oneshot::channel();
     state.push_client_cmd(ClientCmd::Read(req, tx), &ctx);
     state.flush_cmd_buffers(&ctx, &internal_event_tx).await.unwrap();
 
     // Verify: Request succeeded despite stale lease
     assert!(
-        rx.recv().await.is_ok(),
+        rx.await.is_ok(),
         "EventualConsistency should succeed even with stale lease"
     );
 
@@ -1405,7 +1401,7 @@ async fn test_client_policy_override_allowed() {
         keys: vec![Bytes::from_static(b"key1")],
         consistency_policy: Some(ReadConsistencyPolicy::LeaseRead),
     };
-    let (tx, mut rx) = MaybeCloneOneshot::new();
+    let (tx, rx) = oneshot::channel();
 
     // Verify: determine_read_policy honors client choice
     let effective_policy = state.determine_read_policy(&req);
@@ -1421,7 +1417,7 @@ async fn test_client_policy_override_allowed() {
 
     // Verify: Request succeeded using LeaseRead (no quorum verification)
     assert!(
-        rx.recv().await.is_ok(),
+        rx.await.is_ok(),
         "LeaseRead should succeed with valid lease"
     );
 
@@ -1484,7 +1480,7 @@ async fn test_client_policy_override_denied() {
         keys: vec![Bytes::from_static(b"key1")],
         consistency_policy: Some(ReadConsistencyPolicy::EventualConsistency),
     };
-    let (tx, mut rx) = MaybeCloneOneshot::new();
+    let (tx, rx) = oneshot::channel();
 
     // Verify: determine_read_policy ignores client choice and uses server default
     let effective_policy = state.determine_read_policy(&req);
@@ -1500,7 +1496,7 @@ async fn test_client_policy_override_denied() {
 
     // Verify: Request succeeded using LinearizableRead (quorum verification performed)
     assert!(
-        rx.recv().await.is_ok(),
+        rx.await.is_ok(),
         "Should succeed using server-enforced LinearizableRead"
     );
 
@@ -1571,7 +1567,7 @@ async fn test_drain_single_request_no_delay() {
         keys: vec![Bytes::from_static(b"key1")],
         consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead),
     };
-    let (tx, mut rx) = MaybeCloneOneshot::new();
+    let (tx, rx) = oneshot::channel();
 
     state.push_client_cmd(ClientCmd::Read(req, tx), &ctx);
 
@@ -1587,7 +1583,7 @@ async fn test_drain_single_request_no_delay() {
     let elapsed = start.elapsed();
 
     // Verify: Request succeeded
-    assert!(rx.recv().await.is_ok(), "Single request should succeed");
+    assert!(rx.await.is_ok(), "Single request should succeed");
 
     // Verify: Processing was immediate (< 10ms, no artificial batching delay)
     assert!(
@@ -1655,7 +1651,7 @@ async fn test_drain_multiple_requests_natural_batch() {
             keys: vec![Bytes::from(format!("key{i}"))],
             consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead),
         };
-        let (tx, rx) = MaybeCloneOneshot::new();
+        let (tx, rx) = oneshot::channel();
         state.push_client_cmd(ClientCmd::Read(req, tx), &ctx);
         receivers.push(rx);
     }
@@ -1678,11 +1674,8 @@ async fn test_drain_multiple_requests_natural_batch() {
     );
 
     // Verify: All 10 requests received responses
-    for (i, mut rx) in receivers.into_iter().enumerate() {
-        assert!(
-            rx.recv().await.is_ok(),
-            "Request {i} should succeed in batch"
-        );
+    for (i, rx) in receivers.into_iter().enumerate() {
+        assert!(rx.await.is_ok(), "Request {i} should succeed in batch");
     }
 
     // Note: MockReplicationCore expects exactly 1 call - confirms single quorum
@@ -1735,7 +1728,7 @@ async fn test_drain_max_batch_size_limit() {
             keys: vec![Bytes::from(format!("key{i}"))],
             consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead),
         };
-        let (tx, _rx) = MaybeCloneOneshot::new();
+        let (tx, _rx) = oneshot::channel();
         state.push_client_cmd(ClientCmd::Read(req, tx), &ctx);
     }
 
@@ -1829,7 +1822,7 @@ async fn test_linearizable_read_batch_single_quorum() {
             keys: vec![Bytes::from(format!("key{i}"))],
             consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead),
         };
-        let (tx, rx) = MaybeCloneOneshot::new();
+        let (tx, rx) = oneshot::channel();
         state.push_client_cmd(ClientCmd::Read(req, tx), &ctx);
         receivers.push(rx);
     }
@@ -1838,8 +1831,8 @@ async fn test_linearizable_read_batch_single_quorum() {
     state.flush_cmd_buffers(&ctx, &internal_event_tx).await.unwrap();
 
     // Verify: All 5 requests succeeded
-    for (i, mut rx) in receivers.into_iter().enumerate() {
-        assert!(rx.recv().await.is_ok(), "Request {i} should succeed");
+    for (i, rx) in receivers.into_iter().enumerate() {
+        assert!(rx.await.is_ok(), "Request {i} should succeed");
     }
 
     // Verify: MockReplicationCore received exactly 1 call
@@ -1898,7 +1891,7 @@ async fn test_lease_read_valid_lease_serves_immediately() {
         keys: vec![Bytes::from_static(b"key1")],
         consistency_policy: Some(ReadConsistencyPolicy::LeaseRead),
     };
-    let (tx, mut rx) = MaybeCloneOneshot::new();
+    let (tx, rx) = oneshot::channel();
 
     // Action: process_lease_read directly (valid lease → serve immediately, no quorum)
     let result = state.process_lease_read(req, tx, &ctx, &internal_event_tx).await;
@@ -1907,7 +1900,7 @@ async fn test_lease_read_valid_lease_serves_immediately() {
     assert!(result.is_ok(), "Should succeed with valid lease");
 
     // Verify: client receives Ok response
-    let client_response = rx.recv().await;
+    let client_response = rx.await;
     assert!(
         client_response.is_ok(),
         "Oneshot should have received a message"
@@ -1962,7 +1955,7 @@ async fn test_linearizable_read_rejected_when_noop_not_committed() {
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
     // noop_log_id = None by default — noop not yet committed.
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(
         ClientReadRequest {
             client_id: 1,
@@ -1978,7 +1971,7 @@ async fn test_linearizable_read_rejected_when_noop_not_committed() {
 
     // After fix: client receives LeaderNotReady (noop not yet committed).
     // Before fix: client receives Ok (unsafe — no quorum confirmation).
-    let result = resp_rx.recv().await.unwrap();
+    let result = resp_rx.await.unwrap();
     assert!(
         result.is_err(),
         "expected LeaderNotReady error before noop commits, but got Ok"
@@ -2075,7 +2068,7 @@ async fn test_lease_read_empty_payload_verification_hangs_in_multi_node() {
         keys: vec![Bytes::from_static(b"key1")],
         consistency_policy: Some(ReadConsistencyPolicy::LeaseRead),
     };
-    let (tx, _rx) = MaybeCloneOneshot::new();
+    let (tx, _rx) = oneshot::channel();
 
     // process_lease_read must return immediately (no blocking await on quorum)
     let start = std::time::Instant::now();
@@ -2222,7 +2215,7 @@ async fn test_linearizable_read_served_without_quorum_in_minority_partition() {
         keys: vec![safe_kv_bytes(1)],
         consistency_policy: Some(ReadConsistencyPolicy::LinearizableRead),
     };
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, mut resp_rx) = oneshot::channel();
     state.push_client_cmd(ClientCmd::Read(req, resp_tx), &ctx);
 
     tokio::time::timeout(
@@ -2277,13 +2270,13 @@ async fn test_scan_cmd_leader_delivers_result() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     state.push_client_cmd(
         ClientCmd::Scan(Bytes::from("/services/"), resp_tx),
         &context,
     );
 
-    let result = resp_rx.recv().await.expect("channel not closed").expect("scan succeeded");
+    let result = resp_rx.await.expect("channel not closed").expect("scan succeeded");
     match result.result {
         Some(ClientResponsePayload::Scan(scan_result)) => {
             assert_eq!(scan_result.revision, 42);
@@ -2312,13 +2305,13 @@ async fn test_scan_cmd_leader_propagates_sm_error() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     state.push_client_cmd(
         ClientCmd::Scan(Bytes::from("/services/"), resp_tx),
         &context,
     );
 
-    let err = resp_rx.recv().await.expect("channel not closed").unwrap_err();
+    let err = resp_rx.await.expect("channel not closed").unwrap_err();
     // The tonic Status is created from e.to_string() which renders as "Storage operation
     // failed" (the outer SystemError::Storage variant). Verify it's Internal.
     assert_eq!(err.code(), Code::Internal);
@@ -2341,10 +2334,10 @@ async fn test_scan_cmd_leader_rejects_empty_prefix_without_reading_state_machine
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     state.push_client_cmd(ClientCmd::Scan(Bytes::new(), resp_tx), &context);
 
-    let response = resp_rx.recv().await.expect("channel not closed").expect("a typed response");
+    let response = resp_rx.await.expect("channel not closed").expect("a typed response");
     assert_eq!(response.error, ErrorCode::InvalidRequest);
     assert!(
         response.result.is_none(),
@@ -2373,10 +2366,10 @@ async fn test_scan_cmd_leader_passes_one_byte_prefix_to_state_machine() {
 
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     state.push_client_cmd(ClientCmd::Scan(Bytes::from("/"), resp_tx), &context);
 
-    let response = resp_rx.recv().await.expect("channel not closed").expect("scan succeeded");
+    let response = resp_rx.await.expect("channel not closed").expect("scan succeeded");
     assert_eq!(response.error, ErrorCode::Success);
     assert!(matches!(response.result, Some(ClientResponsePayload::Scan(ref r)) if r.revision == 7));
 }
@@ -2400,7 +2393,7 @@ async fn test_lease_read_reports_state_machine_failure_as_error() {
     let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
     state.test_update_lease_timestamp(); // lease valid: served immediately
 
-    let (resp_tx, mut resp_rx) = MaybeCloneOneshot::new();
+    let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     state
         .process_lease_read(
@@ -2416,7 +2409,7 @@ async fn test_lease_read_reports_state_machine_failure_as_error() {
         .await
         .expect("answering the client is not a node failure");
 
-    let response = resp_rx.recv().await.unwrap().unwrap();
+    let response = resp_rx.await.unwrap().unwrap();
     assert_eq!(response.error, ErrorCode::StorageIoError);
     assert!(response.result.is_none());
 }
