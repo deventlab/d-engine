@@ -94,6 +94,7 @@ The Raft log and the hard state (current term and vote) are one trait now. Imple
 | `replace_range()`                                                                                 | Delete it. The engine now calls `truncate` then `persist_entries`; `truncate` past the last entry must leave `last_index` unchanged |
 | `is_write_durable()` returning `false`                                                            | Delete it. `flush()` already does the sync                                                                                          |
 | `is_write_durable()` returning `true`                                                             | Delete it, and make `flush()` return `Ok(())`: your writes are already on disk                                                      |
+| Methods that return `d_engine::Error`                                                             | Return `std::io::Result`. Replace `StorageError::DbError(e.to_string())` with `io::Error::other(e)`                                 |
 
 `save_hard_state` must be durable when it returns: the node answers a vote right after it and no `flush()` follows. Sync the write inside `save_hard_state`. `HardState::encode_to_vec()` and `HardState::decode()` give you an encoding that later versions can still read.
 

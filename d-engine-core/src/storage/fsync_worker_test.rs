@@ -257,7 +257,7 @@ fn test_run_until_caught_up_poisons_and_notifies_fatal_on_flush_failure() {
 
     let mut mock = MockStorageEngine::new();
     mock.expect_flush()
-        .returning(|| Err(crate::Error::Fatal("simulated fdatasync EIO".into())));
+        .returning(|| Err(std::io::Error::other("simulated fdatasync EIO")));
     let worker = Arc::new(FsyncWorker::new(
         1,
         Arc::new(mock),

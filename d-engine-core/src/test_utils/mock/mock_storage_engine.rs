@@ -205,7 +205,7 @@ impl MockStorageEngine {
         // First flush fails — leaves pending_max non-zero (only success path zeros it).
         mock.expect_flush()
             .once()
-            .returning(|| Err(crate::Error::Fatal("simulated fsync failure".into())));
+            .returning(|| Err(std::io::Error::other("simulated fsync failure")));
         // All subsequent flushes succeed.
         mock.expect_flush().returning(|| Ok(()));
 
@@ -233,11 +233,9 @@ impl MockStorageEngine {
         // First persist_entries() call fails. Registered before the
         // always-succeeds fallback below — mockall tries expectations in
         // registration order, so the stricter `.once()` one must come first.
-        mock.expect_persist_entries().once().returning(|_| {
-            Err(crate::Error::Fatal(
-                "simulated persist_entries failure".into(),
-            ))
-        });
+        mock.expect_persist_entries()
+            .once()
+            .returning(|_| Err(std::io::Error::other("simulated persist_entries failure")));
         // All subsequent persist_entries() calls succeed.
         Self::configure_persist_entries_success(&mut mock, &id);
 
@@ -254,7 +252,7 @@ impl MockStorageEngine {
         // Registered before `configure_mocks`' always-succeeds `truncate()` —
         // mockall tries expectations in registration order, so this one always wins.
         mock.expect_truncate()
-            .returning(|_| Err(crate::Error::Fatal("simulated truncate failure".into())));
+            .returning(|_| Err(std::io::Error::other("simulated truncate failure")));
         Self::configure_mocks(&mut mock, &id);
         Self::configure_persist_entries_success(&mut mock, &id);
         mock.expect_flush().returning(|| Ok(()));
@@ -272,7 +270,7 @@ impl MockStorageEngine {
         Self::configure_save_hard_state_success(&mut mock, &id);
         mock.expect_flush().returning(|| Ok(()));
         mock.expect_purge()
-            .returning(|_| Err(crate::Error::Fatal("simulated purge failure".into())));
+            .returning(|_| Err(std::io::Error::other("simulated purge failure")));
 
         mock
     }
@@ -286,11 +284,8 @@ impl MockStorageEngine {
         Self::configure_persist_entries_success(&mut mock, &id);
         Self::configure_purge_success(&mut mock);
         mock.expect_flush().returning(|| Ok(()));
-        mock.expect_save_hard_state().returning(|_| {
-            Err(crate::Error::Fatal(
-                "simulated save_hard_state failure".into(),
-            ))
-        });
+        mock.expect_save_hard_state()
+            .returning(|_| Err(std::io::Error::other("simulated save_hard_state failure")));
 
         mock
     }
@@ -308,7 +303,7 @@ impl MockStorageEngine {
         Self::configure_purge_success(&mut mock);
         Self::configure_save_hard_state_success(&mut mock, &id);
         mock.expect_flush()
-            .returning(|| Err(crate::Error::Fatal("simulated fsync failure".into())));
+            .returning(|| Err(std::io::Error::other("simulated fsync failure")));
 
         mock
     }
@@ -386,7 +381,7 @@ impl MockStorageEngine {
             if let Some(gate) = rx.lock().unwrap().take() {
                 let _ = gate.recv(); // blocks until the test sends ()
             }
-            Err(crate::Error::Fatal("simulated fsync failure".into()))
+            Err(std::io::Error::other("simulated fsync failure"))
         });
 
         (mock, tx)

@@ -14,6 +14,8 @@ d-engine supports **pluggable storage** through the `StorageEngine` trait. This 
 ## 1. Implement the Trait
 
 ```rust,ignore
+use std::io;
+
 use d_engine::StorageEngine;
 use async_trait::async_trait;
 
@@ -21,22 +23,22 @@ struct CustomStorageEngine;
 
 #[async_trait]
 impl StorageEngine for CustomStorageEngine {
-    async fn persist_entries(&self, entries: Vec<Entry>) -> Result<(), Error> {
+    async fn persist_entries(&self, entries: Vec<Entry>) -> io::Result<()> {
         // Your implementation - batch operations recommended
         Ok(())
     }
 
-    fn save_hard_state(&self, state: &HardState) -> Result<(), Error> {
+    fn save_hard_state(&self, state: &HardState) -> io::Result<()> {
         // Persist the hard state (term and vote) and make it durable before returning
         Ok(())
     }
 
-    fn load_hard_state(&self) -> Result<Option<HardState>, Error> {
+    fn load_hard_state(&self) -> io::Result<Option<HardState>> {
         // Load the persisted hard state, or None on a node that never saved one
         Ok(None)
     }
 
-    fn flush(&self) -> Result<(), Error> {
+    fn flush(&self) -> io::Result<()> {
         // Make everything written so far durable: log entries and the hard state.
         // A store whose writes are already durable still implements it, as Ok(()).
         Ok(())
@@ -60,6 +62,7 @@ impl StorageEngine for CustomStorageEngine {
   `persist_entries()`—the framework batches entries and calls `flush()` once per batch,
   which amortises the `fsync` cost across many entries.
 - **Resource Management**: Clean up resources in `Drop` implementation
+- **Errors**: Every method except `last_index()` returns `std::io::Result`. Wrap your storage library's error with `.map_err(io::Error::other)?`; the original error stays attached for the log. The engine treats every error as fatal and stops the node
 
 ## 3. StorageEngine API Reference
 

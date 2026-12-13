@@ -10,7 +10,6 @@ use d_engine_proto::common::LogId;
 #[cfg(any(test, feature = "__test_support"))]
 use mockall::automock;
 
-use crate::Error;
 use crate::HardState;
 
 /// High-performance storage abstraction for Raft consensus
@@ -19,6 +18,9 @@ use crate::HardState;
 /// - Zero-cost abstractions through static dispatch
 /// - Async-ready for I/O parallelism
 /// - Minimal interface for maximum performance
+///
+/// Every method except `last_index()` returns `std::io::Result`. Wrap your storage library's
+/// error with `io::Error::other`. The engine treats every error as fatal and stops the node.
 #[cfg_attr(any(test, feature = "__test_support"), automock)]
 #[async_trait]
 pub trait StorageEngine: Send + Sync + 'static {
@@ -30,7 +32,7 @@ pub trait StorageEngine: Send + Sync + 'static {
     async fn persist_entries(
         &self,
         entries: Vec<Entry>,
-    ) -> Result<(), Error>;
+    ) -> std::io::Result<()>;
 
     /// Get entries in range [start, end] (inclusive)
     ///
@@ -39,7 +41,7 @@ pub trait StorageEngine: Send + Sync + 'static {
     fn get_entries(
         &self,
         range: RangeInclusive<u64>,
-    ) -> Result<Vec<Entry>, Error>;
+    ) -> std::io::Result<Vec<Entry>>;
 
     /// Remove every entry with index `<= cutoff.index`, and store `cutoff` as the purge boundary
     /// that `load_purge_boundary()` returns.
@@ -53,7 +55,7 @@ pub trait StorageEngine: Send + Sync + 'static {
     async fn purge(
         &self,
         cutoff_index: LogId,
-    ) -> Result<(), Error>;
+    ) -> std::io::Result<()>;
 
     /// Delete every entry with index `>= from_index`. The engine calls it when a leader's entries
     /// conflict with this node's tail, then writes the leader's entries with `persist_entries`.
@@ -67,7 +69,7 @@ pub trait StorageEngine: Send + Sync + 'static {
     async fn truncate(
         &self,
         from_index: u64,
-    ) -> Result<(), Error>;
+    ) -> std::io::Result<()>;
 
     /// Persist the hard state (current term and votedFor).
     ///
@@ -76,16 +78,16 @@ pub trait StorageEngine: Send + Sync + 'static {
     fn save_hard_state(
         &self,
         state: &HardState,
-    ) -> Result<(), Error>;
+    ) -> std::io::Result<()>;
 
     /// Load the persisted hard state, or `None` on a node that has never saved one.
-    fn load_hard_state(&self) -> Result<Option<HardState>, Error>;
+    fn load_hard_state(&self) -> std::io::Result<Option<HardState>>;
 
     /// Make every log entry written so far durable.
     ///
     /// The engine calls it before it answers an RPC that depends on what was written. A store
     /// whose writes are already durable when they return still implements it, as `Ok(())`.
-    fn flush(&self) -> Result<(), Error>;
+    fn flush(&self) -> std::io::Result<()>;
 
     /// Index of the last entry stored, or 0 when none is: an empty log, or every entry purged.
     ///
@@ -100,5 +102,5 @@ pub trait StorageEngine: Send + Sync + 'static {
     /// uses this to restore `last_purged_index/term` after a restart so that
     /// `entry_term(last_purged_index)` returns the correct term even though
     /// the entry has been removed from the in-memory log.
-    fn load_purge_boundary(&self) -> Result<Option<LogId>, Error>;
+    fn load_purge_boundary(&self) -> std::io::Result<Option<LogId>>;
 }

@@ -357,7 +357,7 @@ async fn test_flush_after_poisoned_does_not_call_persist_entries() {
         mock.expect_persist_entries().returning(move |entries| {
             calls.lock().unwrap().push(entries.iter().map(|e| e.index).collect());
             if should_fail.load(std::sync::atomic::Ordering::Acquire) {
-                Err(crate::Error::Fatal("simulated disk failure".into()))
+                Err(std::io::Error::other("simulated disk failure"))
             } else {
                 Ok(())
             }
@@ -424,7 +424,7 @@ async fn test_flush_returns_catch_up_persist_error_instead_of_swallowing_it() {
     let mut mock = MockStorageEngine::new();
     mock.expect_last_index().returning(|| 0);
     mock.expect_persist_entries()
-        .returning(|_| Err(crate::Error::Fatal("simulated disk failure".into())));
+        .returning(|_| Err(std::io::Error::other("simulated disk failure")));
     mock.expect_truncate().returning(|_| Ok(()));
     mock.expect_get_entries().returning(|_| Ok(vec![]));
     mock.expect_purge().returning(|_| Ok(()));

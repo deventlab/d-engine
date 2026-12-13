@@ -204,10 +204,6 @@ pub enum StorageError {
         source: std::io::Error,
     },
 
-    /// Serialization failures for persisted data
-    #[error(transparent)]
-    BincodeError(#[from] bincode::Error),
-
     /// State machine application errors
     #[error("State Machine error: {0}")]
     StateMachineError(String),
@@ -219,10 +215,6 @@ pub enum StorageError {
     // /// Snapshot creation/restoration failures
     // #[error("Snapshot operation failed: {0}")]
     // Snapshot(String),
-    /// Configuration storage failures
-    #[error("Configuration storage error: {0}")]
-    ConfigStorage(String),
-
     /// Embedded database errors
     #[error("Embedded database error: {0}")]
     DbError(String),
