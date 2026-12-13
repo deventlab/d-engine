@@ -1,13 +1,12 @@
+use std::io;
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
-use d_engine_core::Error;
 use d_engine_core::HardState;
 use d_engine_core::StorageEngine;
-use d_engine_core::StorageError;
 use d_engine_proto::common::Entry;
 use d_engine_proto::common::LogId;
 use prost::Message;
@@ -49,7 +48,7 @@ pub struct RocksDBStorageEngine {
 
 impl RocksDBStorageEngine {
     /// Opens (or creates) a dedicated RocksDB instance for log + meta storage.
-    pub fn new<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
+    pub fn new<P: AsRef<Path>>(path: P) -> io::Result<Self> {
         Self::with_options(path, RocksDBOptions::default())
     }
 
@@ -57,7 +56,7 @@ impl RocksDBStorageEngine {
     pub fn with_options<P: AsRef<Path>>(
         path: P,
         options: RocksDBOptions,
-    ) -> Result<Self, Error> {
+    ) -> io::Result<Self> {
         let db_opts = super::base_db_options(options);
 
         // Small: the log is read from RocksDB only at startup; the engine serves reads from memory.
@@ -66,7 +65,7 @@ impl RocksDBStorageEngine {
         let meta_cf = ColumnFamilyDescriptor::new(META_CF, super::meta_cf_options(&cache));
 
         let db = DB::open_cf_descriptors(&db_opts, path, vec![log_cf, meta_cf])
-            .map_err(|e| StorageError::DbError(e.to_string()))?;
+            .map_err(io::Error::other)?;
         let mut last_index = 0;
 
         // Find the last index by seeking to the end and reading the first (largest) key
@@ -111,11 +110,11 @@ impl StorageEngine for RocksDBStorageEngine {
     async fn persist_entries(
         &self,
         entries: Vec<Entry>,
-    ) -> Result<(), Error> {
+    ) -> io::Result<()> {
         let cf = self
             .db
             .cf_handle(LOG_CF)
-            .ok_or_else(|| StorageError::DbError("Log column family not found".to_string()))?;
+            .ok_or_else(|| io::Error::other("Log column family not found"))?;
 
         let mut batch = WriteBatch::default();
         let mut max_index = 0;
@@ -126,7 +125,7 @@ impl StorageEngine for RocksDBStorageEngine {
             value_buf.clear();
             entry
                 .encode(&mut value_buf)
-                .map_err(|e| StorageError::SerializationError(e.to_string()))?;
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             batch.put_cf(&cf, key, &value_buf);
             max_index = max_index.max(entry.index);
         }
@@ -135,9 +134,7 @@ impl StorageEngine for RocksDBStorageEngine {
         // sync=false: write to OS page cache only. The IO thread calls flush_wal(true)
         // (Method C drain-then-fsync) to make entries crash-safe in a single batched fsync.
         write_opts.set_sync(false);
-        self.db
-            .write_opt(&batch, &write_opts)
-            .map_err(|e| StorageError::DbError(e.to_string()))?;
+        self.db.write_opt(&batch, &write_opts).map_err(io::Error::other)?;
 
         if max_index > 0 {
             self.last_index.store(max_index, Ordering::SeqCst);
@@ -149,11 +146,11 @@ impl StorageEngine for RocksDBStorageEngine {
     fn get_entries(
         &self,
         range: RangeInclusive<u64>,
-    ) -> Result<Vec<Entry>, Error> {
+    ) -> io::Result<Vec<Entry>> {
         let cf = self
             .db
             .cf_handle(LOG_CF)
-            .ok_or_else(|| StorageError::DbError("Log column family not found".to_string()))?;
+            .ok_or_else(|| io::Error::other("Log column family not found"))?;
 
         let start_key = Self::index_to_key(*range.start());
         let mut entries = Vec::new();
@@ -161,7 +158,7 @@ impl StorageEngine for RocksDBStorageEngine {
         let iter = self.db.iterator_cf(&cf, IteratorMode::From(&start_key, Direction::Forward));
 
         for item in iter {
-            let (key, value) = item.map_err(|e| StorageError::DbError(e.to_string()))?;
+            let (key, value) = item.map_err(io::Error::other)?;
 
             // Convert key to u64 for comparison
             if key.len() != 8 {
@@ -177,7 +174,7 @@ impl StorageEngine for RocksDBStorageEngine {
             }
 
             let entry = Entry::decode(&*value)
-                .map_err(|e| StorageError::SerializationError(e.to_string()))?;
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             entries.push(entry);
         }
 
@@ -187,15 +184,15 @@ impl StorageEngine for RocksDBStorageEngine {
     async fn purge(
         &self,
         cutoff_index: LogId,
-    ) -> Result<(), Error> {
+    ) -> io::Result<()> {
         let cf = self
             .db
             .cf_handle(LOG_CF)
-            .ok_or_else(|| StorageError::DbError("Log column family not found".to_string()))?;
+            .ok_or_else(|| io::Error::other("Log column family not found"))?;
         let cf_meta = self
             .db
             .cf_handle(META_CF)
-            .ok_or_else(|| StorageError::DbError("Meta column family not found".to_string()))?;
+            .ok_or_else(|| io::Error::other("Meta column family not found"))?;
 
         // One batch: the entries and the boundary go together or not at all. Removing the entries
         // without the boundary would lose the term of the last purged entry.
@@ -207,7 +204,7 @@ impl StorageEngine for RocksDBStorageEngine {
             Self::index_to_key(cutoff_index.index.saturating_add(1)),
         );
         batch.put_cf(&cf_meta, PURGE_BOUNDARY_KEY, cutoff_index.encode_to_vec());
-        self.db.write(&batch).map_err(|e| StorageError::DbError(e.to_string()))?;
+        self.db.write(&batch).map_err(io::Error::other)?;
 
         // Purging through the last entry leaves none stored; a restart would find 0 as well.
         let mut last = self.last_index.load(Ordering::SeqCst);
@@ -227,11 +224,11 @@ impl StorageEngine for RocksDBStorageEngine {
     async fn truncate(
         &self,
         from_index: u64,
-    ) -> Result<(), Error> {
+    ) -> io::Result<()> {
         let cf = self
             .db
             .cf_handle(LOG_CF)
-            .ok_or_else(|| StorageError::DbError("Log column family not found".to_string()))?;
+            .ok_or_else(|| io::Error::other("Log column family not found"))?;
 
         let mut batch = WriteBatch::default();
 
@@ -240,7 +237,7 @@ impl StorageEngine for RocksDBStorageEngine {
         let end_key = Self::index_to_key(u64::MAX);
         batch.delete_range_cf(&cf, start_key, end_key);
 
-        self.db.write(&batch).map_err(|e| StorageError::DbError(e.to_string()))?;
+        self.db.write(&batch).map_err(io::Error::other)?;
 
         // The log is contiguous, so what remains ends at from_index - 1, or at the old
         // last_index when from_index is past the end and nothing was removed.
@@ -249,19 +246,15 @@ impl StorageEngine for RocksDBStorageEngine {
         Ok(())
     }
 
-    fn load_purge_boundary(&self) -> Result<Option<LogId>, Error> {
+    fn load_purge_boundary(&self) -> io::Result<Option<LogId>> {
         let cf_meta = self
             .db
             .cf_handle(META_CF)
-            .ok_or_else(|| StorageError::DbError("Meta column family not found".to_string()))?;
-        match self
-            .db
-            .get_cf(&cf_meta, PURGE_BOUNDARY_KEY)
-            .map_err(|e| StorageError::DbError(e.to_string()))?
-        {
+            .ok_or_else(|| io::Error::other("Meta column family not found"))?;
+        match self.db.get_cf(&cf_meta, PURGE_BOUNDARY_KEY).map_err(io::Error::other)? {
             Some(bytes) => LogId::decode(&*bytes)
                 .map(Some)
-                .map_err(|e| StorageError::SerializationError(e.to_string()).into()),
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
             None => Ok(None),
         }
     }
@@ -270,11 +263,11 @@ impl StorageEngine for RocksDBStorageEngine {
     fn save_hard_state(
         &self,
         state: &HardState,
-    ) -> Result<(), Error> {
+    ) -> io::Result<()> {
         let cf = self
             .db
             .cf_handle(META_CF)
-            .ok_or_else(|| StorageError::DbError("Meta column family not found".to_string()))?;
+            .ok_or_else(|| io::Error::other("Meta column family not found"))?;
 
         let serialized = state.encode_to_vec();
 
@@ -282,33 +275,31 @@ impl StorageEngine for RocksDBStorageEngine {
         write_opts.set_sync(true);
         self.db
             .put_cf_opt(&cf, HARD_STATE_KEY, serialized, &write_opts)
-            .map_err(|e| StorageError::DbError(e.to_string()))?;
+            .map_err(io::Error::other)?;
         Ok(())
     }
 
-    fn load_hard_state(&self) -> Result<Option<HardState>, Error> {
+    fn load_hard_state(&self) -> io::Result<Option<HardState>> {
         let cf = self
             .db
             .cf_handle(META_CF)
-            .ok_or_else(|| StorageError::DbError("Meta column family not found".to_string()))?;
+            .ok_or_else(|| io::Error::other("Meta column family not found"))?;
 
-        match self
-            .db
-            .get_cf(&cf, HARD_STATE_KEY)
-            .map_err(|e| StorageError::DbError(e.to_string()))?
-        {
-            Some(bytes) => Ok(Some(HardState::decode(&bytes)?)),
+        match self.db.get_cf(&cf, HARD_STATE_KEY).map_err(io::Error::other)? {
+            Some(bytes) => {
+                Ok(Some(HardState::decode(&bytes).map_err(|e| {
+                    io::Error::new(io::ErrorKind::InvalidData, e)
+                })?))
+            }
             None => Ok(None),
         }
     }
 
-    fn flush(&self) -> Result<(), Error> {
+    fn flush(&self) -> io::Result<()> {
         // WAL fsync is sufficient for crash-safety: data in WAL can be replayed on restart.
         // memtable flush is RocksDB's internal concern — triggered automatically in background.
         let t0 = std::time::Instant::now();
-        self.db
-            .flush_wal(true)
-            .map_err(|e| StorageError::DbError(format!("Failed to flush WAL: {e}")))?;
+        self.db.flush_wal(true).map_err(io::Error::other)?;
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         metrics::histogram!("server.storage.rocksdb.wal_flush_ms").record(ms);
         Ok(())

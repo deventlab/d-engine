@@ -78,6 +78,7 @@ impl StateMachineTestSuite {
         Self::test_snapshot_operations(&builder).await?;
         Self::test_reads_during_snapshot_install_see_old_new_or_fail(&builder).await?;
         Self::test_get_multi_during_snapshot_install_never_mixes_old_and_new(&builder).await?;
+        Self::test_get_multi_during_apply_never_mixes_two_chunks(&builder).await?;
         Self::test_snapshot_taken_during_writes_never_skips_entries_after_restart(&builder).await?;
         Self::test_restart_after_crash_finds_position_and_data_of_the_same_entry(&builder).await?;
 
@@ -570,6 +571,90 @@ impl StateMachineTestSuite {
             violations.is_empty(),
             "a scan_prefix during apply_chunk returned a revision newer than its entries, for \
              example: {:?} ({} reads, {} violations)",
+            &violations[..violations.len().min(3)],
+            reads.load(Ordering::Relaxed),
+            violations.len()
+        );
+        Ok(())
+    }
+
+    /// A multi-key read that overlaps `apply_chunk` must come from one state.
+    ///
+    /// Scenario: a service registry stores `addr` and `version` of one service. Each deployment
+    /// updates both keys in one chunk, to the same deployment number. A client keeps reading both
+    /// with one `get_multi` while deployments are applied. Getting `addr` from deployment 7 and
+    /// `version` from deployment 8 routes traffic to an instance that never ran that version.
+    ///
+    /// Expected: both values in each answer come from the same deployment.
+    pub async fn test_get_multi_during_apply_never_mixes_two_chunks<B: StateMachineBuilder>(
+        builder: &B
+    ) -> Result<(), Error> {
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering;
+        const DEPLOYMENTS: u64 = 1000;
+
+        let sm = builder.build().await?;
+        let keys = vec![
+            Bytes::from_static(b"/svc/addr"),
+            Bytes::from_static(b"/svc/version"),
+        ];
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let violations = Arc::new(Mutex::new(Vec::<String>::new()));
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                let (sm, keys, stop, reads, violations) = (
+                    sm.clone(),
+                    keys.clone(),
+                    stop.clone(),
+                    reads.clone(),
+                    violations.clone(),
+                );
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        // A failed read is allowed; it shows nothing wrong.
+                        // A short or long answer is recorded too, instead of panicking on an index:
+                        // a panicking reader never counts a read, and the test would wait forever.
+                        if let Ok(values) = sm.get_multi(&keys)
+                            && !matches!(values.as_slice(), [addr, version] if addr == version)
+                        {
+                            violations.lock().unwrap().push(format!("{values:?}"));
+                        }
+                        reads.fetch_add(1, Ordering::Relaxed);
+                    }
+                })
+            })
+            .collect();
+        while reads.load(Ordering::Relaxed) == 0 {
+            tokio::task::yield_now().await;
+        }
+
+        let mut applied = Ok(());
+        for d in 1..=DEPLOYMENTS {
+            let deployment = Bytes::from(d.to_string());
+            let chunk = [
+                create_insert_entry(2 * d - 1, keys[0].clone(), deployment.clone()),
+                create_insert_entry(2 * d, keys[1].clone(), deployment),
+            ];
+            if let Err(e) = sm.apply_chunk(&chunk).await {
+                applied = Err(e);
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        for reader in readers {
+            reader.join().expect("a reader thread panicked");
+        }
+        applied?;
+
+        let violations = violations.lock().unwrap();
+        assert!(
+            violations.is_empty(),
+            "a get_multi during apply_chunk mixed values from two chunks, for example: {:?} \
+             ({} reads, {} violations)",
             &violations[..violations.len().min(3)],
             reads.load(Ordering::Relaxed),
             violations.len()
@@ -2072,6 +2157,13 @@ mod default_scan_prefix_tests {
             Ok(None)
         }
 
+        fn get_multi(
+            &self,
+            keys: &[Bytes],
+        ) -> std::io::Result<Vec<Option<Bytes>>> {
+            Ok(vec![None; keys.len()])
+        }
+
         async fn apply_chunk(
             &self,
             _chunk: &[ApplyEntry],
@@ -2208,6 +2300,15 @@ mod install_reader_suite_tests {
             key: &[u8],
         ) -> std::io::Result<Option<Bytes>> {
             Ok(self.durable.data.read().unwrap().get(key).cloned())
+        }
+
+        fn get_multi(
+            &self,
+            keys: &[Bytes],
+        ) -> std::io::Result<Vec<Option<Bytes>>> {
+            // One read lock for all keys, so they all come from the same state.
+            let data = self.durable.data.read().unwrap();
+            Ok(keys.iter().map(|k| data.get(k.as_ref()).cloned()).collect())
         }
 
         async fn apply_chunk(

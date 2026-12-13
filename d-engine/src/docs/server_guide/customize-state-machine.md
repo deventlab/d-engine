@@ -36,8 +36,8 @@ impl StateMachine for CustomStateMachine {
     // Do not rely on it for crash safety: if `shutdown_apply_timeout_ms` expires it runs after the
     // node has returned, or not at all if the process exits first. A restart must be correct
     // without it, so persist last_applied together with the data it describes.
-    // If you share your storage handle with the application (a cloneable state machine), the
-    // state machine is not dropped when the engine stops, so do not rely on Drop alone.
+    // If your app keeps its own handle to the storage, the storage stays open until that
+    // handle is dropped too.
     //
     // fn close(&self) -> io::Result<()> {
     //     let flushed = self.backend.flush();
@@ -48,6 +48,12 @@ impl StateMachine for CustomStateMachine {
     fn get(&self, key_buffer: &[u8]) -> io::Result<Option<Bytes>> {
         // Retrieve value by key
         self.backend.get(key_buffer)
+    }
+
+    fn get_multi(&self, keys: &[Bytes]) -> io::Result<Vec<Option<Bytes>>> {
+        // Read every key from one view (one read transaction, a snapshot, or one lock),
+        // so a snapshot install can't land between two keys.
+        self.backend.get_multi(keys)
     }
 
     async fn apply_chunk(&self, chunk: &[ApplyEntry]) -> io::Result<Vec<ApplyResult>> {
@@ -123,7 +129,7 @@ impl StateMachine for CustomStateMachine {
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ----------- |
 | `close()`                    | Last step at shutdown: persist what must survive a restart and release exclusive OS resources (e.g. DB lock file), even if persisting fails; returns the first error. May be called more than once. Nothing is called after it starts. Default `Ok(())`. | Sync       | Medium      |
 | `get()`                      | Read value by key                                                                                                                                                                                                                                        | Sync       | High        |
-| `get_multi()`                | Read several keys from one consistent state. Default calls `get()` per key; override it if your storage can read a batch from one snapshot                                                                                                               | Sync       | Medium      |
+| `get_multi()`                | Read several keys from one consistent state: one read transaction, a snapshot, or one lock for the whole batch. No default, because reads run alongside `apply_chunk()` and `apply_snapshot_from_file()`                                                | Sync       | Medium      |
 | `scan_prefix()`              | Return every key with the given prefix. Default returns an error; override it to support prefix scans (e.g. watch)                                                                                                                                       | Sync       | Optional    |
 | `apply_chunk()`              | Apply committed entries                                                                                                                                                                                                                                  | Async      | Critical    |
 | `last_applied()`             | Get last applied index                                                                                                                                                                                                                                   | Sync       | High        |
@@ -208,6 +214,8 @@ let engine = EmbeddedEngine::start_custom(
     None,           // optional config file
 ).await?;
 ```
+
+Does your app also read the data itself? See "Reading your data directly" on `EmbeddedEngine::start_custom`.
 
 Running a standalone gRPC server instead of embedding? Use `StandaloneEngine::run_custom` — same arguments, plus a shutdown signal.
 

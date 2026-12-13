@@ -4,6 +4,7 @@
 //! overwrite-based segments) while keeping d-engine's Raft core and state
 //! machine untouched. The single raft group lives under a fixed region id.
 
+use std::io;
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
@@ -148,26 +149,24 @@ impl StorageEngine for RaftEngineStorage {
     async fn persist_entries(
         &self,
         entries: Vec<Entry>,
-    ) -> Result<(), Error> {
+    ) -> io::Result<()> {
         let mut batch = LogBatch::default();
         let raft_entries: Vec<EntryRecord> = entries.into_iter().map(EntryRecord::from).collect();
 
         batch
             .add_entries::<EntryAdapter>(LOG_REGION_ID, &raft_entries)
-            .map_err(|e| StorageError::LogStorage(e.to_string()))?;
+            .map_err(io::Error::other)?;
         // sync=false: lands in the OS page cache; the IO thread's flush()
         // (`Engine::sync`) makes it durable, mirroring the RocksDB adapter's
         // drain-then-fsync model.
-        self.engine
-            .write(&mut batch, false)
-            .map_err(|e| StorageError::LogStorage(e.to_string()))?;
+        self.engine.write(&mut batch, false).map_err(io::Error::other)?;
         Ok(())
     }
 
     fn get_entries(
         &self,
         range: RangeInclusive<u64>,
-    ) -> Result<Vec<Entry>, Error> {
+    ) -> io::Result<Vec<Entry>> {
         let Some(first) = self.engine.first_index(LOG_REGION_ID) else {
             return Ok(Vec::new());
         };
@@ -181,14 +180,14 @@ impl StorageEngine for RaftEngineStorage {
         let mut raw = Vec::new();
         self.engine
             .fetch_entries_to::<EntryAdapter>(LOG_REGION_ID, begin, end + 1, None, &mut raw)
-            .map_err(|e| StorageError::LogStorage(e.to_string()))?;
+            .map_err(io::Error::other)?;
         Ok(raw.into_iter().map(|r| r.entry).collect())
     }
 
     async fn purge(
         &self,
         cutoff_index: LogId,
-    ) -> Result<(), Error> {
+    ) -> io::Result<()> {
         // Compact the prefix and record the boundary in one batch, so a reader
         // never sees entries gone before the boundary is persisted (#442).
         let mut batch = LogBatch::default();
@@ -206,17 +205,15 @@ impl StorageEngine for RaftEngineStorage {
                 PURGE_BOUNDARY_KEY.to_vec(),
                 cutoff_index.encode_to_vec(),
             )
-            .map_err(|e| StorageError::LogStorage(e.to_string()))?;
-        self.engine
-            .write(&mut batch, false)
-            .map_err(|e| StorageError::LogStorage(e.to_string()))?;
+            .map_err(io::Error::other)?;
+        self.engine.write(&mut batch, false).map_err(io::Error::other)?;
         Ok(())
     }
 
     async fn truncate(
         &self,
         from_index: u64,
-    ) -> Result<(), Error> {
+    ) -> io::Result<()> {
         let (Some(first), Some(last)) = (
             self.engine.first_index(LOG_REGION_ID),
             self.engine.last_index(LOG_REGION_ID),
@@ -235,60 +232,57 @@ impl StorageEngine for RaftEngineStorage {
             let keep = self
                 .engine
                 .get_entry::<EntryAdapter>(LOG_REGION_ID, from_index - 1)
-                .map_err(|e| StorageError::LogStorage(e.to_string()))?
-                .ok_or_else(|| {
-                    StorageError::LogStorage(format!("entry {} missing", from_index - 1))
-                })?;
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other(format!("entry {} missing", from_index - 1)))?;
             batch
                 .add_entries::<EntryAdapter>(LOG_REGION_ID, &[keep])
-                .map_err(|e| StorageError::LogStorage(e.to_string()))?;
+                .map_err(io::Error::other)?;
         } else {
             // Nothing below `from_index` survives: compact past the last entry.
             batch.add_command(LOG_REGION_ID, Command::Compact { index: last + 1 });
         }
-        self.engine
-            .write(&mut batch, false)
-            .map_err(|e| StorageError::LogStorage(e.to_string()))?;
+        self.engine.write(&mut batch, false).map_err(io::Error::other)?;
         Ok(())
     }
 
     fn save_hard_state(
         &self,
         state: &HardState,
-    ) -> Result<(), Error> {
+    ) -> io::Result<()> {
         let bytes = state.encode_to_vec();
         let mut batch = LogBatch::default();
         batch
             .put(META_REGION_ID, HARD_STATE_KEY.to_vec(), bytes)
-            .map_err(|e| StorageError::LogStorage(e.to_string()))?;
+            .map_err(io::Error::other)?;
         // Synced here: the vote must be on disk before this returns, and no `flush()` follows.
-        self.engine
-            .write(&mut batch, true)
-            .map_err(|e| StorageError::LogStorage(e.to_string()))?;
+        self.engine.write(&mut batch, true).map_err(io::Error::other)?;
         Ok(())
     }
 
-    fn load_hard_state(&self) -> Result<Option<HardState>, Error> {
+    fn load_hard_state(&self) -> io::Result<Option<HardState>> {
         match self.engine.get(META_REGION_ID, HARD_STATE_KEY) {
-            Some(bytes) => Ok(Some(HardState::decode(&bytes)?)),
+            Some(bytes) => {
+                Ok(Some(HardState::decode(&bytes).map_err(|e| {
+                    io::Error::new(io::ErrorKind::InvalidData, e)
+                })?))
+            }
             None => Ok(None),
         }
     }
 
-    fn flush(&self) -> Result<(), Error> {
-        self.engine.sync().map_err(|e| StorageError::LogStorage(e.to_string()))?;
-        Ok(())
+    fn flush(&self) -> io::Result<()> {
+        self.engine.sync().map_err(io::Error::other)
     }
 
     fn last_index(&self) -> u64 {
         self.engine.last_index(LOG_REGION_ID).unwrap_or(0)
     }
 
-    fn load_purge_boundary(&self) -> Result<Option<LogId>, Error> {
+    fn load_purge_boundary(&self) -> io::Result<Option<LogId>> {
         match self.engine.get(META_REGION_ID, PURGE_BOUNDARY_KEY) {
             Some(bytes) => LogId::decode(&*bytes)
                 .map(Some)
-                .map_err(|e| StorageError::SerializationError(e.to_string()).into()),
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
             None => Ok(None),
         }
     }

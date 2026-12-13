@@ -34,6 +34,7 @@ The trait went from 17 methods to 8, and the engine now owns snapshots. Go throu
 | `generate_snapshot_data(dir, last_included)`                                                                              | Drop `last_included`. Return the position of the last entry the exported data contains.      |
 | A snapshot checksum, or stale / duplicate / conflict checks in `apply_snapshot_from_file`                                 | Delete. The engine does them and calls you only for a newer snapshot.                        |
 | `Arc<MyStateMachine>` passed to the engine                                                                                | Pass `MyStateMachine` by value.                                                              |
+| No `get_multi`                                                                                                            | Write one. Read every key from one view: a read transaction, a snapshot, or one lock.        |
 
 **Errors.** Every method except `last_applied()`, which returns a `LogId` and cannot fail, returns `std::io::Result`. You no longer build `d_engine::Error` or `StorageError`. `?` works on an `io::Error` as is; convert any other error with `io::Error::other`:
 
@@ -67,8 +68,7 @@ EmbeddedEngine::start_custom(dir, storage, sm, None).await?;
 ```
 
 - `EmbeddedEngine` and `EmbeddedClient` no longer have type parameters.
-- `FileStateMachine::new` and `RocksDBStateMachine::new` return `std::io::Result<Self>` instead of `d_engine::Error`. Code that uses `?` keeps compiling; only code that matches on `d_engine::Error` variants from these constructors needs a change.
-- If you read your own storage directly (for example `DLmdb`), share the storage handles behind an `Arc` inside a `Clone` state machine; give the engine one clone and keep the other.
+- If you read your own storage directly, keep your own handle to it before you hand the state machine over. See "Reading your data directly" on `EmbeddedEngine::start_custom`.
 - Embedded reads (`get_eventual`, lease reads) go through the ReadActor, as in standalone mode: one extra channel hop.
 - Existing snapshot archives have no `.meta` record, so a node reports no snapshot until it builds its next one. The snapshot directory may contain only regular files and directories.
 
@@ -93,6 +93,7 @@ The Raft log and the hard state (current term and vote) are one trait now. Imple
 | `replace_range()`                                                                                 | Delete it. The engine now calls `truncate` then `persist_entries`; `truncate` past the last entry must leave `last_index` unchanged |
 | `is_write_durable()` returning `false`                                                            | Delete it. `flush()` already does the sync                                                                                          |
 | `is_write_durable()` returning `true`                                                             | Delete it, and make `flush()` return `Ok(())`: your writes are already on disk                                                      |
+| Methods that return `d_engine::Error`                                                             | Return `std::io::Result`. Replace `StorageError::DbError(e.to_string())` with `io::Error::other(e)`                                 |
 
 `save_hard_state` must be durable when it returns: the node answers a vote right after it and no `flush()` follows. Sync the write inside `save_hard_state`. `HardState::encode_to_vec()` and `HardState::decode()` give you an encoding that later versions can still read.
 

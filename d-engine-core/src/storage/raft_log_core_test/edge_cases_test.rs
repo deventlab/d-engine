@@ -123,8 +123,8 @@ fn entry_at(
 /// startup reads with the given results.
 fn new_over(
     last_index: u64,
-    entries: crate::Result<Vec<Entry>>,
-    boundary: crate::Result<Option<LogId>>,
+    entries: std::io::Result<Vec<Entry>>,
+    boundary: std::io::Result<Option<LogId>>,
 ) -> crate::Result<std::sync::Arc<crate::RaftLogCore<crate::MockTypeConfig>>> {
     let mut mock = crate::MockStorageEngine::new();
     mock.expect_last_index().return_const(last_index);
@@ -146,7 +146,7 @@ fn new_over(
 async fn test_new_fails_when_the_log_cannot_be_read() {
     let result = new_over(
         10,
-        Err(crate::Error::Fatal("simulated read error".into())),
+        Err(std::io::Error::other("simulated read error")),
         Ok(None),
     );
 
@@ -176,7 +176,7 @@ async fn test_new_fails_when_the_purge_boundary_cannot_be_read() {
     let result = new_over(
         10,
         Ok((6..=10).map(|i| entry_at(i, 1)).collect()),
-        Err(crate::Error::Fatal("simulated read error".into())),
+        Err(std::io::Error::other("simulated read error")),
     );
 
     let err = result.expect_err("a purge boundary read error must fail startup");

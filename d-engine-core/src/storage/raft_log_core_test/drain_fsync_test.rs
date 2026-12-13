@@ -365,7 +365,7 @@ async fn test_conflict_persist_failure_after_truncate_poisons() {
         let should_fail = persist_should_fail.clone();
         mock.expect_persist_entries().returning(move |_| {
             if should_fail.load(Ordering::Acquire) {
-                Err(Error::Fatal("simulated persist failure".into()))
+                Err(std::io::Error::other("simulated persist failure"))
             } else {
                 Ok(())
             }
@@ -415,13 +415,11 @@ async fn test_conflict_persist_failure_after_truncate_poisons() {
         vec![2],
         "the divergent tail must be removed from index 2 before the new tail is written"
     );
-    match result {
-        Err(Error::Fatal(msg)) => assert!(
-            msg.contains("simulated persist failure"),
-            "the caller must get the failed write's own error, got: {msg}"
-        ),
-        other => panic!("expected the persist failure to surface, got: {other:?}"),
-    }
+    let err = result.expect_err("the persist failure must surface");
+    assert!(
+        format!("{err:?}").contains("simulated persist failure"),
+        "the caller must get the failed write's own error, got: {err:?}"
+    );
     assert!(
         raft_log.is_poisoned(),
         "a failed write after a successful truncate must poison the log"

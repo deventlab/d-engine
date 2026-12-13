@@ -759,3 +759,55 @@ fn test_open_with_unreadable_hard_state_fails() {
         "an unreadable hard state must be an error, not a node that never voted"
     );
 }
+
+/// A hard state file that does not decode is reported as invalid data, so an operator reading the
+/// error knows the file is damaged rather than missing or unreadable.
+#[test]
+fn test_open_with_unreadable_hard_state_reports_invalid_data() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(FileStorageEngine::new(dir.path().to_path_buf()).unwrap());
+    std::fs::write(
+        dir.path().join("meta").join("hard_state.bin"),
+        [0xff, 0xff, 0xff],
+    )
+    .unwrap();
+
+    let err = FileStorageEngine::new(dir.path().to_path_buf()).unwrap_err();
+
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "got: {err:?}");
+}
+
+/// A purge boundary file that does not decode stops the engine from opening, as invalid data.
+/// Starting anyway would leave the node believing nothing was purged, and it would serve a log
+/// with a hole where the purged entries were.
+#[test]
+fn test_open_with_unreadable_purge_boundary_fails_with_invalid_data() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(FileStorageEngine::new(dir.path().to_path_buf()).unwrap());
+    std::fs::write(
+        dir.path().join("meta").join("purge_boundary.bin"),
+        [0xff, 0xff, 0xff],
+    )
+    .unwrap();
+
+    let err = FileStorageEngine::new(dir.path().to_path_buf()).unwrap_err();
+
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "got: {err:?}");
+}
+
+/// A data directory that points at a regular file fails with the operating system's own error,
+/// so the operator sees why, not a generic message.
+#[test]
+fn test_open_on_a_file_instead_of_a_directory_returns_the_os_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let not_a_dir = dir.path().join("data");
+    std::fs::write(&not_a_dir, b"not a directory").unwrap();
+
+    let err = FileStorageEngine::new(not_a_dir).unwrap_err();
+
+    assert_eq!(
+        err.kind(),
+        std::io::ErrorKind::NotADirectory,
+        "got: {err:?}"
+    );
+}

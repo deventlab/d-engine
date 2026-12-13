@@ -360,8 +360,10 @@ pub(crate) trait RaftRoleState: Send + Sync + 'static {
         self.shared_state().voted_for()
     }
 
-    /// Only sanctioned way to change current_term/voted_for: mutate + persist in
-    /// one call. Persist failure propagates via `?`, no rollback.
+    /// Only sanctioned way to change current_term/voted_for. The new value is saved first and
+    /// reaches memory only after the save succeeds: a failed save leaves memory as it was, so no
+    /// later request is answered from a vote or term that is not on disk, and the next call
+    /// tries the save again.
     fn commit_hard_state(
         &mut self,
         ctx: &RaftContext<Self::T>,
@@ -371,11 +373,13 @@ pub(crate) trait RaftRoleState: Send + Sync + 'static {
         if term.is_none() && voted_for.is_none() {
             return Ok(false);
         }
-        let result = self.shared_state_mut().set_hard_state(term, voted_for);
-        if result.changed {
-            ctx.raft_log().save_hard_state(&self.shared_state().hard_state())?;
+
+        let (next, change) = self.shared_state().next_hard_state(term, voted_for);
+        if change.changed {
+            ctx.raft_log().save_hard_state(&next)?; // fails → memory still holds the old value
+            self.shared_state_mut().apply_hard_state(next); // only after the save succeeded
         }
-        Ok(result.is_new_leader_commitment)
+        Ok(change.is_new_leader_commitment)
     }
 
     //--- Timer related ---

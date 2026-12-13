@@ -3,7 +3,6 @@ mod rocksdb_storage_engine;
 
 use std::path::Path;
 
-use d_engine_core::Error;
 pub use rocksdb_state_machine::*;
 pub use rocksdb_storage_engine::*;
 
@@ -48,7 +47,7 @@ const STATE_MACHINE_DIR: &str = "state_machine";
 /// ```
 pub fn open_rocksdb<P: AsRef<Path>>(
     data_dir: P
-) -> Result<(RocksDBStorageEngine, RocksDBStateMachine), Error> {
+) -> std::io::Result<(RocksDBStorageEngine, RocksDBStateMachine)> {
     open_rocksdb_with_options(data_dir, RocksDBOptions::default())
 }
 
@@ -70,7 +69,7 @@ pub fn open_rocksdb<P: AsRef<Path>>(
 pub fn open_rocksdb_with_options<P: AsRef<Path>>(
     data_dir: P,
     options: RocksDBOptions,
-) -> Result<(RocksDBStorageEngine, RocksDBStateMachine), Error> {
+) -> std::io::Result<(RocksDBStorageEngine, RocksDBStateMachine)> {
     let data_dir = data_dir.as_ref();
     let storage = RocksDBStorageEngine::with_options(data_dir.join(STORAGE_DIR), options)?;
     let sm = RocksDBStateMachine::with_options(data_dir.join(STATE_MACHINE_DIR), options)?;

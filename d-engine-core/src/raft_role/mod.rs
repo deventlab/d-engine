@@ -80,7 +80,7 @@ pub struct HardState {
     pub voted_for: Option<VotedFor>,
 }
 
-/// Outcome of a `set_hard_state()` call — two independent signals with
+/// Outcome of a `next_hard_state()` call — two independent signals with
 /// different purposes, do not conflate them.
 pub(crate) struct HardStateChange {
     /// True if the persisted HardState actually differs from before this
@@ -218,49 +218,50 @@ impl SharedState {
         self.hard_state.current_term
     }
 
-    /// Applies term/vote changes to in-memory state and reports whether this
-    /// represents a NEW leader commitment — used by callers to decide whether to
-    /// fire a `LeaderDiscovered` notification. Must NOT fire on every heartbeat
-    /// that merely reconfirms an already-known leader, only on a genuine
-    /// transition (see match arms below).
+    /// Works out the hard state after applying `term` and `voted_for`, without changing
+    /// anything, and reports whether it differs from the current one and whether it is a NEW
+    /// leader commitment. The latter decides whether to fire a `LeaderDiscovered` notification:
+    /// it must not fire on every heartbeat that merely reconfirms an already-known leader, only
+    /// on a genuine transition (see match arms below).
     ///
-    /// Private by design: this is the only method allowed to touch `hard_state`
-    /// directly. Its one and only caller is `commit_hard_state()` on
-    /// `RaftRoleState`, which always follows it with `save_hard_state()` —
-    /// nothing may split "mutate" from "persist" into two separately-callable
-    /// steps.
-    fn set_hard_state(
-        &mut self,
+    /// Its only caller is `commit_hard_state()` on `RaftRoleState`, which saves the result and
+    /// only then calls `apply_hard_state()`.
+    fn next_hard_state(
+        &self,
         term: Option<u64>,
         voted_for: Option<VotedFor>,
-    ) -> HardStateChange {
+    ) -> (HardState, HardStateChange) {
+        let mut next = self.hard_state; // a copy; self is not touched
         let mut changed = false;
 
         if let Some(t) = term
-            && t != self.hard_state.current_term
+            && t != next.current_term
         {
             // Raft §5.1: a new term starts with `votedFor = null`. A vote cast in an older
             // term must not outlive the term change, or it blocks a legitimate vote request
             // in the new term. A vote supplied by the caller is applied below.
-            if t > self.hard_state.current_term {
-                self.hard_state.voted_for = None;
+            if t > next.current_term {
+                next.voted_for = None;
             }
-            self.hard_state.current_term = t;
+            next.current_term = t;
             changed = true;
         }
 
         let Some(new_vote) = voted_for else {
-            return HardStateChange {
-                changed,
-                is_new_leader_commitment: false,
-            };
+            return (
+                next,
+                HardStateChange {
+                    changed,
+                    is_new_leader_commitment: false,
+                },
+            );
         };
 
-        if self.hard_state.voted_for != Some(new_vote) {
+        if next.voted_for != Some(new_vote) {
             changed = true;
         }
 
-        let is_new_leader_commitment = match self.hard_state.voted_for {
+        let is_new_leader_commitment = match next.voted_for {
             Some(old) => {
                 new_vote.committed
                     && (old.voted_for_id != new_vote.voted_for_id
@@ -271,11 +272,26 @@ impl SharedState {
             None => new_vote.committed,
         };
 
-        self.hard_state.voted_for = Some(new_vote);
-        HardStateChange {
-            changed,
-            is_new_leader_commitment,
-        }
+        next.voted_for = Some(new_vote);
+
+        (
+            next,
+            HardStateChange {
+                changed,
+                is_new_leader_commitment,
+            },
+        )
+    }
+
+    /// Writes a hard state that `commit_hard_state()` has already saved to disk.
+    ///
+    /// Private by design: apart from test helpers, this is the only method that changes
+    /// `hard_state`, and `commit_hard_state()` is its only caller.
+    fn apply_hard_state(
+        &mut self,
+        next: HardState,
+    ) {
+        self.hard_state = next;
     }
 
     fn voted_for(&self) -> Result<Option<VotedFor>> {
@@ -288,10 +304,6 @@ impl SharedState {
         term: u64,
     ) {
         self.hard_state.current_term = term;
-    }
-
-    pub(crate) fn hard_state(&self) -> HardState {
-        self.hard_state
     }
 }
 

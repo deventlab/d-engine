@@ -1,11 +1,12 @@
 use async_trait::async_trait;
 use d_engine::{
-    Error, HardState, ProstError, Result, StorageEngine, StorageError,
+    HardState, Result, StorageEngine, StorageError,
     common::{Entry, LogId},
 };
 use prost::Message;
 use sled::Batch;
 use sled::IVec;
+use std::io;
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
@@ -33,7 +34,7 @@ impl StorageEngine for SledStorageEngine {
     async fn persist_entries(
         &self,
         entries: Vec<Entry>,
-    ) -> Result<()> {
+    ) -> io::Result<()> {
         let mut batch = Batch::default();
         let mut max_index = 0;
 
@@ -46,21 +47,22 @@ impl StorageEngine for SledStorageEngine {
             max_index = max_index.max(entry.index);
         }
 
-        self.tree.apply_batch(batch).map_err(|e| StorageError::DbError(e.to_string()))?;
+        self.tree.apply_batch(batch).map_err(io::Error::other)?;
         self.refresh_last_index()
     }
 
     fn get_entries(
         &self,
         range: RangeInclusive<u64>,
-    ) -> Result<Vec<Entry>> {
+    ) -> io::Result<Vec<Entry>> {
         let start = SledStorageEngine::index_to_key(*range.start());
         let end = SledStorageEngine::index_to_key(*range.end());
         let mut entries = Vec::new();
 
         for item in self.tree.range(start..=end) {
-            let (_, value) = item.map_err(|e| StorageError::DbError(e.to_string()))?;
-            let entry = Entry::decode(&*value).map_err(|e| Error::from(ProstError::Decode(e)))?;
+            let (_, value) = item.map_err(io::Error::other)?;
+            let entry = Entry::decode(&*value)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             entries.push(entry);
         }
 
@@ -70,14 +72,14 @@ impl StorageEngine for SledStorageEngine {
     async fn purge(
         &self,
         cutoff_index: LogId,
-    ) -> Result<()> {
+    ) -> io::Result<()> {
         // The boundary reaches disk before any entry is removed: sled does not order writes
         // across trees, and losing the entries but not the boundary would lose the term of the
         // last purged entry. A crash after this flush leaves old entries, which `new` drops.
         self.meta_tree
             .insert(PURGE_BOUNDARY_KEY, cutoff_index.encode_to_vec())
-            .map_err(|e| StorageError::DbError(e.to_string()))?;
-        self.meta_tree.flush().map_err(|e| StorageError::DbError(e.to_string()))?;
+            .map_err(io::Error::other)?;
+        self.meta_tree.flush().map_err(io::Error::other)?;
 
         self.remove_up_to(cutoff_index.index)?;
         self.refresh_last_index()
@@ -86,49 +88,49 @@ impl StorageEngine for SledStorageEngine {
     async fn truncate(
         &self,
         from_index: u64,
-    ) -> Result<()> {
+    ) -> io::Result<()> {
         let start_key = SledStorageEngine::index_to_key(from_index);
         let mut batch = Batch::default();
 
         for item in self.tree.range(start_key..) {
-            let (key, _) = item.map_err(|e| StorageError::DbError(e.to_string()))?;
+            let (key, _) = item.map_err(io::Error::other)?;
             batch.remove(key);
         }
 
-        self.tree.apply_batch(batch).map_err(|e| StorageError::DbError(e.to_string()))?;
+        self.tree.apply_batch(batch).map_err(io::Error::other)?;
         self.refresh_last_index()
     }
 
     fn save_hard_state(
         &self,
         state: &HardState,
-    ) -> Result<()> {
+    ) -> io::Result<()> {
         let bytes = state.encode_to_vec();
         self.meta_tree
             .insert(HARD_STATE_KEY, IVec::from(bytes))
-            .map_err(|e| StorageError::DbError(e.to_string()))?;
+            .map_err(io::Error::other)?;
         // The vote must be on disk before this returns: no flush() follows it.
-        self.meta_tree.flush().map_err(|e| StorageError::DbError(e.to_string()))?;
+        self.meta_tree.flush().map_err(io::Error::other)?;
         Ok(())
     }
 
-    fn load_hard_state(&self) -> Result<Option<HardState>> {
-        match self
-            .meta_tree
-            .get(HARD_STATE_KEY)
-            .map_err(|e| StorageError::DbError(e.to_string()))?
-        {
+    fn load_hard_state(&self) -> io::Result<Option<HardState>> {
+        match self.meta_tree.get(HARD_STATE_KEY).map_err(io::Error::other)? {
             // A value that does not decode is an error: the node must not start believing it
             // never voted.
-            Some(bytes) => Ok(Some(HardState::decode(&bytes)?)),
+            Some(bytes) => {
+                Ok(Some(HardState::decode(&bytes).map_err(|e| {
+                    io::Error::new(io::ErrorKind::InvalidData, e)
+                })?))
+            }
             None => Ok(None),
         }
     }
 
-    fn flush(&self) -> Result<()> {
+    fn flush(&self) -> io::Result<()> {
         trace!("StorageEngine flush");
-        self.tree.flush().map_err(|e| StorageError::DbError(e.to_string()))?;
-        self.meta_tree.flush().map_err(|e| StorageError::DbError(e.to_string()))?;
+        self.tree.flush().map_err(io::Error::other)?;
+        self.meta_tree.flush().map_err(io::Error::other)?;
         Ok(())
     }
 
@@ -136,15 +138,11 @@ impl StorageEngine for SledStorageEngine {
         self.last_index.load(Ordering::Acquire)
     }
 
-    fn load_purge_boundary(&self) -> Result<Option<LogId>> {
-        match self
-            .meta_tree
-            .get(PURGE_BOUNDARY_KEY)
-            .map_err(|e| StorageError::DbError(e.to_string()))?
-        {
+    fn load_purge_boundary(&self) -> io::Result<Option<LogId>> {
+        match self.meta_tree.get(PURGE_BOUNDARY_KEY).map_err(io::Error::other)? {
             Some(bytes) => LogId::decode(bytes.as_ref())
                 .map(Some)
-                .map_err(|e| StorageError::DbError(e.to_string()).into()),
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
             None => Ok(None),
         }
     }
@@ -200,12 +198,15 @@ impl SledStorageEngine {
 
     /// Read the last stored index from the tree into the cache. A read error, or a key that is
     /// not an 8-byte index, is an error: reporting 0 would make the node start with an empty log.
-    fn refresh_last_index(&self) -> Result<()> {
-        let last = match self.tree.last().map_err(|e| StorageError::DbError(e.to_string()))? {
+    fn refresh_last_index(&self) -> io::Result<()> {
+        let last = match self.tree.last().map_err(io::Error::other)? {
             None => 0,
             Some((key, _)) => {
                 let bytes: [u8; 8] = key.as_ref().try_into().map_err(|_| {
-                    StorageError::DbError(format!("log key is not an 8-byte index: {key:?}"))
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("log key is not an 8-byte index: {key:?}"),
+                    )
                 })?;
                 u64::from_be_bytes(bytes)
             }
@@ -218,15 +219,15 @@ impl SledStorageEngine {
     fn remove_up_to(
         &self,
         up_to: u64,
-    ) -> Result<()> {
+    ) -> io::Result<()> {
         let start = SledStorageEngine::index_to_key(0);
         let end = SledStorageEngine::index_to_key(up_to);
         let mut batch = Batch::default();
         for item in self.tree.range(start..=end) {
-            let (key, _) = item.map_err(|e| StorageError::DbError(e.to_string()))?;
+            let (key, _) = item.map_err(io::Error::other)?;
             batch.remove(key);
         }
-        self.tree.apply_batch(batch).map_err(|e| StorageError::DbError(e.to_string()))?;
+        self.tree.apply_batch(batch).map_err(io::Error::other)?;
         Ok(())
     }
 

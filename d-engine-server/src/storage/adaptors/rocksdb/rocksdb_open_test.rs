@@ -94,6 +94,21 @@ fn test_open_rocksdb_concurrent_open_of_the_same_path_fails() {
     );
 }
 
+/// When the database cannot be opened, the error keeps RocksDB's own error, so the operator sees
+/// its message (here: the lock is held by another open) instead of a copy turned into text.
+#[test]
+fn test_open_rocksdb_failure_keeps_the_rocksdb_error() {
+    let dir = TempDir::new().expect("temp dir");
+    let _first = open_rocksdb(dir.path()).expect("first open");
+
+    let err = open_rocksdb(dir.path()).expect_err("second open must fail");
+
+    assert!(
+        err.get_ref().is_some_and(|inner| inner.is::<rocksdb::Error>()),
+        "the RocksDB error must be kept as the source, got: {err:?}"
+    );
+}
+
 /// What a node wrote through the two handles is found again when the directory is opened again:
 /// the hard state in the log database and the data and position in the state machine database.
 #[tokio::test]

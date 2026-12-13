@@ -4829,3 +4829,75 @@ async fn test_install_snapshot_conflicting_with_a_committed_entry_is_fatal() {
         "the leader must not be told the install succeeded"
     );
 }
+
+/// Two identical vote requests from candidate 1 for term 100 are handled one after the other, and
+/// every save of the vote fails with the I/O error a real storage engine returns.
+///
+/// Neither may be answered `vote_granted: true`. Before the fix, the first request kept the vote
+/// in memory although the save failed; the second saw "nothing changed", skipped the save and
+/// granted. After a restart the node no longer knows it voted and can vote for another candidate
+/// in term 100, so two leaders can win the same term.
+#[tokio::test]
+async fn test_handle_vote_request_repeated_after_failed_save_is_not_granted() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
+
+    let mut election_handler = MockElectionCore::<MockTypeConfig>::new();
+    election_handler.expect_handle_vote_request().returning(|_, _, _, _| {
+        Ok(StateUpdate {
+            new_voted_for: Some(VotedFor {
+                voted_for_id: 1,
+                voted_for_term: 100,
+                committed: false,
+            }),
+            term_update: Some(100),
+        })
+    });
+    context.handlers.election_handler = election_handler;
+
+    let mut raft_log = MockRaftLog::new();
+    raft_log.expect_last_log_id().returning(|| None);
+    raft_log.expect_save_hard_state().returning(|_| {
+        Err(crate::StorageError::IoError(std::io::Error::other("disk full")).into())
+    });
+    context.storage.raft_log = Arc::new(raft_log);
+
+    let mut state =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    let term_before = state.current_term();
+    let vote_before = state.voted_for().unwrap();
+
+    for attempt in 1..=2 {
+        let (resp_tx, mut resp_rx) = oneshot::channel();
+        let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+        let result = state
+            .handle_inbound_event(
+                create_vote_request_event(100, 1, resp_tx),
+                &context,
+                internal_event_tx,
+            )
+            .await;
+
+        assert!(
+            result.is_err(),
+            "request {attempt}: a vote that could not be saved must be reported as an error"
+        );
+        if let Ok(Ok(response)) = resp_rx.try_recv() {
+            assert!(
+                !response.vote_granted,
+                "request {attempt}: granted a vote that is not on disk"
+            );
+        }
+    }
+
+    assert_eq!(
+        state.current_term(),
+        term_before,
+        "the unsaved term must not be kept"
+    );
+    assert_eq!(
+        state.voted_for().unwrap(),
+        vote_before,
+        "the unsaved vote must not be kept"
+    );
+}

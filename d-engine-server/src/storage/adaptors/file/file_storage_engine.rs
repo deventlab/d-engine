@@ -14,10 +14,8 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
-use d_engine_core::Error;
 use d_engine_core::HardState;
 use d_engine_core::StorageEngine;
-use d_engine_core::StorageError;
 use d_engine_proto::common::Entry;
 use d_engine_proto::common::LogId;
 use prost::Message;
@@ -76,7 +74,7 @@ pub struct FileStorageEngine {
 impl FileStorageEngine {
     /// Creates new file-based storage engine: the log in `data_dir/logs`, the hard state in
     /// `data_dir/meta`.
-    pub fn new(data_dir: PathBuf) -> Result<Self, Error> {
+    pub fn new(data_dir: PathBuf) -> std::io::Result<Self> {
         let log_dir = data_dir.join("logs");
         let meta_dir = data_dir.join("meta");
 
@@ -146,19 +144,19 @@ impl FileStorageEngine {
     ///
     /// A file that exists but does not decode is an error: the engine must not start believing
     /// nothing was purged.
-    fn load_purge_boundary_from_file(meta_dir: &Path) -> Result<Option<LogId>, Error> {
+    fn load_purge_boundary_from_file(meta_dir: &Path) -> std::io::Result<Option<LogId>> {
         let path = meta_dir.join(PURGE_BOUNDARY_FILE_NAME);
         if !path.exists() {
             return Ok(None);
         }
         let bytes = fs::read(&path)?;
-        let boundary =
-            LogId::decode(bytes.as_slice()).map_err(|e| StorageError::DbError(e.to_string()))?;
+        let boundary = LogId::decode(bytes.as_slice())
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         Ok(Some(boundary))
     }
 
     /// Load the hard state from its file on startup.
-    fn load_hard_state_from_file(&self) -> Result<(), Error> {
+    fn load_hard_state_from_file(&self) -> std::io::Result<()> {
         let hard_state_path = self.meta_dir.join(HARD_STATE_FILE_NAME);
 
         if hard_state_path.exists() {
@@ -168,7 +166,8 @@ impl FileStorageEngine {
 
             // A file that does not decode is an error: the node must not start believing it
             // never voted.
-            HardState::decode(&buffer)?;
+            HardState::decode(&buffer)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
             *self.hard_state.lock().unwrap() = Some(buffer);
             info!("Loaded hard state from file");
         }
@@ -180,7 +179,7 @@ impl FileStorageEngine {
     fn write_hard_state_file(
         &self,
         value: &[u8],
-    ) -> Result<(), Error> {
+    ) -> std::io::Result<()> {
         // The vote must survive a crash and a power loss: replace the file atomically, synced to
         // disk, so a crash midway leaves the old hard state, never an empty or partial file.
         super::file_state_machine::write_file_atomically(
@@ -192,7 +191,7 @@ impl FileStorageEngine {
 
     #[allow(dead_code)]
     #[cfg(test)]
-    pub(crate) fn reset_sync(&self) -> Result<(), Error> {
+    pub(crate) fn reset_sync(&self) -> std::io::Result<()> {
         let mut inner = self.inner.lock().unwrap();
         inner.file.set_len(0)?;
         inner.file.seek(SeekFrom::Start(0))?;
@@ -205,7 +204,7 @@ impl FileStorageEngine {
 }
 
 /// Sync a directory so the entries it holds survive a power loss.
-fn sync_dir(dir: &Path) -> Result<(), Error> {
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;
     Ok(())
@@ -213,7 +212,7 @@ fn sync_dir(dir: &Path) -> Result<(), Error> {
 
 impl FileStorageEngineInner {
     /// Load entries from file on startup. Returns the last index found.
-    fn load_from_file(&mut self) -> Result<u64, Error> {
+    fn load_from_file(&mut self) -> std::io::Result<u64> {
         self.file.seek(SeekFrom::Start(0))?;
 
         let mut buffer = Vec::new();
@@ -263,12 +262,12 @@ impl FileStorageEngineInner {
     fn write_encoded(
         &mut self,
         encoded: &[u8],
-    ) -> Result<u64, Error> {
+    ) -> std::io::Result<u64> {
         self.file.seek(SeekFrom::End(0))?;
         let len = encoded.len() as u64;
         self.file.write_all(&len.to_be_bytes())?;
         self.file.write_all(encoded)?;
-        Ok(self.file.stream_position()?)
+        self.file.stream_position()
     }
 
     /// File end position of the last entry *before* `from_index`.
@@ -314,7 +313,7 @@ impl StorageEngine for FileStorageEngine {
     async fn persist_entries(
         &self,
         entries: Vec<Entry>,
-    ) -> Result<(), Error> {
+    ) -> std::io::Result<()> {
         if entries.is_empty() {
             return Ok(());
         }
@@ -341,7 +340,7 @@ impl StorageEngine for FileStorageEngine {
     fn get_entries(
         &self,
         range: RangeInclusive<u64>,
-    ) -> Result<Vec<Entry>, Error> {
+    ) -> std::io::Result<Vec<Entry>> {
         let inner = self.inner.lock().unwrap();
         Ok(inner.entries.range(range).map(|(_, e)| e.clone()).collect())
     }
@@ -349,7 +348,7 @@ impl StorageEngine for FileStorageEngine {
     async fn purge(
         &self,
         cutoff_index: LogId,
-    ) -> Result<(), Error> {
+    ) -> std::io::Result<()> {
         let mut inner = self.inner.lock().unwrap();
 
         // Record the boundary before removing anything: a crash after this point leaves the
@@ -392,7 +391,7 @@ impl StorageEngine for FileStorageEngine {
     async fn truncate(
         &self,
         from_index: u64,
-    ) -> Result<(), Error> {
+    ) -> std::io::Result<()> {
         let mut inner = self.inner.lock().unwrap();
 
         // Compute truncation point from end_pos index — no file read required.
@@ -410,7 +409,7 @@ impl StorageEngine for FileStorageEngine {
     fn save_hard_state(
         &self,
         state: &HardState,
-    ) -> Result<(), Error> {
+    ) -> std::io::Result<()> {
         let serialized = state.encode_to_vec();
 
         // Held through the write: saves never share the temporary file, and the cache
@@ -423,10 +422,11 @@ impl StorageEngine for FileStorageEngine {
         Ok(())
     }
 
-    fn load_hard_state(&self) -> Result<Option<HardState>, Error> {
+    fn load_hard_state(&self) -> std::io::Result<Option<HardState>> {
         match self.hard_state.lock().unwrap().as_deref() {
             Some(bytes) => {
-                let state = HardState::decode(bytes)?;
+                let state = HardState::decode(bytes)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
                 info!("Loaded hard state from memory");
                 Ok(Some(state))
             }
@@ -437,7 +437,7 @@ impl StorageEngine for FileStorageEngine {
         }
     }
 
-    fn flush(&self) -> Result<(), Error> {
+    fn flush(&self) -> std::io::Result<()> {
         let t0 = std::time::Instant::now();
         let mut inner = self.inner.lock().unwrap();
         inner.file.flush()?;
@@ -452,7 +452,7 @@ impl StorageEngine for FileStorageEngine {
         self.last_index.load(Ordering::SeqCst)
     }
 
-    fn load_purge_boundary(&self) -> Result<Option<LogId>, Error> {
+    fn load_purge_boundary(&self) -> std::io::Result<Option<LogId>> {
         Ok(*self.purge_boundary.lock().unwrap())
     }
 }

@@ -95,6 +95,13 @@ impl StateMachine for SlowApplyProbe {
         self.note_read();
         self.inner.get(key_buffer)
     }
+    fn get_multi(
+        &self,
+        keys: &[Bytes],
+    ) -> std::io::Result<Vec<Option<Bytes>>> {
+        self.note_read();
+        self.inner.get_multi(keys)
+    }
     fn last_applied(&self) -> LogId {
         self.inner.last_applied()
     }

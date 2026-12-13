@@ -168,7 +168,7 @@ async fn test_conflict_truncate_failure_poisons_log_and_rejects_future_writes() 
 
     // truncate always fails — simulates an unrecoverable disk error.
     mock.expect_truncate()
-        .returning(|_| Err(crate::Error::Fatal("simulated disk failure".into())));
+        .returning(|_| Err(std::io::Error::other("simulated disk failure")));
 
     mock.expect_last_index().returning(|| 0);
     mock.expect_persist_entries().returning(|_| Ok(()));

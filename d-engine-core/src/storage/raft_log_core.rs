@@ -402,7 +402,7 @@ where
         if let Err(e) = self.storage.truncate(from_index).await {
             error!(?self.node_id, "truncate_from failed (fatal): {e:?}");
             self.mark_poisoned_and_notify(format!("truncate_from failed: {e:?}"));
-            return Err(e);
+            return Err(e.into());
         }
         let new_last = from_index - 1;
         let (tx, rx) = oneshot::channel();
@@ -535,7 +535,7 @@ where
     }
 
     fn load_hard_state(&self) -> Result<Option<HardState>> {
-        self.storage.load_hard_state()
+        Ok(self.storage.load_hard_state()?)
     }
 
     fn save_hard_state(
@@ -548,7 +548,8 @@ where
         self.storage.save_hard_state(hard_state).inspect_err(|e| {
             error!(?self.node_id, "save_hard_state failed (fatal): {e:?}");
             self.mark_poisoned_and_notify(format!("save_hard_state failed: {e:?}"));
-        })
+        })?;
+        Ok(())
     }
 
     async fn close(&self) {
@@ -921,7 +922,7 @@ where
         if let Err(e) = self.storage.truncate(from_index).await {
             error!(?self.node_id, "truncate failed (fatal): {e:?}");
             self.mark_poisoned_and_notify(format!("truncate failed: {e:?}"));
-            return Err(e);
+            return Err(e.into());
         }
         self.persisted_index.fetch_min(from_index.saturating_sub(1), Ordering::AcqRel);
 
@@ -944,7 +945,7 @@ where
         if let Err(e) = self.storage.purge(cutoff).await {
             error!(?self.node_id, "purge failed (fatal): {e:?}");
             self.mark_poisoned_and_notify(format!("Purge failed: {e:?}"));
-            return Err(e);
+            return Err(e.into());
         }
         self.persisted_index.fetch_max(cutoff.index, Ordering::AcqRel);
         Ok(())
@@ -1304,3 +1305,7 @@ mod truncate_from_test;
 #[cfg(test)]
 #[path = "raft_log_core_test/align_with_state_machine_test.rs"]
 mod align_with_state_machine_test;
+
+#[cfg(test)]
+#[path = "raft_log_core_test/storage_write_failure_poisons_test.rs"]
+mod storage_write_failure_poisons_test;
