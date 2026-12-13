@@ -133,6 +133,12 @@ pub mod test_utils;
 #[cfg(any(test, feature = "__test_support"))]
 pub use test_utils::*;
 
+#[cfg(feature = "__test_support")]
+mod raft_probe;
+#[cfg(feature = "__test_support")]
+#[doc(hidden)]
+pub use raft_probe::RaftProbe;
+
 /// In raft, during any Leader to Peer communication,
 ///     if received response term is bigger than Leader's,
 ///     the current Leader need downgrade to follower
