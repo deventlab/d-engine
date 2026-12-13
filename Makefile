@@ -239,11 +239,11 @@ test: install-tools check-workspace fmt-check check-all-projects
 	@CI=1 RUST_LOG=$(RUST_LOG_LEVEL) RUST_BACKTRACE=$(RUST_BACKTRACE) \
 		$(CARGO) nextest run --all-features --workspace --no-fail-fast
 	@$(CARGO) test --doc --workspace
-	@echo "$(BLUE)Verifying examples compilation...$(NC)"
+	@echo "$(BLUE)Running example tests...$(NC)"
 	@for dir in examples/*/; do \
 		if [ -f "$$dir/Cargo.toml" ]; then \
-			echo "  Checking $$(basename $$dir)..."; \
-			(cd "$$dir" && $(CARGO) check --quiet) || exit 1; \
+			echo "  Testing $$(basename $$dir)..."; \
+			(cd "$$dir" && $(CARGO) test --quiet) || exit 1; \
 		fi \
 	done
 	@echo ""
