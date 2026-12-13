@@ -61,28 +61,6 @@ DATA_DIR := $(DATA_ROOT)/$(NODE)
 SINGLE_NODE_DATA_DIR := $(DATA_ROOT)/single-node
 endif
 
-# On macOS with Homebrew: auto-detect compression lib paths to skip bundled C++
-# compilation of RocksDB dependencies, which fails under macOS 26 + Xcode 26
-# (Clang 16 lacks __builtin_ctzg/__builtin_clzg from LLVM 18+ SDK headers).
-# brew --prefix resolves correctly on both Apple Silicon (/opt/homebrew) and
-# Intel Mac (/usr/local). Silently no-ops when brew or a lib is absent.
-SNAPPY_PREFIX    := $(shell brew --prefix snappy 2>/dev/null)
-LZ4_PREFIX       := $(shell brew --prefix lz4    2>/dev/null)
-ZSTD_PREFIX      := $(shell brew --prefix zstd   2>/dev/null)
-BREW_ROCKSDB_ENV :=
-
-ifneq ($(SNAPPY_PREFIX),)
-ifneq ($(wildcard $(SNAPPY_PREFIX)/lib),)
-  BREW_ROCKSDB_ENV += SNAPPY_LIB_DIR=$(SNAPPY_PREFIX)/lib
-endif
-endif
-ifneq ($(LZ4_PREFIX),)
-  BREW_ROCKSDB_ENV += LZ4_LIB_DIR=$(LZ4_PREFIX)/lib
-endif
-ifneq ($(ZSTD_PREFIX),)
-  BREW_ROCKSDB_ENV += ZSTD_LIB_DIR=$(ZSTD_PREFIX)/lib
-endif
-
 help:
 	@echo "Embedded-bench Makefile - Performance Testing"
 	@echo ""
@@ -129,7 +107,7 @@ help:
 
 build:
 	@echo "Building embedded-bench (engine: $(ENGINE))..."
-	$(BREW_ROCKSDB_ENV) cargo build --release --jobs 8 $(CARGO_FEATURES) --target-dir $(TARGET_DIR)
+	cargo build --release --jobs 8 $(CARGO_FEATURES) --target-dir $(TARGET_DIR)
 
 # Removes both engines' build output and local data. RAM disk data is wiped separately with
 # `make clean-ram-log-db`.
