@@ -10,6 +10,7 @@ publish = false
 d-engine-core = { workspace = true, features = ["__test_support"] }
 d-engine-server = { workspace = true, features = ["__test_support"] }
 rand = { workspace = true }
+bytes = { workspace = true }
 rand_chacha = { workspace = true }
 tokio = { workspace = true }
 async-trait = "0.1"
@@ -20,3 +21,4 @@ tonic = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "test-util"] }
+tempfile = { workspace = true }

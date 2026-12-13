@@ -541,12 +541,14 @@ name = "d-engine-dst"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "d-engine-core",
  "d-engine-proto",
  "d-engine-server",
  "futures",
  "rand",
  "rand_chacha",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "tonic",
