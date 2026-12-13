@@ -225,3 +225,59 @@ fn test_log_database_opens_without_atomic_flush() {
         "atomic_flush must be off for the Raft log database"
     );
 }
+
+/// Writes `value` under `key` in column family `cf` of the database at `path`, the way a
+/// damaged disk would leave it. The engine on that path must be closed first.
+fn write_raw(
+    path: &std::path::Path,
+    cf: &str,
+    key: &[u8],
+    value: &[u8],
+) {
+    let db = rocksdb::DB::open_cf(&rocksdb::Options::default(), path, [LOG_CF, META_CF])
+        .expect("open the closed database");
+    db.put_cf(&db.cf_handle(cf).expect("column family"), key, value)
+        .expect("write raw bytes");
+}
+
+/// A hard state that does not decode is reported as invalid data. Treating it as missing would
+/// let the node start believing it never voted, so it could vote twice in one term.
+#[test]
+fn test_load_hard_state_reports_bytes_that_do_not_decode_as_invalid_data() {
+    let dir = TempDir::new().unwrap();
+    drop(RocksDBStorageEngine::new(dir.path()).unwrap());
+    write_raw(dir.path(), META_CF, b"hard_state", &[0xff, 0xff, 0xff]);
+
+    let engine = RocksDBStorageEngine::new(dir.path()).unwrap();
+    let err = engine.load_hard_state().unwrap_err();
+
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "got: {err:?}");
+}
+
+/// A purge boundary that does not decode is reported as invalid data. Treating it as missing
+/// would let the node believe nothing was purged and serve a log with a hole.
+#[test]
+fn test_load_purge_boundary_reports_bytes_that_do_not_decode_as_invalid_data() {
+    let dir = TempDir::new().unwrap();
+    drop(RocksDBStorageEngine::new(dir.path()).unwrap());
+    write_raw(dir.path(), META_CF, b"purge_boundary", &[0xff, 0xff, 0xff]);
+
+    let engine = RocksDBStorageEngine::new(dir.path()).unwrap();
+    let err = engine.load_purge_boundary().unwrap_err();
+
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "got: {err:?}");
+}
+
+/// A log record that does not decode is reported as invalid data, never skipped: a skipped
+/// record is a hole in the log that the node would replicate as if nothing were missing.
+#[test]
+fn test_get_entries_reports_a_record_that_does_not_decode_as_invalid_data() {
+    let dir = TempDir::new().unwrap();
+    drop(RocksDBStorageEngine::new(dir.path()).unwrap());
+    write_raw(dir.path(), LOG_CF, &1u64.to_be_bytes(), &[0xff, 0xff, 0xff]);
+
+    let engine = RocksDBStorageEngine::new(dir.path()).unwrap();
+    let err = engine.get_entries(1..=1).unwrap_err();
+
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "got: {err:?}");
+}

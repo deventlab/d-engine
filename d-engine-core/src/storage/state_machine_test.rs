@@ -616,13 +616,12 @@ impl StateMachineTestSuite {
                 std::thread::spawn(move || {
                     while !stop.load(Ordering::Relaxed) {
                         // A failed read is allowed; it shows nothing wrong.
+                        // A short or long answer is recorded too, instead of panicking on an index:
+                        // a panicking reader never counts a read, and the test would wait forever.
                         if let Ok(values) = sm.get_multi(&keys)
-                            && values[0] != values[1]
+                            && !matches!(values.as_slice(), [addr, version] if addr == version)
                         {
-                            violations
-                                .lock()
-                                .unwrap()
-                                .push(format!("addr {:?}, version {:?}", values[0], values[1]));
+                            violations.lock().unwrap().push(format!("{values:?}"));
                         }
                         reads.fetch_add(1, Ordering::Relaxed);
                     }
