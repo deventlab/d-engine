@@ -1,14 +1,16 @@
 //! The driver loop: one seed, one run. Each step either acts on one network message, or, when
 //! the network is idle, lets simulated time pass so a timer can fire.
 //!
+//! Every node runs on an in-memory storage engine and state machine; the driver keeps a handle
+//! to each, so it can read what a node has written and applied.
+//!
 //! Not here yet:
-//! - A snapshot and `AllChecks` after each step. They need storage and a state machine the
-//!   harness owns, and a probe of each node's commit index and role (S6).
+//! - A snapshot and `AllChecks` after each step. They need a probe of each node's commit index
+//!   and role (S6).
 //! - Faults other than message loss: crashes, power loss, partitions.
-//! - The same trace for the same seed. The election timeout's random draw (S2) and the order of
-//!   the membership map (S5) do not follow the seed yet.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use d_engine_core::RaftNodeConfig;
@@ -16,14 +18,14 @@ use d_engine_proto::common::NodeRole;
 use d_engine_proto::common::NodeStatus;
 use d_engine_proto::server::cluster::NodeMeta;
 use d_engine_server::EmbeddedEngine;
-use d_engine_server::FileStateMachine;
-use d_engine_server::FileStorageEngine;
 use d_engine_server::LeaderInfo;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 use crate::network::MessageInfo;
 use crate::network::SimNetwork;
+use crate::state_machine::MemStateMachine;
+use crate::storage::MemStorageEngine;
 
 /// How far simulated time moves in a step where no message is pending.
 const IDLE_TICK: Duration = Duration::from_millis(1);
@@ -41,10 +43,17 @@ pub enum Step {
     Idle,
 }
 
+/// One node, and the driver's handles to the storage and state machine it runs on.
+struct SimNode {
+    engine: EmbeddedEngine,
+    storage: Arc<MemStorageEngine>,
+    state_machine: MemStateMachine,
+}
+
 /// A cluster of voters, each an embedded node on one shared [`SimNetwork`].
 pub struct SimCluster {
     pub net: SimNetwork,
-    nodes: Vec<EmbeddedEngine>,
+    nodes: Vec<SimNode>,
     dir: PathBuf,
     rng: ChaCha8Rng,
     trace: Vec<Step>,
@@ -64,15 +73,12 @@ impl SimCluster {
         let mut nodes = Vec::new();
         for id in 1..=voters {
             let node_dir = dir.join(format!("node{id}"));
-            let storage = std::sync::Arc::new(
-                FileStorageEngine::new(node_dir.join("storage")).expect("create storage"),
-            );
-            let state_machine =
-                FileStateMachine::new(node_dir.join("sm")).await.expect("create state machine");
+            let storage = Arc::new(MemStorageEngine::new());
+            let state_machine = MemStateMachine::new();
             let (engine, inbound) = EmbeddedEngine::start_with_transport(
                 &node_dir,
-                storage,
-                state_machine,
+                Arc::clone(&storage),
+                state_machine.clone(),
                 net.transport(id),
                 seed,
                 node_config(id, voters),
@@ -80,7 +86,11 @@ impl SimCluster {
             .await
             .expect("start node");
             net.register(id, inbound);
-            nodes.push(engine);
+            nodes.push(SimNode {
+                engine,
+                storage,
+                state_machine,
+            });
         }
         Self {
             net,
@@ -116,13 +126,29 @@ impl SimCluster {
 
     /// The leader each node reports, in node id order.
     pub fn leaders(&self) -> Vec<Option<LeaderInfo>> {
-        self.nodes.iter().map(|n| n.leader_info()).collect()
+        self.nodes.iter().map(|n| n.engine.leader_info()).collect()
+    }
+
+    /// The storage engine node `id` runs on.
+    pub fn storage(
+        &self,
+        id: u32,
+    ) -> &MemStorageEngine {
+        &self.nodes[id as usize - 1].storage
+    }
+
+    /// The state machine node `id` runs on.
+    pub fn state_machine(
+        &self,
+        id: u32,
+    ) -> &MemStateMachine {
+        &self.nodes[id as usize - 1].state_machine
     }
 
     /// Stops every node and removes the cluster's directory.
     pub async fn stop(self) {
         for node in &self.nodes {
-            node.stop().await.expect("stop node");
+            node.engine.stop().await.expect("stop node");
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
