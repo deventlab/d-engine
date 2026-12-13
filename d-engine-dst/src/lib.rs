@@ -7,6 +7,8 @@ pub mod checks;
 pub mod driver;
 pub mod network;
 pub mod snapshot;
+pub mod state_machine;
+pub mod storage;
 
 #[cfg(test)]
 mod acked_writes_test;
@@ -16,5 +18,9 @@ mod all_checks_test;
 mod driver_test;
 #[cfg(test)]
 mod network_test;
+#[cfg(test)]
+mod state_machine_test;
+#[cfg(test)]
+mod storage_test;
 #[cfg(test)]
 mod test_utils;
