@@ -563,7 +563,8 @@ async fn test_commit_hard_state_reports_a_leader_change_in_a_later_term() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (raft_log, _saved) = recording_raft_log();
     let context = MockBuilder::new(graceful_rx).with_raft_log(raft_log).build_context();
-    let mut node = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    let mut node =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     node.commit_hard_state(&context, Some(5), Some(vote_with(3, 5, true))).unwrap();
     node.shared_state().set_current_leader(3);
 
@@ -591,8 +592,13 @@ async fn test_commit_hard_state_reports_the_same_leader_again_after_a_restart() 
         current_term: 4,
         voted_for: Some(vote_with(3, 4, true)),
     };
-    let mut node =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), Some(on_disk), None);
+    let mut node = FollowerState::<MockTypeConfig>::new(
+        1,
+        context.node_config.clone(),
+        Some(on_disk),
+        None,
+        None,
+    );
     assert_eq!(
         node.shared_state().current_leader(),
         None,
@@ -623,7 +629,8 @@ async fn test_commit_hard_state_does_not_report_a_vote_for_a_candidate_as_a_lead
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (raft_log, _saved) = recording_raft_log();
     let context = MockBuilder::new(graceful_rx).with_raft_log(raft_log).build_context();
-    let mut node = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    let mut node =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     node.commit_hard_state(&context, Some(5), Some(vote_with(3, 5, true))).unwrap();
     node.shared_state().set_current_leader(3);
 
@@ -696,7 +703,7 @@ async fn test_handle_create_snapshot_dedup_skips_when_already_in_progress() {
         .build_context();
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.snapshot_in_progress.store(true, std::sync::atomic::Ordering::SeqCst);
 
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
@@ -760,7 +767,7 @@ async fn test_handle_create_snapshot_success_sets_flag_and_emits_event() {
         .build_context();
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     assert!(!state.snapshot_in_progress.load(std::sync::atomic::Ordering::SeqCst));
 
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
@@ -808,7 +815,7 @@ async fn test_handle_create_snapshot_failure_emits_error_event() {
         .build_context();
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
 
     let result = state.handle_create_snapshot(&context, &internal_event_tx).await;
@@ -1000,7 +1007,8 @@ fn vote_sequence_context() -> (
 #[tokio::test]
 async fn test_vote_is_granted_to_one_candidate_per_term_also_across_a_restart() {
     let (context, saved, _graceful_tx) = vote_sequence_context();
-    let mut node = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    let mut node =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     node.shared_state_mut().update_current_term(1);
 
     assert!(
@@ -1013,8 +1021,13 @@ async fn test_vote_is_granted_to_one_candidate_per_term_also_across_a_restart() 
     );
 
     let persisted = *saved.lock().unwrap().last().expect("the vote must have been persisted");
-    let mut restarted =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), Some(persisted), None);
+    let mut restarted = FollowerState::<MockTypeConfig>::new(
+        1,
+        context.node_config.clone(),
+        Some(persisted),
+        None,
+        None,
+    );
 
     assert!(
         !grant_or_deny(&mut restarted, &context, 2, 6, (5, 2)).await,
@@ -1039,7 +1052,8 @@ async fn test_vote_is_granted_to_one_candidate_per_term_also_across_a_restart() 
 #[tokio::test]
 async fn test_vote_from_an_older_term_does_not_block_a_good_candidate_in_the_next_term() {
     let (context, _saved, _graceful_tx) = vote_sequence_context();
-    let mut node = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    let mut node =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     node.shared_state_mut().update_current_term(1);
 
     assert!(
@@ -1063,7 +1077,8 @@ async fn test_vote_from_an_older_term_does_not_block_a_good_candidate_in_the_nex
 #[tokio::test]
 async fn test_adopted_term_survives_a_restart_even_when_the_vote_was_denied() {
     let (context, saved, _graceful_tx) = vote_sequence_context();
-    let mut node = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    let mut node =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     node.shared_state_mut().update_current_term(1);
 
     assert!(
@@ -1073,8 +1088,13 @@ async fn test_adopted_term_survives_a_restart_even_when_the_vote_was_denied() {
 
     let persisted = *saved.lock().unwrap().last().expect("the term change must be persisted");
     assert_eq!((persisted.current_term, persisted.voted_for), (4, None));
-    let restarted =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), Some(persisted), None);
+    let restarted = FollowerState::<MockTypeConfig>::new(
+        1,
+        context.node_config.clone(),
+        Some(persisted),
+        None,
+        None,
+    );
     assert_eq!(restarted.current_term(), 4);
 }
 

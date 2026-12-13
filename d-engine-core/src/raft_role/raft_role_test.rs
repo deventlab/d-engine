@@ -5,7 +5,7 @@ use super::super::*;
 /// Test atomic leader_id operations (Phase 2: performance optimization)
 #[test]
 fn test_shared_state_current_leader_default() {
-    let shared = SharedState::new(1, None, None);
+    let shared = SharedState::new(1, None, None, None);
 
     // Default: no leader (0 = None)
     assert_eq!(shared.current_leader(), None);
@@ -13,7 +13,7 @@ fn test_shared_state_current_leader_default() {
 
 #[test]
 fn test_shared_state_set_current_leader() {
-    let shared = SharedState::new(1, None, None);
+    let shared = SharedState::new(1, None, None, None);
 
     // Set leader
     shared.set_current_leader(5);
@@ -26,7 +26,7 @@ fn test_shared_state_set_current_leader() {
 
 #[test]
 fn test_shared_state_clear_current_leader() {
-    let shared = SharedState::new(1, None, None);
+    let shared = SharedState::new(1, None, None, None);
 
     // Set then clear
     shared.set_current_leader(5);
@@ -38,7 +38,7 @@ fn test_shared_state_clear_current_leader() {
 
 #[test]
 fn test_shared_state_leader_zero_means_none() {
-    let shared = SharedState::new(1, None, None);
+    let shared = SharedState::new(1, None, None, None);
 
     // Explicitly set to 0 (same as clear)
     shared.set_current_leader(0);
@@ -55,7 +55,7 @@ fn test_shared_state_leader_zero_means_none() {
 
 #[test]
 fn test_shared_state_leader_clone() {
-    let shared1 = SharedState::new(1, None, None);
+    let shared1 = SharedState::new(1, None, None, None);
     shared1.set_current_leader(10);
 
     // Clone preserves leader_id
@@ -70,7 +70,7 @@ fn test_shared_state_leader_clone() {
 
 #[test]
 fn test_shared_state_leader_debug() {
-    let shared = SharedState::new(1, None, None);
+    let shared = SharedState::new(1, None, None, None);
     shared.set_current_leader(7);
 
     // Debug format includes current_leader
@@ -81,7 +81,7 @@ fn test_shared_state_leader_debug() {
 
 #[test]
 fn test_shared_state_leader_lifecycle() {
-    let shared = SharedState::new(1, None, None);
+    let shared = SharedState::new(1, None, None, None);
 
     // 1. Start: no leader
     assert_eq!(shared.current_leader(), None);
@@ -185,4 +185,56 @@ fn test_hard_state_vote_written_without_the_committed_flag_reads_as_uncommitted(
             committed: false,
         })
     );
+}
+
+/// Draws `n` numbers from the node's generator.
+fn draws(
+    shared: &mut SharedState,
+    n: usize,
+) -> Vec<u64> {
+    use rand::Rng;
+    (0..n).map(|_| shared.rng.random::<u64>()).collect()
+}
+
+/// Same seed, same node: the election timeouts repeat, so a simulation run can be replayed.
+#[test]
+fn test_shared_state_rng_same_seed_and_node_draws_the_same_sequence() {
+    let mut a = SharedState::new(1, None, None, Some(7));
+    let mut b = SharedState::new(1, None, None, Some(7));
+
+    assert_eq!(draws(&mut a, 8), draws(&mut b, 8));
+}
+
+/// Same seed, different nodes: each node gets its own sequence, so nodes started from one
+/// seed do not time out together and split every vote.
+#[test]
+fn test_shared_state_rng_same_seed_different_nodes_draw_different_sequences() {
+    let mut node1 = SharedState::new(1, None, None, Some(7));
+    let mut node2 = SharedState::new(2, None, None, Some(7));
+
+    assert_ne!(draws(&mut node1, 8), draws(&mut node2, 8));
+}
+
+/// No seed (production): every node draws from a fresh OS seed, never from a fixed one.
+#[test]
+fn test_shared_state_rng_without_seed_differs_between_nodes() {
+    let mut a = SharedState::new(1, None, None, None);
+    let mut b = SharedState::new(1, None, None, None);
+
+    assert_ne!(draws(&mut a, 8), draws(&mut b, 8));
+}
+
+/// A role change clones `SharedState`. The clone must carry on from where the generator was,
+/// not start over: starting over would replay the same timeouts after every role change.
+#[test]
+fn test_shared_state_clone_carries_on_the_rng_sequence() {
+    let mut reference = SharedState::new(1, None, None, Some(7));
+    let expected = draws(&mut reference, 4);
+
+    let mut before = SharedState::new(1, None, None, Some(7));
+    let first = draws(&mut before, 2);
+    let mut after = before.clone();
+    let rest = draws(&mut after, 2);
+
+    assert_eq!([first, rest].concat(), expected);
 }

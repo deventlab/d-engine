@@ -391,6 +391,7 @@ impl EmbeddedEngine {
         storage_engine: Arc<SE>,
         state_machine: SM,
         transport: TR,
+        seed: u64,
         node_config: d_engine_core::RaftNodeConfig,
     ) -> Result<(Self, tokio::sync::mpsc::Sender<d_engine_core::InboundEvent>)>
     where
@@ -407,6 +408,7 @@ impl EmbeddedEngine {
             .storage_engine(storage_engine)
             .state_machine(state_machine)
             .transport(transport)
+            .seed(seed)
             .build()
             .await?
             .node

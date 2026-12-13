@@ -3379,7 +3379,7 @@ impl<T: TypeConfig> LeaderState<T> {
                 total_voters: 0,
                 replication_targets: vec![],
             },
-            shared_state: SharedState::new(node_id, None, None),
+            shared_state: SharedState::new(node_id, None, None, None),
             quorum_ack_deadline_ms: 0,
             last_quorum_contact_ms: now_ms(),
             peer_ack_send_ts: HashMap::new(),

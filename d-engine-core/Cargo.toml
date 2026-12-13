@@ -59,7 +59,8 @@ config = { version = "0.14.0", default-features = false, features = ["toml"] }
 tokio-stream = "0.1.16"
 # Packing/unpacking TAR archives
 tar = "0.4"
-rand = "0.9"
+rand = { workspace = true }
+rand_chacha = { workspace = true }
 lru = "0.18"
 memmap2 = "0.9.5"
 crc32fast = "1.4.2"
