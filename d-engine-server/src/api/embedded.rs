@@ -274,11 +274,29 @@ impl EmbeddedEngine {
     /// - `state_machine`: custom state machine implementation
     /// - `config_path`: optional config file for non-path settings
     ///
+    /// # Reading your data directly
+    ///
+    /// The engine takes `state_machine` and owns it from then on, so you can't use it afterwards.
+    /// If your app reads the data itself, keep your own handle to the storage before you hand the
+    /// state machine over: open the database, give the state machine one handle and keep a clone
+    /// (an LMDB `Env`, a sled `Db`, an `Arc<rocksdb::DB>`).
+    ///
+    /// When a node falls far behind, the engine replaces all of its data with a snapshot by
+    /// calling `apply_snapshot_from_file`. Write the snapshot into the database your handle
+    /// points to, for example by clearing it and copying the snapshot in. Don't switch the state
+    /// machine to a newly opened database: your handle would still point at the old one and keep
+    /// returning old data, with no error.
+    ///
+    /// Reads through your local handle don't go through d-engine, so they may miss the newest
+    /// writes.
+    ///
     /// # Example
     /// ```ignore
-    /// let storage = Arc::new(MyCustomStorage::new()?);
-    /// let sm = MyCustomStateMachine::new()?;
+    /// let db = MyDb::open("./data/my-node/sm")?;        // a handle that is cheap to clone
+    /// let sm = MyStateMachine::new(db.clone());         // the state machine gets one
+    /// let storage = Arc::new(MyStorage::new("./data/my-node/log")?);
     /// let engine = EmbeddedEngine::start_custom("./data/my-node", storage, sm, None).await?;
+    /// let value = db.get(b"key")?;                       // you keep the other
     /// ```
     pub async fn start_custom<SE, SM>(
         data_dir: impl AsRef<std::path::Path>,

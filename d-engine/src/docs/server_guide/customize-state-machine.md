@@ -36,8 +36,8 @@ impl StateMachine for CustomStateMachine {
     // Do not rely on it for crash safety: if `shutdown_apply_timeout_ms` expires it runs after the
     // node has returned, or not at all if the process exits first. A restart must be correct
     // without it, so persist last_applied together with the data it describes.
-    // If you share your storage handle with the application (a cloneable state machine), the
-    // state machine is not dropped when the engine stops, so do not rely on Drop alone.
+    // If your app keeps its own handle to the storage, the storage stays open until that
+    // handle is dropped too.
     //
     // fn close(&self) -> io::Result<()> {
     //     let flushed = self.backend.flush();
@@ -208,6 +208,8 @@ let engine = EmbeddedEngine::start_custom(
     None,           // optional config file
 ).await?;
 ```
+
+Does your app also read the data itself? See "Reading your data directly" on `EmbeddedEngine::start_custom`.
 
 Running a standalone gRPC server instead of embedding? Use `StandaloneEngine::run_custom` — same arguments, plus a shutdown signal.
 
