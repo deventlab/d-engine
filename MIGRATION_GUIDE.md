@@ -68,8 +68,7 @@ EmbeddedEngine::start_custom(dir, storage, sm, None).await?;
 ```
 
 - `EmbeddedEngine` and `EmbeddedClient` no longer have type parameters.
-- `FileStateMachine::new` and `RocksDBStateMachine::new` return `std::io::Result<Self>` instead of `d_engine::Error`. Code that uses `?` keeps compiling; only code that matches on `d_engine::Error` variants from these constructors needs a change.
-- If you read your own storage directly (for example `DLmdb`), share the storage handles behind an `Arc` inside a `Clone` state machine; give the engine one clone and keep the other.
+- If you read your own storage directly, keep your own handle to it before you hand the state machine over. See "Reading your data directly" on `EmbeddedEngine::start_custom`.
 - Embedded reads (`get_eventual`, lease reads) go through the ReadActor, as in standalone mode: one extra channel hop.
 - Existing snapshot archives have no `.meta` record, so a node reports no snapshot until it builds its next one. The snapshot directory may contain only regular files and directories.
 
