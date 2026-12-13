@@ -53,8 +53,11 @@ use tokio::sync::oneshot;
 /// Expected: Returns NotLeader error (Learner doesn't buffer reads)
 #[tokio::test]
 async fn test_learner_drain_read_buffer_returns_error() {
-    let mut state =
-        LearnerState::<MockTypeConfig>::new(1, Arc::new(node_config("/tmp/test_learner_drain")));
+    let mut state = LearnerState::<MockTypeConfig>::new(
+        1,
+        Arc::new(node_config("/tmp/test_learner_drain")),
+        None,
+    );
 
     // Action: Call drain_read_buffer()
     let result = state.drain_read_buffer();
@@ -97,7 +100,7 @@ async fn test_learner_tick_succeeds() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     // Action: Tick
@@ -128,7 +131,7 @@ async fn test_learner_rejects_vote_request_updates_term() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     let term_before = state.current_term();
     let request_term = term_before + 10;
 
@@ -183,7 +186,7 @@ async fn test_learner_rejects_cluster_conf_request() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
 
     let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -253,7 +256,7 @@ async fn test_learner_handles_append_entries_success() {
     context.membership = Arc::new(membership);
     context.handlers.replication_handler = replication_handler;
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     state.update_current_term(learner_term);
 
     let append_request = d_engine_proto::server::replication::AppendEntriesRequest {
@@ -321,7 +324,7 @@ async fn test_learner_rejects_append_entries_stale_term() {
     let membership = MockMembership::new();
     context.membership = Arc::new(membership);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     state.update_current_term(learner_term);
 
     let append_request = d_engine_proto::server::replication::AppendEntriesRequest {
@@ -384,7 +387,7 @@ async fn test_learner_handles_append_entries_handler_error() {
     context.membership = Arc::new(membership);
     context.handlers.replication_handler = replication_handler;
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     state.update_current_term(learner_term);
 
     let append_request = d_engine_proto::server::replication::AppendEntriesRequest {
@@ -438,7 +441,7 @@ async fn test_learner_rejects_client_write_request() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
 
     let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::propose(
@@ -478,7 +481,7 @@ async fn test_learner_rejects_client_read_request() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
 
     let client_read_request = ClientReadRequest {
         client_id: 1,
@@ -507,7 +510,7 @@ async fn test_learner_rejects_join_cluster() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
 
     let request = d_engine_proto::server::cluster::JoinRequest {
         status: d_engine_proto::common::NodeStatus::Promotable as i32,
@@ -549,7 +552,7 @@ async fn test_learner_rejects_leader_discovery() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
 
     let request = d_engine_proto::server::cluster::LeaderDiscoveryRequest {
         node_id: 2,
@@ -604,7 +607,7 @@ async fn test_broadcast_discovery_succeeds_first_attempt() {
     });
     context.transport = Arc::new(transport);
 
-    let state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     let result = state.broadcast_discovery(context.membership.clone(), &context).await;
 
     assert!(result.is_ok(), "Should return leader info");
@@ -629,7 +632,7 @@ async fn test_broadcast_discovery_fails_after_retries() {
     transport.expect_discover_leader().returning(|_, _, _| Ok(vec![]));
     context.transport = Arc::new(transport);
 
-    let state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     let result = state.broadcast_discovery(context.membership.clone(), &context).await;
 
     assert!(result.is_err(), "Should error after retries");
@@ -656,7 +659,7 @@ async fn test_select_valid_leader_prioritizes_highest_term() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
 
     let responses = vec![
         d_engine_proto::server::cluster::LeaderDiscoveryResponse {
@@ -694,7 +697,7 @@ async fn test_select_valid_leader_prioritizes_highest_term() {
 async fn test_select_valid_leader_keeps_every_answer_for_the_highest_term() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
-    let state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
 
     let result = state
         .select_valid_leader(vec![
@@ -723,7 +726,7 @@ async fn test_select_valid_leader_filters_invalid_responses() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
 
     let responses = vec![
         d_engine_proto::server::cluster::LeaderDiscoveryResponse {
@@ -778,7 +781,7 @@ async fn test_join_cluster_fails_when_leader_address_is_unknown() {
     transport.expect_join_cluster().times(0);
     context.transport = Arc::new(transport);
 
-    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone());
+    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone(), None);
     state.shared_state.set_current_leader(5);
 
     let result = state.join_cluster(&context).await;
@@ -828,7 +831,7 @@ async fn test_join_cluster_succeeds_with_known_leader() {
         });
     context.transport = Arc::new(transport);
 
-    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone());
+    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone(), None);
     state.shared_state.set_current_leader(5);
 
     let result = state.join_cluster(&context).await;
@@ -877,7 +880,7 @@ async fn test_join_cluster_succeeds_after_discovery() {
     });
     context.transport = Arc::new(transport);
 
-    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone());
+    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone(), None);
     let result = state.join_cluster(&context).await;
 
     assert!(result.is_ok(), "Join should succeed after discovery");
@@ -940,7 +943,7 @@ async fn join_through_discovery(
         });
     context.transport = Arc::new(transport);
 
-    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone());
+    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone(), None);
     let result = state.join_cluster(&context).await;
     let sent = sent.lock().unwrap().clone();
     (result, sent)
@@ -1041,7 +1044,7 @@ async fn join_through_discovery_with_reply(
     });
     context.transport = Arc::new(transport);
 
-    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone());
+    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone(), None);
     let result = state.join_cluster(&context).await;
     let tried = tried.lock().unwrap().clone();
     (result, tried)
@@ -1155,7 +1158,7 @@ async fn test_join_cluster_fails_discovery_timeout() {
     transport.expect_discover_leader().returning(|_, _, _| Ok(vec![]));
     context.transport = Arc::new(transport);
 
-    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone());
+    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone(), None);
     let result = state.join_cluster(&context).await;
 
     assert!(result.is_err(), "Should timeout during discovery");
@@ -1191,7 +1194,7 @@ async fn test_join_cluster_fails_on_rpc_failure() {
     });
     context.transport = Arc::new(transport);
 
-    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone());
+    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone(), None);
     state.shared_state.set_current_leader(5);
 
     let result = state.join_cluster(&context).await;
@@ -1236,7 +1239,7 @@ async fn test_join_cluster_fails_invalid_response() {
     });
     context.transport = Arc::new(transport);
 
-    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone());
+    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone(), None);
     state.shared_state.set_current_leader(5);
 
     let result = state.join_cluster(&context).await;
@@ -1275,7 +1278,7 @@ async fn test_join_cluster_handles_redirect() {
     });
     context.transport = Arc::new(transport);
 
-    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone());
+    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone(), None);
     state.shared_state.set_current_leader(5);
 
     let result = state.join_cluster(&context).await;
@@ -1323,7 +1326,7 @@ async fn test_join_cluster_succeeds_large_cluster() {
     });
     context.transport = Arc::new(transport);
 
-    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone());
+    let state = LearnerState::<MockTypeConfig>::new(100, context.node_config.clone(), None);
 
     let result = state.join_cluster(&context).await;
 
@@ -1369,7 +1372,7 @@ async fn test_learner_promotion_on_membership_applied() {
 
     context.membership = Arc::new(mock_membership);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone(), None);
     let result = state.handle_membership_applied(&context).await;
     assert!(result.is_ok(), "MembershipApplied should succeed");
 
@@ -1409,7 +1412,7 @@ async fn test_learner_promotion_keeps_the_leader_it_follows() {
         .return_once(move |_| Some(promoted_node));
     context.membership = Arc::new(mock_membership);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone(), None);
     state.shared_state().set_current_leader(1);
 
     let result = state.handle_membership_applied(&context).await;
@@ -1459,7 +1462,7 @@ async fn test_learner_stays_learner_on_membership_applied() {
 
     context.membership = Arc::new(mock_membership);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone(), None);
     let result = state.handle_membership_applied(&context).await;
     assert!(result.is_ok(), "MembershipApplied should succeed");
 
@@ -1495,7 +1498,7 @@ async fn test_learner_node_not_found_on_membership_applied() {
 
     context.membership = Arc::new(mock_membership);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone(), None);
     let result = state.handle_membership_applied(&context).await;
     assert!(
         result.is_ok(),
@@ -1529,7 +1532,7 @@ mod snapshot_tests {
         let (_graceful_tx, graceful_rx) = watch::channel(());
         let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-        let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+        let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
         let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
         state.pending_purge_upto = Some(LogId { term: 1, index: 1 });
@@ -1563,7 +1566,7 @@ mod snapshot_tests {
         let (_graceful_tx, graceful_rx) = watch::channel(());
         let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-        let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+        let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
         let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
         // First trigger — starts background snapshot
@@ -1616,7 +1619,7 @@ mod snapshot_tests {
             .with_node_config(nc)
             .build_context();
 
-        let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+        let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
         state.snapshot_in_progress.store(true, Ordering::SeqCst);
         state.update_commit_index(100).unwrap();
 
@@ -1665,7 +1668,7 @@ mod snapshot_tests {
         let (_graceful_tx, graceful_rx) = watch::channel(());
         let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-        let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+        let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
         state.snapshot_in_progress.store(true, Ordering::SeqCst);
 
         let snapshot_result = Err(crate::Error::Fatal("Snapshot creation failed".to_string()));
@@ -1719,7 +1722,7 @@ async fn test_learner_handles_fatal_error_returns_error() {
         None,
     );
 
-    let mut learner = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut learner = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
 
     // Create FatalError event
     let fatal_error = InboundEvent::FatalError {
@@ -1793,7 +1796,7 @@ async fn test_learner_serves_eventual_read_locally() {
         });
     context.handlers.state_machine_handler = Arc::new(state_machine_handler);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
 
     // Send EventualConsistency read request
     let (response_tx, response_rx) = oneshot::channel();
@@ -1879,7 +1882,7 @@ async fn test_apply_completed_triggers_snapshot_when_condition_met() {
         .with_state_machine_handler(mock_sm_handler)
         .build_context();
 
-    let mut learner = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut learner = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
 
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel::<InternalEvent>();
 
@@ -1940,7 +1943,7 @@ async fn test_apply_completed_does_not_trigger_snapshot_when_condition_not_met()
         .with_state_machine_handler(mock_sm_handler)
         .build_context();
 
-    let mut learner = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut learner = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
 
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel::<InternalEvent>();
 
@@ -1988,7 +1991,7 @@ async fn test_apply_completed_respects_snapshot_disabled_config() {
         .with_node_config(node_config)
         .build_context();
 
-    let mut learner = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut learner = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
 
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel::<InternalEvent>();
 
@@ -2040,7 +2043,7 @@ async fn test_learner_rejects_install_snapshot_from_stale_leader_term() {
     sm_handler.expect_prepare_snapshot_stream().never();
     context.handlers.state_machine_handler = Arc::new(sm_handler);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     let higher_term = 5;
     state.update_current_term(higher_term);
 
@@ -2124,7 +2127,7 @@ async fn test_learner_install_snapshot_reports_success_after_all_chunks_applied(
             last_included: LogId { index: 1, term: 2 },
         }));
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     state.update_current_term(2);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
@@ -2200,7 +2203,7 @@ async fn test_learner_install_snapshot_purges_to_snapshot_boundary_on_success() 
         .returning(|_| Ok(()));
     context.handlers.purge_executor = Arc::new(purge_executor);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     state.update_current_term(2);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
@@ -2274,7 +2277,7 @@ async fn test_learner_install_snapshot_advances_commit_index_to_boundary() {
             last_included: snapshot_boundary,
         }));
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     state.update_current_term(2);
     state.update_commit_index(10).unwrap();
 
@@ -2347,7 +2350,7 @@ async fn test_learner_install_snapshot_does_not_report_success_on_mid_chunk_fail
     );
     context.handlers.state_machine_handler = Arc::new(sm_handler);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     state.update_current_term(2);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
@@ -2428,7 +2431,7 @@ async fn test_learner_install_snapshot_reports_failure_when_apply_fails_after_tr
         crate::Error::Fatal("apply_snapshot_from_file failed".into()),
     ));
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     state.update_current_term(2);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
@@ -2491,7 +2494,7 @@ async fn test_learner_install_snapshot_replies_before_returning_when_stream_clos
     sm_handler.expect_prepare_snapshot_stream().never();
     context.handlers.state_machine_handler = Arc::new(sm_handler);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -2558,7 +2561,7 @@ async fn test_learner_install_snapshot_non_fatal_apply_error_does_not_propagate(
         crate::SnapshotError::OperationFailed("apply_snapshot_from_file failed".into()).into(),
     ));
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     state.update_current_term(2);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
@@ -2613,7 +2616,7 @@ async fn test_learner_install_snapshot_stream_prepare_failure_does_not_propagate
     );
     context.handlers.state_machine_handler = Arc::new(sm_handler);
 
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     state.update_current_term(2);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
@@ -2664,7 +2667,7 @@ async fn test_learner_install_snapshot_stream_prepare_failure_does_not_propagate
 #[test]
 fn test_learner_from_follower_preserves_both_purge_fields() {
     let cfg = Arc::new(node_config("/tmp/test_learner_from_follower_purge"));
-    let mut follower = FollowerState::<MockTypeConfig>::new(1, cfg, None, None);
+    let mut follower = FollowerState::<MockTypeConfig>::new(1, cfg, None, None, None);
     follower.last_purged_index = Some(LogId { term: 1, index: 12 });
     follower.pending_purge_upto = Some(LogId { term: 1, index: 10 });
 
@@ -2714,7 +2717,7 @@ async fn test_learner_pre_vote_is_denied_without_consulting_the_handler() {
         .with_db_path("/tmp/test_learner_pre_vote_denied")
         .with_election_handler(election_handler)
         .build_context();
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     let term_before = state.current_term();
 
     let (resp_tx, resp_rx) = oneshot::channel();
@@ -2755,7 +2758,7 @@ async fn test_learner_higher_term_vote_request_adopts_term_and_denies() {
     let context = MockBuilder::new(graceful_rx)
         .with_db_path("/tmp/test_learner_higher_term_vote_request")
         .build_context();
-    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
     let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = tokio::sync::mpsc::unbounded_channel();
 

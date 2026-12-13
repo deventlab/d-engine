@@ -527,9 +527,10 @@ impl<T: TypeConfig> LearnerState<T> {
     pub fn new(
         node_id: u32,
         node_config: Arc<RaftNodeConfig>,
+        seed: Option<u64>,
     ) -> Self {
         LearnerState {
-            shared_state: SharedState::new(node_id, None, None),
+            shared_state: SharedState::new(node_id, None, None, seed),
             last_purged_index: None,
             snapshot_in_progress: AtomicBool::new(false),
             pending_append_acks: BTreeMap::new(),

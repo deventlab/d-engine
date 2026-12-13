@@ -10,7 +10,7 @@ publish = false
 d-engine-core = { workspace = true, features = ["__test_support"] }
 d-engine-server = { workspace = true, features = ["__test_support"] }
 rand = { workspace = true }
-rand_chacha = "0.9"
+rand_chacha = { workspace = true }
 tokio = { workspace = true }
 async-trait = "0.1"
 d-engine-proto = { workspace = true }

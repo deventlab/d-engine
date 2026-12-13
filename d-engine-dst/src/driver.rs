@@ -74,6 +74,7 @@ impl SimCluster {
                 storage,
                 state_machine,
                 net.transport(id),
+                seed,
                 node_config(id, voters),
             )
             .await

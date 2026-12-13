@@ -29,6 +29,9 @@ use crate::storage::FileStorageEngine;
 use crate::test_utils::mock_transport;
 use crate::test_utils::test_node_config;
 
+/// Any seed: these tests do not depend on election timing.
+const SEED: u64 = 42;
+
 async fn storage_and_sm(dir: &tempfile::TempDir) -> (Arc<FileStorageEngine>, FileStateMachine) {
     let storage =
         Arc::new(FileStorageEngine::new(dir.path().join("storage")).expect("create storage"));
@@ -87,10 +90,16 @@ async fn test_start_with_transport_listen_port_taken_starts() {
     let mut config = test_node_config();
     config.cluster.listen_address = taken.local_addr().unwrap();
 
-    let (engine, _inbound) =
-        EmbeddedEngine::start_with_transport(dir.path(), storage, sm, mock_transport(), config)
-            .await
-            .expect("start without binding the listen port");
+    let (engine, _inbound) = EmbeddedEngine::start_with_transport(
+        dir.path(),
+        storage,
+        sm,
+        mock_transport(),
+        SEED,
+        config,
+    )
+    .await
+    .expect("start without binding the listen port");
     let leader = engine.wait_ready(Duration::from_secs(5)).await.expect("single node elects");
 
     assert_eq!(leader.leader_id, 1);
@@ -110,6 +119,7 @@ async fn test_start_with_transport_election_uses_given_transport() {
         storage,
         sm,
         recording_transport(sent_tx),
+        SEED,
         three_voter_config(),
     )
     .await
@@ -139,6 +149,7 @@ async fn test_start_with_transport_returned_sender_reaches_node() {
         storage,
         sm,
         recording_transport(sent_tx),
+        SEED,
         three_voter_config(),
     )
     .await

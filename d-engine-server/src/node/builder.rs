@@ -106,6 +106,7 @@ where
     pub(super) storage_engine: Option<Arc<SE>>,
     pub(super) state_machine: Option<Arc<SM>>,
     pub(super) transport: Option<TR>,
+    pub(super) seed: Option<u64>,
 
     pub(super) node_config: RaftNodeConfig,
     pub(super) membership: Option<MOF<RaftTypeConfig<SE, SM, TR>>>,
@@ -286,6 +287,7 @@ where
             storage_engine: None,
             state_machine: None,
             transport: None,
+            seed: None,
             membership: None,
             node_config,
             shutdown_signal,
@@ -322,6 +324,17 @@ where
         transport: TR,
     ) -> Self {
         self.transport = Some(transport);
+        self
+    }
+
+    #[cfg(any(test, feature = "__test_support"))]
+    /// Seeds the node's random number generator, so its election timeouts repeat from run to run.
+    /// Without it, the seed comes from the operating system.
+    pub fn seed(
+        mut self,
+        seed: u64,
+    ) -> Self {
+        self.seed = Some(seed);
         self
     }
 
@@ -578,6 +591,7 @@ where
             RaftRole::Learner(Box::new(LearnerState::new(
                 node_id,
                 node_config_arc.clone(),
+                self.seed,
             )))
         } else {
             RaftRole::Follower(Box::new(FollowerState::new(
@@ -585,6 +599,7 @@ where
                 node_config_arc.clone(),
                 raft_log.load_hard_state().expect("Failed to load hard state"),
                 last_applied_index,
+                self.seed,
             )))
         };
         let my_role_i32 = my_role.as_i32();

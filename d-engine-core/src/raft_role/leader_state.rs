@@ -3386,7 +3386,7 @@ impl<T: TypeConfig> LeaderState<T> {
 
         let batch_size = node_config.raft.batching.max_batch_size;
 
-        let shared_state = SharedState::new(node_id, None, None);
+        let shared_state = SharedState::new(node_id, None, None, None);
 
         LeaderState {
             cluster_metadata: ClusterMetadata {

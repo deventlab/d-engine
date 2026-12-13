@@ -55,7 +55,7 @@ fn is_learner(role_i32: i32) -> bool {
 /// transition leads into Learner, so tests of learner behaviour start here.
 fn start_as_learner(raft: &mut crate::Raft<MockTypeConfig>) {
     raft.role = crate::raft_role::RaftRole::Learner(Box::new(
-        crate::raft_role::learner_state::LearnerState::new(1, raft.ctx.node_config.clone()),
+        crate::raft_role::learner_state::LearnerState::new(1, raft.ctx.node_config.clone(), None),
     ));
 }
 
@@ -2726,7 +2726,7 @@ mod role_transition_takes_effect_at_once {
     }
 
     fn learner(cfg: Arc<crate::RaftNodeConfig>) -> RaftRole<MockTypeConfig> {
-        RaftRole::Learner(Box::new(LearnerState::new(SELF_ID, cfg)))
+        RaftRole::Learner(Box::new(LearnerState::new(SELF_ID, cfg, None)))
     }
 
     fn role_name(raft: &Raft<MockTypeConfig>) -> &'static str {
@@ -3208,7 +3208,9 @@ mod role_transition_takes_effect_at_once {
         let (mut raft, _shutdown) = raft_with_election(
             |cfg| {
                 RaftRole::Follower(Box::new(
-                    crate::raft_role::follower_state::FollowerState::new(SELF_ID, cfg, None, None),
+                    crate::raft_role::follower_state::FollowerState::new(
+                        SELF_ID, cfg, None, None, None,
+                    ),
                 ))
             },
             5,
@@ -3404,7 +3406,9 @@ mod role_transition_takes_effect_at_once {
         let (mut raft, _shutdown) = raft_with_election(
             |cfg| {
                 RaftRole::Follower(Box::new(
-                    crate::raft_role::follower_state::FollowerState::new(SELF_ID, cfg, None, None),
+                    crate::raft_role::follower_state::FollowerState::new(
+                        SELF_ID, cfg, None, None, None,
+                    ),
                 ))
             },
             5,
@@ -3485,7 +3489,9 @@ mod role_transition_takes_effect_at_once {
         let (mut raft, _probe, _shutdown) = raft_in(
             |cfg| {
                 RaftRole::Follower(Box::new(
-                    crate::raft_role::follower_state::FollowerState::new(SELF_ID, cfg, None, None),
+                    crate::raft_role::follower_state::FollowerState::new(
+                        SELF_ID, cfg, None, None, None,
+                    ),
                 ))
             },
             5,
@@ -3513,7 +3519,9 @@ mod role_transition_takes_effect_at_once {
         let (mut raft, _probe, _shutdown) = raft_in(
             |cfg| {
                 RaftRole::Follower(Box::new(
-                    crate::raft_role::follower_state::FollowerState::new(SELF_ID, cfg, None, None),
+                    crate::raft_role::follower_state::FollowerState::new(
+                        SELF_ID, cfg, None, None, None,
+                    ),
                 ))
             },
             6,
@@ -3575,7 +3583,9 @@ mod role_transition_takes_effect_at_once {
         let (mut raft, _probe, _shutdown) = raft_in(
             |cfg| {
                 RaftRole::Follower(Box::new(
-                    crate::raft_role::follower_state::FollowerState::new(SELF_ID, cfg, None, None),
+                    crate::raft_role::follower_state::FollowerState::new(
+                        SELF_ID, cfg, None, None, None,
+                    ),
                 ))
             },
             6,
