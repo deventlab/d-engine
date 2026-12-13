@@ -52,6 +52,7 @@
 //!    - Entries at or below `last_applied` are skipped
 //!    - Ensures crash consistency (operations are idempotent)
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io;
@@ -607,7 +608,7 @@ impl FileStateMachine {
     /// Persists key-value data to disk
     fn persist_data(&self) -> io::Result<()> {
         // Collect data first to minimize lock time
-        let data_copy: HashMap<Bytes, (Bytes, u64)> = {
+        let data_copy: BTreeMap<Bytes, (Bytes, u64)> = {
             let data = self.data.read();
             data.iter().map(|(k, (v, t))| (k.clone(), (v.clone(), *t))).collect()
         };
@@ -633,7 +634,7 @@ impl FileStateMachine {
     /// Persists key-value data to disk
     async fn persist_data_async(&self) -> io::Result<()> {
         // Collect data under minimal lock scope
-        let data_copy: HashMap<Bytes, (Bytes, u64)> = {
+        let data_copy: BTreeMap<Bytes, (Bytes, u64)> = {
             let data = self.data.read();
             data.iter().map(|(k, (v, t))| (k.clone(), (v.clone(), *t))).collect()
         };
@@ -1200,7 +1201,7 @@ impl StateMachine for FileStateMachine {
 
         // The data and the position are read under one read lock; apply_chunk updates both under
         // the write lock, so they describe the same applied entry.
-        let (data_copy, position): (HashMap<Bytes, (Bytes, u64)>, LogId) = {
+        let (data_copy, position): (BTreeMap<Bytes, (Bytes, u64)>, LogId) = {
             let data = self.data.read();
             let copy = data.iter().map(|(k, (v, t))| (k.clone(), (v.clone(), *t))).collect();
             (copy, self.last_applied())

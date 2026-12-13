@@ -772,7 +772,7 @@ mod stale_learner_tests {
 
 #[cfg(test)]
 mod check_learner_progress_tests {
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -821,7 +821,7 @@ mod check_learner_progress_tests {
         leader.last_learner_check = Instant::now() - Duration::from_secs(2); // Force first check
 
         let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-        let learner_progress = HashMap::from([(100, Some(95))]);
+        let learner_progress = BTreeMap::from([(100, Some(95))]);
 
         // First call - should process
         leader
@@ -855,7 +855,7 @@ mod check_learner_progress_tests {
         leader.last_learner_check = Instant::now() - Duration::from_secs(2); // Force check
 
         let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-        let learner_progress = HashMap::from([(100, Some(95))]); // gap = 100 - 95 = 5
+        let learner_progress = BTreeMap::from([(100, Some(95))]); // gap = 100 - 95 = 5
 
         leader
             .check_learner_progress(&learner_progress, &ctx, &internal_event_tx)
@@ -877,7 +877,7 @@ mod check_learner_progress_tests {
         leader.last_learner_check = Instant::now() - Duration::from_secs(2);
 
         let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-        let learner_progress = HashMap::from([(100, Some(94))]); // gap = 100 - 94 = 6 > 5
+        let learner_progress = BTreeMap::from([(100, Some(94))]); // gap = 100 - 94 = 6 > 5
 
         leader
             .check_learner_progress(&learner_progress, &ctx, &internal_event_tx)
@@ -898,7 +898,7 @@ mod check_learner_progress_tests {
         leader.last_learner_check = Instant::now() - Duration::from_secs(2);
 
         let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-        let learner_progress = HashMap::from([(100, None)]); // match_index = 0, gap = 100
+        let learner_progress = BTreeMap::from([(100, None)]); // match_index = 0, gap = 100
 
         leader
             .check_learner_progress(&learner_progress, &ctx, &internal_event_tx)
@@ -920,7 +920,7 @@ mod check_learner_progress_tests {
         leader.pending_promotions.push_back(PendingPromotion::new(100, Instant::now()));
 
         let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-        let learner_progress = HashMap::from([(100, Some(95))]); // caught_up
+        let learner_progress = BTreeMap::from([(100, Some(95))]); // caught_up
 
         leader
             .check_learner_progress(&learner_progress, &ctx, &internal_event_tx)
@@ -958,7 +958,7 @@ mod check_learner_progress_tests {
         leader.last_learner_check = Instant::now() - Duration::from_secs(2);
 
         let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-        let learner_progress = HashMap::from([(100, Some(95))]); // caught_up
+        let learner_progress = BTreeMap::from([(100, Some(95))]); // caught_up
 
         leader
             .check_learner_progress(&learner_progress, &ctx, &internal_event_tx)
@@ -981,7 +981,7 @@ mod check_learner_progress_tests {
         leader.last_learner_check = Instant::now() - Duration::from_secs(2);
 
         let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-        let learner_progress = HashMap::from([(100, Some(95))]); // caught_up
+        let learner_progress = BTreeMap::from([(100, Some(95))]); // caught_up
 
         leader
             .check_learner_progress(&learner_progress, &ctx, &internal_event_tx)
@@ -999,7 +999,7 @@ mod check_learner_progress_tests {
         leader.update_commit_index(100).unwrap();
 
         let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-        let learner_progress = HashMap::new();
+        let learner_progress = BTreeMap::new();
 
         leader
             .check_learner_progress(&learner_progress, &ctx, &internal_event_tx)
@@ -1040,7 +1040,7 @@ mod check_learner_progress_tests {
         leader.last_learner_check = Instant::now() - Duration::from_secs(2);
 
         let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-        let learner_progress = HashMap::from([
+        let learner_progress = BTreeMap::from([
             (100, Some(95)), // valid
             (999, Some(95)), // not in membership
         ]);
@@ -1064,7 +1064,7 @@ mod check_learner_progress_tests {
         leader.last_learner_check = Instant::now() - Duration::from_secs(2);
 
         let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-        let learner_progress = HashMap::from([(100, Some(10))]); // learner_match > leader_commit
+        let learner_progress = BTreeMap::from([(100, Some(10))]); // learner_match > leader_commit
 
         leader
             .check_learner_progress(&learner_progress, &ctx, &internal_event_tx)
@@ -1084,7 +1084,7 @@ mod check_learner_progress_tests {
         leader.last_learner_check = Instant::now() - Duration::from_secs(2);
 
         let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-        let learner_progress = HashMap::from([(100, Some(95)), (200, Some(96))]);
+        let learner_progress = BTreeMap::from([(100, Some(95)), (200, Some(96))]);
 
         leader
             .check_learner_progress(&learner_progress, &ctx, &internal_event_tx)

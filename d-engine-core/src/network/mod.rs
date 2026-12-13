@@ -32,6 +32,7 @@ use d_engine_proto::server::election::VoteResponse;
 use d_engine_proto::server::replication::AppendEntriesRequest;
 use d_engine_proto::server::replication::AppendEntriesResponse;
 use futures::stream::BoxStream;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
@@ -60,7 +61,7 @@ pub struct AppendResults {
     /// Updates to each peer's match_index and next_index
     pub peer_updates: HashMap<u32, PeerUpdate>,
     /// Learner log catch-up progress
-    pub learner_progress: HashMap<u32, Option<u64>>,
+    pub learner_progress: BTreeMap<u32, Option<u64>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
