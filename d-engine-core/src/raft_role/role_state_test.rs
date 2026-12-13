@@ -1224,3 +1224,85 @@ mod split_into_batches_tests {
         assert_eq!(flattened, input.iter().map(|e| e.index).collect::<Vec<_>>());
     }
 }
+
+/// What a real storage engine hands back when it cannot write: an I/O error, not `Error::Fatal`.
+fn hard_state_save_failure() -> Error {
+    crate::StorageError::IoError(std::io::Error::other("disk full")).into()
+}
+
+/// A vote whose save fails must not stay in memory. Raft persists `votedFor` before it acts on
+/// it: a node that keeps the unsaved vote answers later requests as if it had voted, then forgets
+/// that vote after a restart and can vote for another candidate in the same term.
+#[tokio::test]
+async fn test_commit_hard_state_leaves_vote_unchanged_when_save_fails() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let mut raft_log = MockRaftLog::new();
+    raft_log.expect_save_hard_state().returning(|_| Err(hard_state_save_failure()));
+    let context = MockBuilder::new(graceful_rx).with_raft_log(raft_log).build_context();
+    let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let vote_before = state.voted_for().unwrap();
+
+    let vote = VotedFor {
+        voted_for_id: 2,
+        voted_for_term: state.current_term(),
+        committed: false,
+    };
+    let result = state.commit_hard_state(&context, None, Some(vote));
+
+    assert!(result.is_err(), "a failed save must be reported");
+    assert_eq!(
+        state.voted_for().unwrap(),
+        vote_before,
+        "a vote that was not saved must not be kept in memory"
+    );
+}
+
+/// A term change whose save fails must not stay in memory: the node would otherwise reject or
+/// answer requests in a term it never recorded.
+#[tokio::test]
+async fn test_commit_hard_state_leaves_term_unchanged_when_save_fails() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let mut raft_log = MockRaftLog::new();
+    raft_log.expect_save_hard_state().returning(|_| Err(hard_state_save_failure()));
+    let context = MockBuilder::new(graceful_rx).with_raft_log(raft_log).build_context();
+    let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let term_before = state.current_term();
+
+    let result = state.commit_hard_state(&context, Some(term_before + 5), None);
+
+    assert!(result.is_err(), "a failed save must be reported");
+    assert_eq!(
+        state.current_term(),
+        term_before,
+        "a term that was not saved must not be kept in memory"
+    );
+}
+
+/// After a failed save, the same vote is still unsaved, so committing it again must try to save
+/// it again. Skipping the save because memory already holds the value is how a second, identical
+/// vote request got `vote_granted: true` for a vote that was never written.
+#[tokio::test]
+async fn test_commit_hard_state_saves_again_after_a_failed_save() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let mut raft_log = MockRaftLog::new();
+    raft_log
+        .expect_save_hard_state()
+        .times(2)
+        .returning(|_| Err(hard_state_save_failure()));
+    let context = MockBuilder::new(graceful_rx).with_raft_log(raft_log).build_context();
+    let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
+
+    let vote = VotedFor {
+        voted_for_id: 2,
+        voted_for_term: state.current_term(),
+        committed: false,
+    };
+    let first = state.commit_hard_state(&context, None, Some(vote));
+    let second = state.commit_hard_state(&context, None, Some(vote));
+
+    assert!(first.is_err(), "the first save fails");
+    assert!(
+        second.is_err(),
+        "the second commit must try to save again and report its failure, not succeed silently"
+    );
+}

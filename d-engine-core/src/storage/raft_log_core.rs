@@ -1305,3 +1305,7 @@ mod truncate_from_test;
 #[cfg(test)]
 #[path = "raft_log_core_test/align_with_state_machine_test.rs"]
 mod align_with_state_machine_test;
+
+#[cfg(test)]
+#[path = "raft_log_core_test/storage_write_failure_poisons_test.rs"]
+mod storage_write_failure_poisons_test;

@@ -457,7 +457,7 @@ async fn test_follower_become_without_leader() {
 ///
 /// `votedFor` is per term (Raft Figure 2): a node that voted in term T must not vote again in
 /// term T, so a same-term step-down (CheckQuorum, noop timeout, removal) must not clear it.
-/// A term increase already clears it in `set_hard_state`, before `BecomeFollower` is sent.
+/// A term increase already clears it in `next_hard_state`, before `BecomeFollower` is sent.
 /// See A2.3 in test scenarios.
 #[tokio::test]
 async fn test_become_follower_keeps_the_vote_of_the_same_term() {
