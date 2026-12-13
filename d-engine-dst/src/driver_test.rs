@@ -4,6 +4,7 @@
 //! |------|------------------------------------|-----------------------------------------------------|
 //! | 1    | 3 voters, no loss, seed 42         | all three agree on one leader; messages went through |
 //! | 2    | 3 voters, no loss, seed 42, twice  | both runs take the same steps to the same leader     |
+//! | 3    | 3 voters, no loss, seed 42         | the driver's handles show the leader's term and no-op |
 
 use crate::driver::SimCluster;
 use crate::driver::Step;
@@ -83,4 +84,48 @@ async fn test_driver_same_seed_twice_takes_the_same_steps() {
     );
     assert_eq!(first_trace.len(), second_trace.len());
     assert_eq!(first_leader, second_leader);
+}
+
+/// Catches: handles that are not the storage and state machine the node runs on, for example a
+/// copy made before the node started. The new leader saves its term and appends a no-op entry
+/// in that term; both must show up through the driver's handles.
+#[tokio::test(start_paused = true)]
+async fn test_driver_handles_show_what_the_leader_wrote() {
+    use d_engine_core::StateMachine;
+    use d_engine_core::StorageEngine;
+
+    let mut cluster = SimCluster::start(42, 3, 0.0, cluster_dir("handles")).await;
+    let mut agreed = None;
+    for _ in 0..MAX_STEPS {
+        cluster.step().await;
+        let leaders = cluster.leaders();
+        if leaders[0].is_some() && leaders.iter().all(|l| *l == leaders[0]) {
+            agreed = leaders[0];
+            break;
+        }
+    }
+    let leader = agreed.unwrap_or_else(|| panic!("no agreed leader within {MAX_STEPS} steps"));
+    // Let the leader apply its no-op.
+    for _ in 0..1_000 {
+        if cluster.state_machine(leader.leader_id).last_applied().index > 0 {
+            break;
+        }
+        cluster.step().await;
+    }
+
+    let storage = cluster.storage(leader.leader_id);
+    let hard_state = storage.load_hard_state().unwrap().expect("the leader saved its term");
+    let log = storage.log();
+    let applied = cluster.state_machine(leader.leader_id).last_applied();
+    cluster.stop().await;
+
+    assert_eq!(hard_state.current_term, leader.term);
+    assert!(
+        log.values().any(|entry| entry.term == leader.term),
+        "no entry in the leader's term"
+    );
+    assert_eq!(
+        applied.term, leader.term,
+        "the leader applied its own no-op"
+    );
 }
