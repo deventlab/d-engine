@@ -98,3 +98,8 @@ mockall = "0.12.1"
 tonic-health = { workspace = true }
 criterion = { version = "0.5", features = ["html_reports", "async_tokio"] }
 tracing-subscriber = { version = "0.3", features = ["registry"] }
+
+[[bench]]
+name = "leader_state_bench"
+harness = false
+required-features = ["__test_support"]
