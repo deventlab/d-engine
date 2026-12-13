@@ -50,6 +50,12 @@ impl StateMachine for CustomStateMachine {
         self.backend.get(key_buffer)
     }
 
+    fn get_multi(&self, keys: &[Bytes]) -> io::Result<Vec<Option<Bytes>>> {
+        // Read every key from one view (one read transaction, a snapshot, or one lock),
+        // so a snapshot install can't land between two keys.
+        self.backend.get_multi(keys)
+    }
+
     async fn apply_chunk(&self, chunk: &[ApplyEntry]) -> io::Result<Vec<ApplyResult>> {
         // The framework pre-decodes proto bytes — match on Command directly, no prost needed.
         let mut results = Vec::with_capacity(chunk.len());
@@ -123,7 +129,7 @@ impl StateMachine for CustomStateMachine {
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ----------- |
 | `close()`                    | Last step at shutdown: persist what must survive a restart and release exclusive OS resources (e.g. DB lock file), even if persisting fails; returns the first error. May be called more than once. Nothing is called after it starts. Default `Ok(())`. | Sync       | Medium      |
 | `get()`                      | Read value by key                                                                                                                                                                                                                                        | Sync       | High        |
-| `get_multi()`                | Read several keys from one consistent state. Default calls `get()` per key; override it if your storage can read a batch from one snapshot                                                                                                               | Sync       | Medium      |
+| `get_multi()`                | Read several keys from one consistent state: one read transaction, a snapshot, or one lock for the whole batch. No default, because reads run alongside `apply_chunk()` and `apply_snapshot_from_file()`                                                | Sync       | Medium      |
 | `scan_prefix()`              | Return every key with the given prefix. Default returns an error; override it to support prefix scans (e.g. watch)                                                                                                                                       | Sync       | Optional    |
 | `apply_chunk()`              | Apply committed entries                                                                                                                                                                                                                                  | Async      | Critical    |
 | `last_applied()`             | Get last applied index                                                                                                                                                                                                                                   | Sync       | High        |

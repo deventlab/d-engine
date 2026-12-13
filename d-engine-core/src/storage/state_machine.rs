@@ -175,14 +175,6 @@ pub trait StateMachine: Send + Sync + 'static {
     /// - Leader election: leader=node-3 + term=43 is a phantom state that never existed
     /// - Quota management: used=850 with a reset window_start blocks valid requests
     ///
-    /// # Default implementation
-    ///
-    /// Calls `get()` sequentially. It guarantees neither snapshot isolation under concurrent
-    /// writes nor a single state while `apply_snapshot_from_file` replaces the state: a `get()`
-    /// that reloads the database handle on each call can read some keys from the old database and
-    /// some from the new one. Override it unless your `get()` reads from one fixed view (RocksDB
-    /// `db.snapshot()`, FileStateMachine read-lock held for the full batch).
-    ///
     /// # Position contract
     ///
     /// `result[i]` corresponds to `keys[i]`. Missing keys produce `None` at their
@@ -190,9 +182,7 @@ pub trait StateMachine: Send + Sync + 'static {
     fn get_multi(
         &self,
         keys: &[Bytes],
-    ) -> std::io::Result<Vec<Option<Bytes>>> {
-        keys.iter().map(|k| self.get(k)).collect()
-    }
+    ) -> std::io::Result<Vec<Option<Bytes>>>;
 
     /// Applies a batch of decoded log entries to the state machine.
     ///

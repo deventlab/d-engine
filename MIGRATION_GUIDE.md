@@ -34,6 +34,7 @@ The trait went from 17 methods to 8, and the engine now owns snapshots. Go throu
 | `generate_snapshot_data(dir, last_included)`                                                                              | Drop `last_included`. Return the position of the last entry the exported data contains.      |
 | A snapshot checksum, or stale / duplicate / conflict checks in `apply_snapshot_from_file`                                 | Delete. The engine does them and calls you only for a newer snapshot.                        |
 | `Arc<MyStateMachine>` passed to the engine                                                                                | Pass `MyStateMachine` by value.                                                              |
+| No `get_multi`                                                                                                            | Write one. Read every key from one view: a read transaction, a snapshot, or one lock.        |
 
 **Errors.** Every method except `last_applied()`, which returns a `LogId` and cannot fail, returns `std::io::Result`. You no longer build `d_engine::Error` or `StorageError`. `?` works on an `io::Error` as is; convert any other error with `io::Error::other`:
 

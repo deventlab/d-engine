@@ -128,15 +128,19 @@ impl StateMachine for SledStateMachine {
         // Open the tree once: it stays on the database it came from, so every key is read
         // from the same database even if `apply_snapshot_from_file` swaps `self.db` midway.
         let tree = self.current_tree()?;
-        keys.iter()
-            .map(|key| match tree.get(key) {
-                Ok(value) => Ok(value.map(|v| Bytes::copy_from_slice(&v))),
-                Err(e) => {
-                    error!("state_machine get_multi error: {}", e);
-                    Err(std::io::Error::other(e))
-                }
-            })
-            .collect()
+        if let [key] = keys {
+            // A single get never sees half of a chunk, so one key needs no transaction.
+            let value = tree.get(key).map_err(std::io::Error::other)?;
+            return Ok(vec![value.map(|v| Bytes::copy_from_slice(&v))]);
+        }
+        // sled lets no write commit while a transaction runs, so an apply_chunk can't land
+        // between two keys.
+        tree.transaction(|tx| {
+            keys.iter()
+                .map(|key| Ok(tx.get(key)?.map(|v| Bytes::copy_from_slice(&v))))
+                .collect()
+        })
+        .map_err(|e: sled::transaction::TransactionError| std::io::Error::other(e))
     }
 
     async fn apply_chunk(
