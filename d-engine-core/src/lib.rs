@@ -133,9 +133,9 @@ pub mod test_utils;
 #[cfg(any(test, feature = "__test_support"))]
 pub use test_utils::*;
 
-#[cfg(feature = "__test_support")]
+#[cfg(feature = "dst")]
 mod raft_probe;
-#[cfg(feature = "__test_support")]
+#[cfg(feature = "dst")]
 #[doc(hidden)]
 pub use raft_probe::RaftProbe;
 
