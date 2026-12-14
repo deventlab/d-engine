@@ -7,8 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
-d-engine-core = { workspace = true, features = ["__test_support"] }
-d-engine-server = { workspace = true, features = ["__test_support"] }
+d-engine-core = { workspace = true, features = ["dst", "test-suite"] }
+d-engine-server = { workspace = true, features = ["dst"] }
 rand = { workspace = true }
 bytes = { workspace = true }
 rand_chacha = { workspace = true }

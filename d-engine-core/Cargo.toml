@@ -32,6 +32,11 @@ test-suite = []
 # It may only add code; it must never change how production code behaves.
 __test_support = ["test-suite", "mockall", "tonic-health", "tracing-subscriber"]
 
+# Internal: hooks for the deterministic simulation tests in `d-engine-dst`.
+# This is not a public API and may change without notice.
+# It may only add code; it must never change how production code behaves.
+dst = []
+
 # Experimental: Watch API for key change notifications
 # WARNING: This feature is under active development and not production-ready
 watch = []

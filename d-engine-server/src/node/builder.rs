@@ -317,7 +317,7 @@ where
         self
     }
 
-    #[cfg(any(test, feature = "__test_support"))]
+    #[cfg(any(test, feature = "dst"))]
     /// Sets the transport the node uses to send messages to its peers.
     pub fn transport(
         mut self,
@@ -327,7 +327,7 @@ where
         self
     }
 
-    #[cfg(any(test, feature = "__test_support"))]
+    #[cfg(feature = "dst")]
     /// Seeds the node's random number generator, so its election timeouts repeat from run to run.
     /// Without it, the seed comes from the operating system.
     pub fn seed(

@@ -115,7 +115,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(feature = "__test_support")]
+#[cfg(feature = "dst")]
 use d_engine_core::Transport;
 use d_engine_core::TypeConfig;
 use tokio::sync::Mutex;
@@ -383,8 +383,8 @@ impl EmbeddedEngine {
     /// No port is bound and no RPC server runs. The caller delivers every message sent to
     /// this node into the returned sender, the way the gRPC service does.
     ///
-    /// Internal to this workspace's tests (feature `__test_support`); not a public API.
-    #[cfg(feature = "__test_support")]
+    /// Internal to the deterministic simulation tests (feature `dst`); not a public API.
+    #[cfg(feature = "dst")]
     #[doc(hidden)]
     pub async fn start_with_transport<SE, SM, TR>(
         data_dir: impl AsRef<std::path::Path>,

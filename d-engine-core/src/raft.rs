@@ -71,7 +71,7 @@ where
     #[cfg(test)]
     test_inbound_event_listener: Vec<mpsc::UnboundedSender<super::TestEvent>>,
 
-    #[cfg(feature = "__test_support")]
+    #[cfg(feature = "dst")]
     probe: Arc<crate::RaftProbe>,
 }
 
@@ -135,9 +135,9 @@ where
             node_config.clone(),
         );
 
-        #[cfg(feature = "__test_support")]
+        #[cfg(feature = "dst")]
         let commit_index = role.state().commit_index();
-        #[cfg(feature = "__test_support")]
+        #[cfg(feature = "dst")]
         let is_leader = matches!(role, RaftRole::Leader(_));
 
         Raft {
@@ -167,7 +167,7 @@ where
             #[cfg(test)]
             test_inbound_event_listener: Vec::new(),
 
-            #[cfg(feature = "__test_support")]
+            #[cfg(feature = "dst")]
             probe: {
                 let probe = crate::RaftProbe::default();
                 probe.publish(commit_index, is_leader);
@@ -332,7 +332,7 @@ where
             self.process_inbound_events().await?;
             self.process_committed().await?;
 
-            #[cfg(feature = "__test_support")]
+            #[cfg(feature = "dst")]
             self.probe.publish(
                 self.role.state().commit_index(),
                 matches!(self.role, RaftRole::Leader(_)),
@@ -852,7 +852,7 @@ where
     }
 
     /// Must be taken before [`Raft::run`]: the loop holds the node's lock until shutdown.
-    #[cfg(feature = "__test_support")]
+    #[cfg(feature = "dst")]
     #[doc(hidden)]
     pub fn probe(&self) -> Arc<crate::RaftProbe> {
         Arc::clone(&self.probe)
@@ -885,7 +885,7 @@ mod leader_discovered_tests;
 #[cfg(test)]
 #[path = "raft_test/merge_append_entries_tests.rs"]
 mod merge_append_entries_tests;
-#[cfg(all(test, feature = "__test_support"))]
+#[cfg(all(test, feature = "dst"))]
 #[path = "raft_test/probe_tests.rs"]
 mod probe_tests;
 #[cfg(test)]
