@@ -3,7 +3,6 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 pub use d_engine_proto::common::LeaderInfo;
-use d_engine_proto::server::election::VotedFor;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
 use tokio::time::sleep_until;
@@ -567,18 +566,6 @@ where
                 new_role.restore_pending_acks(withheld_acks);
                 self.role = new_role;
 
-                // Mark vote as committed (candidate → leader transition)
-                let current_term = self.role.current_term();
-                self.role.state_mut().commit_hard_state(
-                    &self.ctx,
-                    None,
-                    Some(VotedFor {
-                        voted_for_id: self.node_id,
-                        voted_for_term: current_term,
-                        committed: true,
-                    }),
-                )?;
-
                 let peer_ids = self.ctx.membership().get_peers_id_with_condition(|_| true);
 
                 self.role.init_peers_next_index_and_match_index(
@@ -626,7 +613,7 @@ where
             InternalEvent::LeaderDiscovered(leader_id, term) => {
                 debug!("LeaderDiscovered: leader_id={}, term={}", leader_id, term);
                 // Notify leader change listeners - no state transition
-                // Note: mpsc channels do not deduplicate; consumers handle dedup if needed
+                // The listener is a watch channel: an unchanged (leader, term) wakes no one
                 self.notify_leader_change(Some(leader_id), term);
             }
             InternalEvent::ReprocessEvent(inbound_event) => {

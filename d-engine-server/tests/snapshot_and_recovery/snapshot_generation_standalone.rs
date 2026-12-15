@@ -76,7 +76,6 @@ async fn test_snapshot_scenario() -> Result<(), ClientApiError> {
         Some(VotedFor {
             voted_for_id: 3,
             voted_for_term: 2,
-            committed: false,
         }),
     );
     manipulate_log(&r2, vec![1, 2, 3, 4], 1).await;
@@ -88,7 +87,6 @@ async fn test_snapshot_scenario() -> Result<(), ClientApiError> {
         Some(VotedFor {
             voted_for_id: 3,
             voted_for_term: 2,
-            committed: true,
         }),
     );
     manipulate_log(&r3, (4..=last_log_id).collect(), 2).await;

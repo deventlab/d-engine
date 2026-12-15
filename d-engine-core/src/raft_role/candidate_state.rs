@@ -206,7 +206,6 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
             Some(VotedFor {
                 voted_for_id: self.node_id(),
                 voted_for_term: new_term,
-                committed: false,
             }),
         )?;
         debug!("candidate new term: {}", self.current_term());
@@ -362,12 +361,13 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
                     // branch below must not extend this campaign's timer (#436).
                     self.reset_timer();
 
-                    // Keep syncing leader_id (hot-path: ~5ns atomic store)
-                    self.shared_state().set_current_leader(append_entries_request.leader_id);
-
                     if append_entries_request.term > my_term {
                         self.commit_hard_state(ctx, Some(append_entries_request.term), None)?;
                     }
+
+                    // Keep syncing leader_id (hot-path: ~5ns atomic store)
+                    self.shared_state().set_current_leader(append_entries_request.leader_id);
+
                     // Step down as Follower
                     self.send_become_follower_event(
                         Some(append_entries_request.leader_id),

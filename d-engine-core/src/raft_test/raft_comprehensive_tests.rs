@@ -56,9 +56,23 @@ fn prepare_succeed_majority_confirmation() -> (
     crate::MockRaftLog,
     crate::MockReplicationCore<MockTypeConfig>,
 ) {
-    use std::sync::Arc;
+    let (raft_log, replication_handler, _saves) =
+        prepare_succeed_majority_confirmation_counting_saves();
+    (raft_log, replication_handler)
+}
+
+/// Same as `prepare_succeed_majority_confirmation`, plus a counter of `save_hard_state` calls.
+fn prepare_succeed_majority_confirmation_counting_saves() -> (
+    crate::MockRaftLog,
+    crate::MockReplicationCore<MockTypeConfig>,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
     use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
+
+    let saves = Arc::new(AtomicUsize::new(0));
+    let saves_in_mock = saves.clone();
 
     // Dynamic counter: starts at 11 (pre-noop state).
     // prepare_batch_requests increments it by the number of payloads written,
@@ -78,7 +92,10 @@ fn prepare_succeed_majority_confirmation() -> (
     raft_log.expect_flush().returning(|| Ok(()));
     raft_log.expect_calculate_majority_matched_index().returning(|_, _, _| Some(11));
     raft_log.expect_load_hard_state().returning(|| Ok(None));
-    raft_log.expect_save_hard_state().returning(|_| Ok(()));
+    raft_log.expect_save_hard_state().returning(move |_| {
+        saves_in_mock.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
 
     let mut replication_handler = crate::MockReplicationCore::new();
     // Increment the shared counter by the number of payloads written so that
@@ -92,7 +109,7 @@ fn prepare_succeed_majority_confirmation() -> (
         },
     );
 
-    (raft_log, replication_handler)
+    (raft_log, replication_handler, saves)
 }
 
 // ============================================================================
@@ -472,7 +489,6 @@ async fn test_become_follower_keeps_the_vote_of_the_same_term() {
     let vote = VotedFor {
         voted_for_id: raft.ctx.node_id,
         voted_for_term: raft.role.current_term(),
-        committed: true,
     };
     raft.role
         .state_mut()
@@ -567,28 +583,35 @@ async fn test_candidate_become_clears_leader() {
 
 // A4. Leader Role Entry/Exit Tests
 
-/// Test: BecomeLeader - marks vote as committed
+/// Test: BecomeLeader - winning an election writes nothing to disk
 ///
-/// Verifies that vote is marked as committed when becoming leader.
-/// This is part of Raft safety property.
+/// The term and the vote for itself were saved when the node became a candidate and voted.
+/// Winning adds nothing that must survive a restart: leadership is kept in memory only. An extra
+/// save here would put an fsync in front of the no-op entry on every election (#516).
 /// See A4.1 in test scenarios.
 #[tokio::test]
-async fn test_leader_become_marks_vote_committed() {
+async fn test_leader_become_does_not_save_hard_state() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
-    let (raft_log, replication_core) = prepare_succeed_majority_confirmation();
+    let (raft_log, replication_core, saves) =
+        prepare_succeed_majority_confirmation_counting_saves();
     raft.ctx.storage.raft_log = Arc::new(raft_log);
     raft.ctx.handlers.replication_handler = replication_core;
 
-    // Transition to leader
     raft.handle_internal_event(InternalEvent::BecomeCandidate)
         .await
         .expect("Should become Candidate");
+    let saves_before = saves.load(std::sync::atomic::Ordering::SeqCst);
+
     raft.handle_internal_event(InternalEvent::BecomeLeader)
         .await
         .expect("Should become Leader");
     assert!(is_leader(raft.role.as_i32()));
-    // Vote is marked as committed in leader state
+    assert_eq!(
+        saves.load(std::sync::atomic::Ordering::SeqCst),
+        saves_before,
+        "becoming leader must not save hard state"
+    );
 }
 
 /// Test: BecomeLeader - initializes peer tracking (next_index, match_index)

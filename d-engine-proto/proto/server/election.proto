@@ -18,9 +18,10 @@ message VoteResponse {
 }
 
 message VotedFor {
+  reserved 3;
+  reserved "committed";
   uint32 voted_for_id = 1;
   uint64 voted_for_term = 2;
-  bool committed = 3;
 }
 
 // The current term and vote, as storage engines write them to disk.

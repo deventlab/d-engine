@@ -186,7 +186,6 @@ async fn test_handle_vote_request_deny_already_voted_different_candidate() {
     let voted_for_option = Some(VotedFor {
         voted_for_id: 1,
         voted_for_term: 2,
-        committed: false,
     }); // Already voted for node 1
     let last_log_id = Some(LogId { index: 3, term: 2 });
     let raft_log = Arc::new(create_mock_raft_log(last_log_id));
@@ -224,7 +223,6 @@ async fn test_handle_vote_request_grant_revote_same_candidate() {
     let voted_for_option = Some(VotedFor {
         voted_for_id: 1,
         voted_for_term: 2,
-        committed: false,
     }); // Already voted for node 1
     let last_log_id = Some(LogId { index: 3, term: 2 });
     let raft_log = Arc::new(create_mock_raft_log(last_log_id));
@@ -267,7 +265,6 @@ async fn test_handle_vote_request_grant_higher_term_resets_vote() {
     let voted_for_option = Some(VotedFor {
         voted_for_id: 1,
         voted_for_term: 2,
-        committed: false,
     }); // Voted for node 1 in term 2
     let last_log_id = Some(LogId { index: 3, term: 2 });
     let raft_log = Arc::new(create_mock_raft_log(last_log_id));
@@ -485,7 +482,6 @@ async fn test_check_vote_request_is_legal_already_voted_different() {
     let voted_for_option = Some(VotedFor {
         voted_for_id: 1,
         voted_for_term: 2,
-        committed: false,
     }); // Already voted for node 1
 
     // Act
@@ -1694,7 +1690,6 @@ mod single_node_election_tests {
                 Some(VotedFor {
                     voted_for_id,
                     voted_for_term,
-                    committed: false
                 })
             ),
             "Should reject when current_term equals request term"
@@ -1711,7 +1706,6 @@ mod single_node_election_tests {
                 Some(VotedFor {
                     voted_for_id,
                     voted_for_term,
-                    committed: false
                 })
             ),
             "Should reject when current_term is higher than request term"
@@ -1764,7 +1758,6 @@ mod single_node_election_tests {
                 Some(VotedFor {
                     voted_for_id,
                     voted_for_term,
-                    committed: false
                 })
             ),
             "Should reject when local log term is higher"
@@ -1781,7 +1774,6 @@ mod single_node_election_tests {
                 Some(VotedFor {
                     voted_for_id,
                     voted_for_term,
-                    committed: false
                 })
             ),
             "Should reject when log terms are equal but already voted"
@@ -1880,7 +1872,6 @@ mod single_node_election_tests {
                 Some(VotedFor {
                     voted_for_id,
                     voted_for_term,
-                    committed: false
                 })
             ),
             "Should reject when local log is more up-to-date"
@@ -1935,7 +1926,6 @@ mod single_node_election_tests {
                 Some(VotedFor {
                     voted_for_id,
                     voted_for_term,
-                    committed: false
                 })
             ),
             "Should reject when already voted for different candidate in same term"
@@ -1988,7 +1978,6 @@ mod single_node_election_tests {
                 Some(VotedFor {
                     voted_for_id,
                     voted_for_term,
-                    committed: false
                 })
             ),
             "Should reject when already voted in higher term"
@@ -2044,7 +2033,6 @@ mod single_node_election_tests {
                 Some(VotedFor {
                     voted_for_id,
                     voted_for_term,
-                    committed: false
                 })
             ),
             "Should accept re-vote for same candidate in new term"
@@ -2885,7 +2873,6 @@ mod single_node_election_tests {
                 Some(VotedFor {
                     voted_for_id: 3,
                     voted_for_term: 1, // cast in an older term
-                    committed: false,
                 }),
                 &raft_log,
             )
@@ -2917,7 +2904,6 @@ mod single_node_election_tests {
                 Some(VotedFor {
                     voted_for_id: 3,
                     voted_for_term: 2, // same term, other candidate
-                    committed: false,
                 }),
                 &raft_log,
             )

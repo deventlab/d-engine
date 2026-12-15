@@ -404,7 +404,7 @@ async fn test_schedule_and_execute_purge_execute_failure_suppresses_completion_e
 // call before a stricter .times(n) expectation added afterward ever runs.
 // ============================================================================
 
-/// Both term and voted_for are None → no-op: no persist, returns Ok(false).
+/// Both term and voted_for are None → no-op: no persist, returns Ok(()).
 #[tokio::test]
 async fn test_commit_hard_state_noop_when_both_none() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
@@ -416,16 +416,13 @@ async fn test_commit_hard_state_noop_when_both_none() {
 
     let result = state.commit_hard_state(&context, None, None);
 
-    assert!(
-        matches!(result, Ok(false)),
-        "expected Ok(false), got {result:?}"
-    );
+    assert!(matches!(result, Ok(())), "expected Ok(()), got {result:?}");
 }
 
 /// Calling commit_hard_state twice with the identical voted_for value must
 /// only persist once — the second call is a redundant re-confirmation (e.g.
 /// a routine heartbeat from an already-known leader) and must not trigger a
-/// second disk write. Locks in the `changed` gate on HardStateChange.
+/// second disk write. Locks in the "nothing changed, nothing saved" rule.
 #[tokio::test]
 async fn test_commit_hard_state_skips_persist_when_value_unchanged() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
@@ -439,7 +436,6 @@ async fn test_commit_hard_state_skips_persist_when_value_unchanged() {
     let vote = VotedFor {
         voted_for_id: 2,
         voted_for_term: 1,
-        committed: true,
     };
 
     state.commit_hard_state(&context, None, Some(vote)).unwrap();
@@ -447,10 +443,7 @@ async fn test_commit_hard_state_skips_persist_when_value_unchanged() {
 }
 
 /// term changes, voted_for untouched (None) → persists with the new term.
-/// Returns Ok(false) — no vote involved, so is_new_leader_commitment is false
-/// even though the write genuinely happened (this is the exact case that a
-/// naive "gate on is_new_leader_commitment instead of changed" refactor
-/// would silently break — see conversation history).
+/// A term-only change must still be saved even though no vote is involved.
 #[tokio::test]
 async fn test_commit_hard_state_persists_when_term_changes() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
@@ -466,10 +459,7 @@ async fn test_commit_hard_state_persists_when_term_changes() {
 
     let result = state.commit_hard_state(&context, Some(5), None);
 
-    assert!(
-        matches!(result, Ok(false)),
-        "expected Ok(false), got {result:?}"
-    );
+    assert!(matches!(result, Ok(())), "expected Ok(()), got {result:?}");
     assert_eq!(state.current_term(), 5);
 }
 
@@ -488,158 +478,14 @@ async fn test_commit_hard_state_persists_when_vote_value_changes() {
     let v1 = VotedFor {
         voted_for_id: 2,
         voted_for_term: 1,
-        committed: true,
     };
     let v2 = VotedFor {
         voted_for_id: 3,
         voted_for_term: 1,
-        committed: true,
     };
 
     state.commit_hard_state(&context, None, Some(v1)).unwrap();
     state.commit_hard_state(&context, None, Some(v2)).unwrap();
-}
-
-/// is_new_leader_commitment is true only for a genuine committed transition
-/// (e.g. None -> Some(committed: true)), false for a provisional self-vote
-/// (committed: false) and false for reconfirming the same committed leader.
-#[tokio::test]
-async fn test_commit_hard_state_is_new_leader_commitment_semantics() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let mut raft_log = MockRaftLog::new();
-    // Only 2 persists: case 1 (None -> provisional) and case 2 (provisional ->
-    // committed) both change the value. Case 3 repeats case 2's exact value,
-    // so it's a no-op — no third persist, even though is_new_leader_commitment
-    // is still computed correctly from the in-memory transition.
-    raft_log.expect_save_hard_state().times(2).returning(|_| Ok(()));
-
-    let context = MockBuilder::new(graceful_rx).with_raft_log(raft_log).build_context();
-    let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
-
-    // 1) Provisional self-vote (committed: false) — never a "new commitment".
-    let provisional = VotedFor {
-        voted_for_id: 1,
-        voted_for_term: 1,
-        committed: false,
-    };
-    let result1 = state.commit_hard_state(&context, None, Some(provisional));
-    assert!(
-        matches!(result1, Ok(false)),
-        "provisional vote must not report new commitment, got {result1:?}"
-    );
-
-    // 2) First committed vote — genuine new commitment.
-    let committed = VotedFor {
-        voted_for_id: 2,
-        voted_for_term: 1,
-        committed: true,
-    };
-    let result2 = state.commit_hard_state(&context, None, Some(committed));
-    assert!(
-        matches!(result2, Ok(true)),
-        "first committed vote must report new commitment, got {result2:?}"
-    );
-    // Mirrors the real caller (role_state.rs): commit_hard_state is checked
-    // BEFORE set_current_leader is called. Without this, current_leader()
-    // stays None forever in this test and the "node restart" branch of
-    // is_new_leader_commitment would fire on every subsequent call.
-    state.shared_state().set_current_leader(committed.voted_for_id);
-
-    // 3) Reconfirming the identical committed vote — not new.
-    let result3 = state.commit_hard_state(&context, None, Some(committed));
-    assert!(
-        matches!(result3, Ok(false)),
-        "reconfirming the same committed vote must not report new commitment, got {result3:?}"
-    );
-}
-
-/// A new leader in a later term is a new commitment, even when this node already knew a leader.
-///
-/// Story: node 1 follows leader 3 in term 5. Leader 3 dies; node 5 wins term 6 and its first
-/// AppendEntries reaches node 1. Node 1 must announce the new leader: clients still waiting on
-/// leader 3 have to be told to go to node 5.
-#[tokio::test]
-async fn test_commit_hard_state_reports_a_leader_change_in_a_later_term() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let (raft_log, _saved) = recording_raft_log();
-    let context = MockBuilder::new(graceful_rx).with_raft_log(raft_log).build_context();
-    let mut node =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
-    node.commit_hard_state(&context, Some(5), Some(vote_with(3, 5, true))).unwrap();
-    node.shared_state().set_current_leader(3);
-
-    let result = node.commit_hard_state(&context, Some(6), Some(vote_with(5, 6, true)));
-
-    assert!(
-        matches!(result, Ok(true)),
-        "a new leader in a later term must be announced, got {result:?}"
-    );
-}
-
-/// After a restart, the first AppendEntries from the leader it voted for before is a new
-/// commitment, although the vote on disk is unchanged.
-///
-/// Story: node 1 follows leader 3 in term 4 and restarts. It loads `voted_for = 3, committed`
-/// from disk, but its in-memory leader is empty, so it cannot route clients. When leader 3's
-/// heartbeat arrives, node 1 must announce leader 3 again. If it compared only with the vote on
-/// disk, it would see no change and stay leaderless for as long as leader 3 lives.
-#[tokio::test]
-async fn test_commit_hard_state_reports_the_same_leader_again_after_a_restart() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let (raft_log, _saved) = recording_raft_log();
-    let context = MockBuilder::new(graceful_rx).with_raft_log(raft_log).build_context();
-    let on_disk = crate::HardState {
-        current_term: 4,
-        voted_for: Some(vote_with(3, 4, true)),
-    };
-    let mut node = FollowerState::<MockTypeConfig>::new(
-        1,
-        context.node_config.clone(),
-        Some(on_disk),
-        None,
-        None,
-    );
-    assert_eq!(
-        node.shared_state().current_leader(),
-        None,
-        "setup: a restarted node knows no leader"
-    );
-
-    let first = node.commit_hard_state(&context, None, Some(vote_with(3, 4, true)));
-    assert!(
-        matches!(first, Ok(true)),
-        "the leader must be announced again after a restart, got {first:?}"
-    );
-
-    node.shared_state().set_current_leader(3);
-    let heartbeat = node.commit_hard_state(&context, None, Some(vote_with(3, 4, true)));
-    assert!(
-        matches!(heartbeat, Ok(false)),
-        "once known, the same leader's heartbeat is not announced again, got {heartbeat:?}"
-    );
-}
-
-/// A vote for a candidate in a later term is not a leader: nothing is announced.
-///
-/// Story: node 1 follows leader 3 in term 5. Leader 3 goes quiet; candidate 5 asks for votes in
-/// term 6 and node 1 grants. No leader exists yet in term 6, so node 1 must not tell clients
-/// that node 5 leads.
-#[tokio::test]
-async fn test_commit_hard_state_does_not_report_a_vote_for_a_candidate_as_a_leader() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let (raft_log, _saved) = recording_raft_log();
-    let context = MockBuilder::new(graceful_rx).with_raft_log(raft_log).build_context();
-    let mut node =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
-    node.commit_hard_state(&context, Some(5), Some(vote_with(3, 5, true))).unwrap();
-    node.shared_state().set_current_leader(3);
-
-    let result = node.commit_hard_state(&context, Some(6), Some(vote_with(5, 6, false)));
-
-    assert!(
-        matches!(result, Ok(false)),
-        "a vote for a candidate is not a leader, got {result:?}"
-    );
 }
 
 // ============================================================================
@@ -851,18 +697,6 @@ fn recording_raft_log() -> (
     (raft_log, saved)
 }
 
-fn vote_with(
-    id: u32,
-    term: u64,
-    committed: bool,
-) -> VotedFor {
-    VotedFor {
-        voted_for_id: id,
-        voted_for_term: term,
-        committed,
-    }
-}
-
 fn vote_for(
     id: u32,
     term: u64,
@@ -870,7 +704,6 @@ fn vote_for(
     VotedFor {
         voted_for_id: id,
         voted_for_term: term,
-        committed: false,
     }
 }
 
@@ -1265,7 +1098,6 @@ async fn test_commit_hard_state_leaves_vote_unchanged_when_save_fails() {
     let vote = VotedFor {
         voted_for_id: 2,
         voted_for_term: state.current_term(),
-        committed: false,
     };
     let result = state.commit_hard_state(&context, None, Some(vote));
 
@@ -1315,7 +1147,6 @@ async fn test_commit_hard_state_saves_again_after_a_failed_save() {
     let vote = VotedFor {
         voted_for_id: 2,
         voted_for_term: state.current_term(),
-        committed: false,
     };
     let first = state.commit_hard_state(&context, None, Some(vote));
     let second = state.commit_hard_state(&context, None, Some(vote));

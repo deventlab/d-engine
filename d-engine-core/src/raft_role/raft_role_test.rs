@@ -99,18 +99,6 @@ fn test_shared_state_leader_lifecycle() {
     assert_eq!(shared.current_leader(), Some(5));
 }
 
-/// Scenario 1: First time discovering leader (follower receives first AppendEntries)
-/// Scenario 2: Same leader sends heartbeat (no change)
-/// Scenario 3: Leader changes (new leader elected)
-/// Scenario 4: Candidate votes for self (uncommitted)
-/// Scenario 5: Candidate becomes leader (uncommitted → committed)
-/// Scenario 6: Node restart - same leader still exists (CRITICAL FIX)
-/// Scenario 7: Node restart - leader changed during downtime
-/// Scenario 8: Term advances but no leader yet
-/// Scenario 9: Leader step down (leader discovers higher term)
-/// Scenario 10: Multiple leader changes in sequence
-/// Scenario 11: Edge case - same leader but term regressed (network partition recovery)
-/// Scenario 12: Learner node receives leader info
 /// A hard state written by `encode_to_vec` comes back unchanged from `decode`, with and without
 /// a vote: a node restarts with exactly the term and vote it saved.
 #[test]
@@ -127,7 +115,6 @@ fn test_hard_state_encoding_round_trips() {
             voted_for: Some(VotedFor {
                 voted_for_id: 3,
                 voted_for_term: 7,
-                committed: true,
             }),
         },
     ] {
@@ -155,24 +142,23 @@ fn test_hard_state_encoding_is_stable_on_disk() {
         voted_for: Some(VotedFor {
             voted_for_id: 3,
             voted_for_term: 5,
-            committed: true,
         }),
     };
 
     assert_eq!(
         state.encode_to_vec(),
-        // current_term = 5; voted_for { id = 3, term = 5, committed = true }
-        vec![0x08, 0x05, 0x12, 0x06, 0x08, 0x03, 0x10, 0x05, 0x18, 0x01]
+        // current_term = 5; voted_for { id = 3, term = 5 }
+        vec![0x08, 0x05, 0x12, 0x04, 0x08, 0x03, 0x10, 0x05]
     );
 }
 
-/// A vote written without the `committed` flag, as a version that did not have the flag wrote
-/// it, reads back as not committed. A restarted node then treats it as a vote for a candidate,
-/// not as a known leader, and waits to hear from the leader before routing clients.
+/// A vote written by a version that still had the `committed` field (field 3, removed in #516)
+/// reads back with the same term and vote: a node upgraded onto an existing disk must not lose or
+/// change the vote it cast before the upgrade. The decoder skips the retired field.
 #[test]
-fn test_hard_state_vote_written_without_the_committed_flag_reads_as_uncommitted() {
-    // current_term = 5; voted_for { id = 3, term = 5 } with no committed field
-    let bytes = [0x08, 0x05, 0x12, 0x04, 0x08, 0x03, 0x10, 0x05];
+fn test_hard_state_written_by_a_version_with_the_committed_flag_still_reads_back() {
+    // current_term = 5; voted_for { id = 3, term = 5, committed (field 3) = true }
+    let bytes = [0x08, 0x05, 0x12, 0x06, 0x08, 0x03, 0x10, 0x05, 0x18, 0x01];
 
     let state = HardState::decode(&bytes).unwrap();
 
@@ -182,7 +168,6 @@ fn test_hard_state_vote_written_without_the_committed_flag_reads_as_uncommitted(
         Some(VotedFor {
             voted_for_id: 3,
             voted_for_term: 5,
-            committed: false,
         })
     );
 }
