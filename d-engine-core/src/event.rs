@@ -64,8 +64,8 @@ pub enum InternalEvent {
     BecomeLeader,
     BecomeLearner,
 
-    /// Notify when follower/learner confirms leader via committed vote
-    /// Triggered when committed vote changes from false to true
+    /// A follower or learner heard from a leader it did not know for the current term:
+    /// a new leader, the same leader in a later term, or any leader after a restart
     /// No state transition - pure notification for watch channel
     LeaderDiscovered(u32, u64), // (leader_id, term)
 

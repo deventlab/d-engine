@@ -233,7 +233,6 @@ async fn test_restarted_candidate_stepping_down_to_its_leader_announces_it() {
         voted_for: Some(VotedFor {
             voted_for_id: 3,
             voted_for_term: 3,
-            committed: true,
         }),
     };
     let follower = FollowerState::<MockTypeConfig>::new(

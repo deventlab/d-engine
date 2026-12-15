@@ -30,8 +30,6 @@ pub struct VotedFor {
     pub voted_for_id: u32,
     #[prost(uint64, tag = "2")]
     pub voted_for_term: u64,
-    #[prost(bool, tag = "3")]
-    pub committed: bool,
 }
 /// The current term and vote, as storage engines write them to disk.
 #[derive(serde::Serialize, serde::Deserialize)]

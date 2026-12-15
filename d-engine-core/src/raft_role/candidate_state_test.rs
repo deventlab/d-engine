@@ -37,6 +37,7 @@ use crate::raft_role::role_state::RaftRoleState;
 use crate::test_utils::create_test_chunk;
 use crate::test_utils::mock::MockTypeConfig;
 use crate::test_utils::mock::mock_election_core;
+use crate::test_utils::mock::mock_membership;
 use crate::test_utils::mock::mock_raft_context;
 use crate::test_utils::node_config;
 use tokio::sync::oneshot;
@@ -100,7 +101,6 @@ async fn test_can_vote_myself_returns_false_after_voting() {
     let voted_for = VotedFor {
         voted_for_id: state.node_id(),
         voted_for_term: state.current_term(),
-        committed: false,
     };
     state
         .commit_hard_state(&context, None, Some(voted_for))
@@ -199,7 +199,6 @@ async fn test_tick_triggers_new_election_round_on_success() {
         Some(VotedFor {
             voted_for_id: 1,
             voted_for_term: 2,
-            committed: false,
         }),
         "Should vote for itself in new term"
     );
@@ -233,7 +232,6 @@ async fn test_tick_election_timeout_persists_hard_state_before_broadcasting_vote
                     == Some(VotedFor {
                         voted_for_id: 1,
                         voted_for_term: 2,
-                        committed: false,
                     })
         })
         .times(1)
@@ -382,7 +380,6 @@ async fn test_tick_discovers_higher_term_via_election_persists_hard_state() {
                     == Some(VotedFor {
                         voted_for_id: 1,
                         voted_for_term: 2,
-                        committed: false,
                     })
         })
         .times(1)
@@ -2555,4 +2552,120 @@ async fn test_candidate_tick_does_not_campaign_when_the_unapplied_range_cannot_b
 
     assert_eq!(state.current_term(), term_before);
     assert!(internal_event_rx.try_recv().is_err());
+}
+
+/// A leader is known only for the term it was elected in (Raft §5.2: at most one leader per
+/// term). Once this node starts a new term of its own, the leader it followed in the old term
+/// is no longer known to be leader, so it must neither report it nor send clients to it.
+///
+/// Scenario:
+/// - Node 1 followed node 2 as leader in term 1 (`current_leader() == Some(2)`), and node 2's
+///   address is in membership.
+/// - Node 1 times out as a candidate and starts term 2.
+///
+/// Expected:
+/// - `current_leader()` is `None`.
+/// - A rejected client request carries no leader hint (no redirect to node 2).
+#[tokio::test(start_paused = true)]
+async fn test_candidate_tick_new_term_forgets_the_previous_terms_leader() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let temp_dir = tempfile::tempdir().unwrap();
+    let nc = node_config(temp_dir.path().to_str().unwrap());
+
+    let mut membership = mock_membership();
+    membership
+        .expect_get_address()
+        .returning(|id| (id == 2).then(|| "127.0.0.1:9082".to_string()));
+
+    let mut election_core = MockElectionCore::<MockTypeConfig>::new();
+    election_core
+        .expect_broadcast_pre_vote_requests()
+        .returning(|_, _, _, _, _| Ok(()));
+    election_core.expect_broadcast_vote_requests().returning(|_, _, _, _, _| Ok(()));
+
+    let context = MockBuilder::new(graceful_rx)
+        .with_node_config(nc)
+        .with_membership(membership)
+        .with_election_handler(election_core)
+        .build_context();
+
+    let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
+    state.shared_state().set_current_leader(2);
+
+    let election_timeout_max = context.node_config.raft.election.election_timeout_max;
+    tokio::time::advance(tokio::time::Duration::from_millis(election_timeout_max + 1)).await;
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+    let (event_tx, _event_rx) = mpsc::channel(1);
+    state.tick(&internal_event_tx, &event_tx, &context).await.unwrap();
+    assert_eq!(
+        state.current_term(),
+        2,
+        "precondition: the tick started term 2"
+    );
+
+    assert_eq!(
+        state.shared_state().current_leader(),
+        None,
+        "the term-1 leader is not known to lead term 2"
+    );
+    let response = state.create_not_leader_response(&context);
+    assert_eq!(response.error, ErrorCode::NotLeader);
+    assert_eq!(
+        response.leader_hint, None,
+        "must not redirect clients to the term-1 leader"
+    );
+}
+
+/// A candidate that steps down to a higher-term leader must remember that leader.
+///
+/// Scenario:
+/// - Node 1 is a candidate in term 2.
+/// - Leader 5's AppendEntries for term 3 arrives.
+///
+/// Expected:
+/// - Node 1 adopts term 3 and knows leader 5 (`current_leader() == Some(5)`). Raising the term
+///   forgets the term-2 leader, so the new leader must be recorded after the term is raised, not
+///   before, or the step-down wipes it out.
+#[tokio::test]
+async fn test_handle_append_entries_higher_term_remembers_the_new_leader() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let mut context = mock_raft_context(
+        "/tmp/test_append_higher_term_remembers_leader",
+        graceful_rx,
+        None,
+    );
+    let mut raft_log = MockRaftLog::new();
+    raft_log.expect_save_hard_state().returning(|_| Ok(()));
+    context.membership = Arc::new(MockMembership::new());
+    context.handlers.replication_handler = MockReplicationCore::new();
+    context.storage.raft_log = Arc::new(raft_log);
+
+    let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
+    state.shared_state_mut().update_current_term(2);
+
+    let append_entries_request = AppendEntriesRequest {
+        term: 3,
+        leader_id: 5,
+        prev_log_index: 0,
+        prev_log_term: 0,
+        entries: vec![],
+        leader_commit_index: 0,
+    };
+    let (resp_tx, _resp_rx) = oneshot::channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+    state
+        .handle_inbound_event(
+            InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]),
+            &context,
+            internal_event_tx,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(state.current_term(), 3, "precondition: the term was raised");
+    assert_eq!(
+        state.shared_state().current_leader(),
+        Some(5),
+        "the leader that raised the term must be remembered"
+    );
 }
