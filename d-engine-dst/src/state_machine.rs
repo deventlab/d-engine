@@ -84,13 +84,25 @@ impl MemStateMachine {
     /// A digest of the applied data, for comparing nodes at the same applied index. Keys and
     /// values are hashed with their lengths, so ("ab", "c") and ("a", "bc") differ.
     pub fn digest(&self) -> u64 {
-        let mut hasher = std::hash::DefaultHasher::new();
-        for (key, value) in &self.state.lock().unwrap().live.data {
-            key.hash(&mut hasher);
-            value.hash(&mut hasher);
-        }
-        hasher.finish()
+        digest_of(&self.state.lock().unwrap().live.data)
     }
+
+    /// The applied index and the [`Self::digest`] of the data, read under one lock. The engine
+    /// applies on its own thread, so two separate reads could fall on either side of an apply
+    /// and pair an index with data from another moment.
+    pub fn applied_and_digest(&self) -> (u64, u64) {
+        let state = self.state.lock().unwrap();
+        (state.live.last_applied.index, digest_of(&state.live.data))
+    }
+}
+
+fn digest_of(data: &BTreeMap<Bytes, Bytes>) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    for (key, value) in data {
+        key.hash(&mut hasher);
+        value.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Each pair as: key length (u64, big-endian), key, value length, value.

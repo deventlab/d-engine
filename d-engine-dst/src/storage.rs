@@ -30,6 +30,17 @@ struct State {
     hard_state: Option<HardState>,
 }
 
+/// What [`MemStorageEngine::view`] returns.
+#[derive(Debug, Clone)]
+pub struct StorageView {
+    /// As in [`MemStorageEngine::log`].
+    pub log: BTreeMap<u64, Entry>,
+    /// As in [`MemStorageEngine::durable_log`].
+    pub durable_log: BTreeMap<u64, Entry>,
+    /// The term and vote as saved; `None` before the first save.
+    pub hard_state: Option<HardState>,
+}
+
 /// In-memory [`StorageEngine`] for simulation.
 #[derive(Debug, Default)]
 pub struct MemStorageEngine {
@@ -50,6 +61,17 @@ impl MemStorageEngine {
     /// The log a power loss would leave: what the last `flush` wrote.
     pub fn durable_log(&self) -> BTreeMap<u64, Entry> {
         self.state.lock().unwrap().durable.entries.clone()
+    }
+
+    /// The log, the durable log and the hard state, read under one lock so they describe the
+    /// same moment: a flush between two separate reads would pair the log with a later disk.
+    pub fn view(&self) -> StorageView {
+        let state = self.state.lock().unwrap();
+        StorageView {
+            log: state.live.entries.clone(),
+            durable_log: state.durable.entries.clone(),
+            hard_state: state.hard_state,
+        }
     }
 
     /// The engine a node finds after a power loss: `live` and `durable` are both this engine's

@@ -4,9 +4,11 @@
 //! Every node runs on an in-memory storage engine and state machine; the driver keeps a handle
 //! to each, so it can read what a node has written and applied.
 //!
+//! [`SimCluster::snapshot`] shows every node as the checks see it, built only from what the driver
+//! holds: the storage, the state machine and the probe of each node.
+//!
 //! Not here yet:
-//! - A snapshot and `AllChecks` after each step. They need a probe of each node's commit index
-//!   and role (S6).
+//! - Running `AllChecks` inside the step loop.
 //! - Faults other than message loss: crashes, power loss, partitions.
 
 use std::path::PathBuf;
@@ -14,6 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use d_engine_core::RaftNodeConfig;
+use d_engine_core::RaftProbe;
 use d_engine_proto::common::NodeRole;
 use d_engine_proto::common::NodeStatus;
 use d_engine_proto::server::cluster::NodeMeta;
@@ -24,6 +27,9 @@ use rand_chacha::ChaCha8Rng;
 
 use crate::network::MessageInfo;
 use crate::network::SimNetwork;
+use crate::snapshot::ClusterSnapshot;
+use crate::snapshot::LogEntryView;
+use crate::snapshot::NodeView;
 use crate::state_machine::MemStateMachine;
 use crate::storage::MemStorageEngine;
 
@@ -48,6 +54,42 @@ struct SimNode {
     engine: EmbeddedEngine,
     storage: Arc<MemStorageEngine>,
     state_machine: MemStateMachine,
+    probe: Arc<RaftProbe>,
+}
+
+impl SimNode {
+    /// This node as the checks see it. Each source is read under its own lock: the storage and
+    /// the state machine each give a consistent view of themselves, and the probe is written by
+    /// the Raft loop, which does not run while the driver reads.
+    fn view(
+        &self,
+        node_id: u32,
+    ) -> NodeView {
+        let storage = self.storage.view();
+        let (applied_index, sm_digest) = self.state_machine.applied_and_digest();
+        // Before the first save, nothing is on the disk: term 0, no vote.
+        let (current_term, voted_for) = storage.hard_state.map_or((0, None), |hs| {
+            // A vote is only a vote in the term it was cast in, and id 0 means none.
+            let vote = hs
+                .voted_for
+                .filter(|v| v.voted_for_id != 0 && v.voted_for_term == hs.current_term)
+                .map(|v| v.voted_for_id);
+            (hs.current_term, vote)
+        });
+        NodeView {
+            node_id,
+            // No restarts yet.
+            incarnation: 0,
+            is_leader: self.probe.is_leader(),
+            current_term,
+            voted_for,
+            log: storage.log.values().map(LogEntryView::from).collect(),
+            durable_log: storage.durable_log.values().map(LogEntryView::from).collect(),
+            commit_index: self.probe.commit_index(),
+            applied_index,
+            sm_digest,
+        }
+    }
 }
 
 /// A cluster of voters, each an embedded node on one shared [`SimNetwork`].
@@ -75,7 +117,7 @@ impl SimCluster {
             let node_dir = dir.join(format!("node{id}"));
             let storage = Arc::new(MemStorageEngine::new());
             let state_machine = MemStateMachine::new();
-            let (engine, inbound) = EmbeddedEngine::start_with_transport(
+            let (engine, inbound, probe) = EmbeddedEngine::start_with_transport(
                 &node_dir,
                 Arc::clone(&storage),
                 state_machine.clone(),
@@ -90,6 +132,7 @@ impl SimCluster {
                 engine,
                 storage,
                 state_machine,
+                probe,
             });
         }
         Self {
@@ -122,6 +165,14 @@ impl SimCluster {
     /// Every step run so far, in order.
     pub fn trace(&self) -> &[Step] {
         &self.trace
+    }
+
+    /// Every node as the checks see it now, in node id order. `step` is the number of steps run.
+    pub fn snapshot(&self) -> ClusterSnapshot {
+        ClusterSnapshot {
+            step: self.trace.len() as u64,
+            nodes: (1..).zip(&self.nodes).map(|(id, node)| node.view(id)).collect(),
+        }
     }
 
     /// The leader each node reports, in node id order.

@@ -6,6 +6,11 @@
 //! leader's match index, for example, is not here, because checking a bug with the value the bug
 //! produced proves nothing.
 
+use std::hash::Hash;
+use std::hash::Hasher;
+
+use d_engine_proto::common::Entry;
+
 /// The whole cluster at one moment between two steps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClusterSnapshot {
@@ -50,4 +55,18 @@ pub struct LogEntryView {
     pub term: u64,
     /// Digest of the raft log payload
     pub payload_digest: u64,
+}
+
+impl From<&Entry> for LogEntryView {
+    /// The digest hashes the payload's `Debug` form: it shows every field, and this crate does not
+    /// depend on the encoder the engine uses for the payload.
+    fn from(entry: &Entry) -> Self {
+        let mut hasher = std::hash::DefaultHasher::new();
+        format!("{:?}", entry.payload).hash(&mut hasher);
+        Self {
+            index: entry.index,
+            term: entry.term,
+            payload_digest: hasher.finish(),
+        }
+    }
 }
