@@ -116,7 +116,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(feature = "dst")]
+use d_engine_core::RaftProbe;
+#[cfg(feature = "dst")]
 use d_engine_core::Transport;
+
 use d_engine_core::TypeConfig;
 use tokio::sync::Mutex;
 use tokio::sync::watch;
@@ -381,7 +384,8 @@ impl EmbeddedEngine {
     /// Starts a node that talks to its peers through `transport` instead of gRPC.
     ///
     /// No port is bound and no RPC server runs. The caller delivers every message sent to
-    /// this node into the returned sender, the way the gRPC service does.
+    /// this node into the returned sender, the way the gRPC service does. The returned probe
+    /// shows the node's commit index and role, as of its last Raft loop iteration.
     ///
     /// Internal to the deterministic simulation tests (feature `dst`); not a public API.
     #[cfg(feature = "dst")]
@@ -393,7 +397,11 @@ impl EmbeddedEngine {
         transport: TR,
         seed: u64,
         node_config: d_engine_core::RaftNodeConfig,
-    ) -> Result<(Self, tokio::sync::mpsc::Sender<d_engine_core::InboundEvent>)>
+    ) -> Result<(
+        Self,
+        tokio::sync::mpsc::Sender<d_engine_core::InboundEvent>,
+        Arc<RaftProbe>,
+    )>
     where
         SE: StorageEngine + Debug + 'static,
         SM: StateMachine + Debug + 'static,
@@ -419,7 +427,8 @@ impl EmbeddedEngine {
             })?;
 
         let inbound = node.event_tx.clone();
-        Ok((Self::run_node(node, shutdown_tx), inbound))
+        let probe = node.raft_core.lock().await.probe();
+        Ok((Self::run_node(node, shutdown_tx), inbound, probe))
     }
 
     /// Spawns the built node's Raft loop and wraps the node in an engine handle.
