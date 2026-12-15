@@ -45,7 +45,7 @@
 //! - **A3.4**: Candidate timeout triggers election (tested with tokio fake timer)
 //!
 //! #### A4. Leader Role Entry/Exit
-//! - **A4.1**: BecomeLeader - marks vote as committed
+//! - **A4.1**: BecomeLeader - writes nothing to disk
 //! - **A4.2**: BecomeLeader - initializes peer tracking (next_index, match_index)
 //! - **A4.3**: BecomeLeader - initializes cluster metadata cache
 //! - **A4.4**: BecomeLeader - sends noop entry for leadership verification

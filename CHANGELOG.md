@@ -18,6 +18,7 @@ All notable changes to this project will be documented in this file.
 - **Critical: an acknowledged write could be lost on power loss** (#446). A write is now acknowledged only after a majority of nodes have it on disk, so a power loss can no longer undo a write the client was told succeeded. Writes take longer to acknowledge as a result; see the [Throughput Optimization Guide](./d-engine/src/docs/performance/throughput-optimization-guide.md) to tune `idle_flush_interval_ms`.
 - **Critical: snapshots could make followers apply entries twice** (#418). A snapshot claimed to end before the data it contained, so a follower that installed it applied the last entries again and diverged from the cluster.
 - **A node could vote twice in one term** (#423, #470). The term and vote are now on disk before a node answers a vote request, and a failed write stops the node.
+- **Saved vote** (#516): the vote on disk now records only the vote this node cast, without the current leader id.
 - **A leader cut off from the majority could keep serving reads** (#423). In clusters of five or more voters, one reachable follower was enough to keep its read lease. A leader now needs a quorum to answer its latest heartbeat.
 - **Elections** (#423): a node isolated by a network partition no longer forces a healthy leader to step down when it returns; the first election starts at once instead of after two timeouts; the read lease starts only once the new leader's first entry is applied.
 - **Raft log safety** (#400): a node that installs a snapshot drops its own entries after it; a follower stops instead of overwriting an entry it already committed; a node that crashed between installing a snapshot and purging its log repairs it at startup, or refuses to start when the log and the state machine disagree.
@@ -55,6 +56,7 @@ All notable changes to this project will be documented in this file.
 - `save_hard_state` must be durable when it returns. `flush` has no default and makes log entries durable. `last_index` is the last entry stored, or 0 when none is.
 - Removed: `flush_async`, `reset`, `replace_range`, `entry`, `is_write_durable`; `load_purge_boundary` has no default.
 - `HardState::encode_to_vec` and `HardState::decode` give you an encoding later versions can still read.
+- `VotedFor` no longer has a `committed` field (#516): remove it where you build a `VotedFor`.
 
 **Custom `StateMachine`** (#400, #418, #436, #455, #469)
 

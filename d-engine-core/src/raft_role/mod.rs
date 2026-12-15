@@ -80,19 +80,6 @@ pub struct HardState {
     pub voted_for: Option<VotedFor>,
 }
 
-/// Outcome of a `next_hard_state()` call — two independent signals with
-/// different purposes, do not conflate them.
-pub(crate) struct HardStateChange {
-    /// True if the persisted HardState actually differs from before this
-    /// call. Gates whether `save_hard_state` needs to run at all.
-    changed: bool,
-    /// True only if `voted_for`'s transition represents a NEW leader
-    /// commitment (committed:false->true, leader/term change while
-    /// committed, or node restart). Gates `LeaderDiscovered`. A term-only
-    /// change has `changed=true` but this stays `false`.
-    is_new_leader_commitment: bool,
-}
-
 pub struct SharedState {
     pub node_id: u32,
 
@@ -110,8 +97,9 @@ pub struct SharedState {
     /// finished, so using it would re-deliver entries still in flight.
     pub delivered_index: u64,
 
-    /// In-memory leader ID for hot-path reads (0 = no leader)
-    /// Performance optimization: avoid RwLock on AppendEntries path
+    /// The leader of `current_term` as far as this node knows (0 = none). Kept in memory only and
+    /// cleared when the term rises, since a leader leads one term. Atomic for the AppendEntries
+    /// hot path.
     current_leader_id: AtomicU32,
 
     /// Read lease published to every node's ReadActor (EmbeddedClient fast path).
@@ -219,10 +207,8 @@ impl SharedState {
     }
 
     /// Works out the hard state after applying `term` and `voted_for`, without changing
-    /// anything, and reports whether it differs from the current one and whether it is a NEW
-    /// leader commitment. The latter decides whether to fire a `LeaderDiscovered` notification:
-    /// it must not fire on every heartbeat that merely reconfirms an already-known leader, only
-    /// on a genuine transition (see match arms below).
+    /// anything. Returns `None` when nothing changes, so the caller has nothing to save.
+    /// A `voted_for` of `None` leaves the current vote as it is.
     ///
     /// Its only caller is `commit_hard_state()` on `RaftRoleState`, which saves the result and
     /// only then calls `apply_hard_state()`.
@@ -230,7 +216,7 @@ impl SharedState {
         &self,
         term: Option<u64>,
         voted_for: Option<VotedFor>,
-    ) -> (HardState, HardStateChange) {
+    ) -> Option<HardState> {
         let mut next = self.hard_state; // a copy; self is not touched
         let mut changed = false;
 
@@ -247,43 +233,19 @@ impl SharedState {
             changed = true;
         }
 
-        let Some(new_vote) = voted_for else {
-            return (
-                next,
-                HardStateChange {
-                    changed,
-                    is_new_leader_commitment: false,
-                },
-            );
-        };
-
-        if next.voted_for != Some(new_vote) {
+        if let Some(v) = voted_for
+            && next.voted_for != Some(v)
+        {
+            next.voted_for = Some(v);
             changed = true;
         }
 
-        let is_new_leader_commitment = match next.voted_for {
-            Some(old) => {
-                new_vote.committed
-                    && (old.voted_for_id != new_vote.voted_for_id
-                        || old.voted_for_term != new_vote.voted_for_term
-                        || !old.committed
-                        || self.current_leader().is_none())
-            }
-            None => new_vote.committed,
-        };
-
-        next.voted_for = Some(new_vote);
-
-        (
-            next,
-            HardStateChange {
-                changed,
-                is_new_leader_commitment,
-            },
-        )
+        if changed { Some(next) } else { None }
     }
 
-    /// Writes a hard state that `commit_hard_state()` has already saved to disk.
+    /// Writes a hard state that `commit_hard_state()` has already saved to disk. A higher term
+    /// also forgets the leader of the old term, so a caller that learns the new term's leader
+    /// must record it after this call.
     ///
     /// Private by design: apart from test helpers, this is the only method that changes
     /// `hard_state`, and `commit_hard_state()` is its only caller.
@@ -291,6 +253,9 @@ impl SharedState {
         &mut self,
         next: HardState,
     ) {
+        if next.current_term > self.current_term() {
+            self.clear_current_leader();
+        }
         self.hard_state = next;
     }
 

@@ -369,17 +369,13 @@ pub(crate) trait RaftRoleState: Send + Sync + 'static {
         ctx: &RaftContext<Self::T>,
         term: Option<u64>,
         voted_for: Option<VotedFor>,
-    ) -> Result<bool> {
-        if term.is_none() && voted_for.is_none() {
-            return Ok(false);
-        }
-
-        let (next, change) = self.shared_state().next_hard_state(term, voted_for);
-        if change.changed {
+    ) -> Result<()> {
+        if let Some(next) = self.shared_state().next_hard_state(term, voted_for) {
             ctx.raft_log().save_hard_state(&next)?; // fails → memory still holds the old value
             self.shared_state_mut().apply_hard_state(next); // only after the save succeeded
         }
-        Ok(change.is_new_leader_commitment)
+
+        Ok(())
     }
 
     //--- Timer related ---
@@ -722,19 +718,13 @@ pub(crate) trait RaftRoleState: Send + Sync + 'static {
         let new_leader_id = append_entries_request.leader_id;
         let request_term = append_entries_request.term;
 
-        // CRITICAL: capture is_new_leader BEFORE setting current_leader — after a
-        // restart, current_leader is None (memory cleared), so commit_hard_state's
-        // transition check (committed: false->true, leader/term change, or no
-        // current leader) correctly re-fires LeaderDiscovered for wait_ready().
-        let is_new_leader = self.commit_hard_state(
-            ctx,
-            term_update,
-            Some(VotedFor {
-                voted_for_id: new_leader_id,
-                voted_for_term: request_term,
-                committed: true,
-            }),
-        )?;
+        // The leader is kept in memory only; the vote on disk is left untouched.
+        // Order matters: a term increase clears current_leader inside commit_hard_state,
+        // and the comparison must run before set_current_leader. After a restart
+        // current_leader is also None, so the first heartbeat re-fires LeaderDiscovered
+        // for wait_ready().
+        self.commit_hard_state(ctx, term_update, None)?;
+        let is_new_leader = self.shared_state().current_leader() != Some(new_leader_id);
 
         // Keep syncing leader_id (hot-path: ~5ns atomic store vs ~50ns RwLock)
         self.shared_state().set_current_leader(new_leader_id);
@@ -917,19 +907,13 @@ pub(crate) trait RaftRoleState: Send + Sync + 'static {
         // Recorded once per stream, on its first chunk; a very long transfer outlives the window.
         self.record_leader_contact();
 
-        let is_new_leader = self.commit_hard_state(
-            ctx,
-            term_update,
-            Some(VotedFor {
-                voted_for_id: first_chunk.leader_id,
-                voted_for_term: first_chunk.leader_term,
-                committed: true,
-            }),
-        )?;
+        self.commit_hard_state(ctx, term_update, None)?;
+        let is_new_leader = self.shared_state().current_leader() != Some(first_chunk.leader_id);
+
         self.shared_state().set_current_leader(first_chunk.leader_id);
 
-        // The first chunk has proved that this leader is legitimate and its vote is on disk,
-        // whether or not the install that follows succeeds.
+        // The first chunk has proved that this leader is legitimate and any term change is on
+        // disk, whether or not the install that follows succeeds.
         if is_new_leader {
             internal_event_tx
                 .send(InternalEvent::LeaderDiscovered(

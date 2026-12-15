@@ -225,7 +225,6 @@ async fn test_new_restores_persisted_state_on_restart() {
     let voted_for = VotedFor {
         voted_for_id: 3,
         voted_for_term: 2,
-        committed: false,
     };
 
     let (_graceful_tx, graceful_rx) = watch::channel(());
@@ -237,7 +236,6 @@ async fn test_new_restores_persisted_state_on_restart() {
         voted_for: Some(VotedFor {
             voted_for_id: 3,
             voted_for_term: 2,
-            committed: false,
         }),
     });
     let last_applied_index_option = Some(2);
@@ -347,7 +345,6 @@ async fn test_handle_vote_request_grants_and_updates_term() {
                 new_voted_for: Some(VotedFor {
                     voted_for_id: 1,
                     voted_for_term: 1,
-                    committed: false,
                 }),
                 term_update: Some(updated_term),
             })
@@ -407,7 +404,6 @@ async fn test_handle_vote_request_grants_vote_persists_hard_state_before_respond
                 new_voted_for: Some(VotedFor {
                     voted_for_id: 1,
                     voted_for_term: 1,
-                    committed: false,
                 }),
                 term_update: Some(updated_term),
             })
@@ -441,7 +437,6 @@ async fn test_handle_vote_request_grants_vote_persists_hard_state_before_respond
                     == Some(VotedFor {
                         voted_for_id: 1,
                         voted_for_term: 1,
-                        committed: false,
                     })
         })
         .times(1)
@@ -505,7 +500,6 @@ async fn test_handle_vote_request_grants_vote_resets_election_timer() {
                 new_voted_for: Some(VotedFor {
                     voted_for_id: 1,
                     voted_for_term: 1,
-                    committed: false,
                 }),
                 term_update: Some(100),
             })
@@ -599,7 +593,8 @@ async fn test_handle_vote_request_rejected_does_not_reset_timer() {
 /// - Receives a legitimate AppendEntries from a real leader for the first time.
 ///
 /// Expected:
-/// - `save_hard_state` is called with the leader's committed vote.
+/// - `save_hard_state` is called with the new term and no vote: a heartbeat records the term
+///   only, never the leader as a vote (the leader is kept in memory).
 /// - The call happens BEFORE `InternalEvent::LeaderDiscovered` is sent — mirrors the BecomeFollower
 ///   ordering tests in candidate_state_test.rs, applied here to the notification this codebase uses
 ///   for `wait_ready()`.
@@ -644,13 +639,7 @@ async fn test_handle_append_entries_persists_before_leader_discovered_notificati
                 rx_for_ordering_check.lock().unwrap().try_recv().is_err(),
                 "save_hard_state must be called BEFORE LeaderDiscovered is sent"
             );
-            s.current_term == new_leader_term
-                && s.voted_for
-                    == Some(VotedFor {
-                        voted_for_id: new_leader_id,
-                        voted_for_term: new_leader_term,
-                        committed: true,
-                    })
+            s.current_term == new_leader_term && s.voted_for.is_none()
         })
         .times(1)
         .returning(|_| Ok(()));
@@ -3094,7 +3083,6 @@ async fn test_follower_install_snapshot_announces_the_leader_it_learns_from_the_
         voted_for: Some(VotedFor {
             voted_for_id: 3,
             voted_for_term: 3,
-            committed: true,
         }),
     };
     let mut state =
@@ -3129,6 +3117,86 @@ async fn test_follower_install_snapshot_announces_the_leader_it_learns_from_the_
     assert!(
         announced,
         "the snapshot path must send LeaderDiscovered(3, 3), like the AppendEntries path"
+    );
+}
+
+/// The first snapshot chunk from a higher-term leader saves the new term only, never the leader
+/// as a vote, and saves it before `LeaderDiscovered` is sent (#516).
+///
+/// # Given
+/// - node 1 is a follower in term 1 with no known leader
+///
+/// # When
+/// - leader 5 pushes a term-2 snapshot (the install then fails; that does not matter here)
+///
+/// # Then
+/// - `save_hard_state` is called once with term 2 and no vote
+/// - the save happens before `LeaderDiscovered(5, 2)` is sent, and that event is sent
+#[tokio::test]
+async fn test_follower_install_snapshot_saves_term_without_vote_before_leader_discovered() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
+
+    let mut sm_handler = MockStateMachineHandler::new();
+    sm_handler.expect_prepare_snapshot_stream().once().returning(
+        |_first_chunk, _remaining, _ack_tx, _config| {
+            Err(crate::SnapshotError::OperationFailed("receive failed".to_string()).into())
+        },
+    );
+    context.handlers.state_machine_handler = Arc::new(sm_handler);
+
+    let (internal_event_tx, internal_event_rx) = mpsc::unbounded_channel();
+    let internal_event_rx = Arc::new(std::sync::Mutex::new(internal_event_rx));
+    let rx_for_ordering_check = Arc::clone(&internal_event_rx);
+
+    let mut raft_log = MockRaftLog::new();
+    raft_log.expect_last_entry_id().returning(|| 0);
+    raft_log.expect_last_log_id().returning(|| None);
+    raft_log
+        .expect_save_hard_state()
+        .withf(move |s| {
+            assert!(
+                rx_for_ordering_check.lock().unwrap().try_recv().is_err(),
+                "save_hard_state must be called BEFORE LeaderDiscovered is sent"
+            );
+            s.current_term == 2 && s.voted_for.is_none()
+        })
+        .times(1)
+        .returning(|_| Ok(()));
+    context.storage.raft_log = Arc::new(raft_log);
+
+    let mut state =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    state.shared_state_mut().update_current_term(1);
+
+    let (resp_tx, _resp_rx) = oneshot::channel();
+    let (tx, rx) = mpsc::channel(32);
+    tx.send(SnapshotChunk {
+        leader_term: 2,
+        leader_id: 5,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    drop(tx);
+    state
+        .handle_inbound_event(
+            InboundEvent::InstallSnapshotChunk(rx, resp_tx),
+            &context,
+            internal_event_tx,
+        )
+        .await
+        .unwrap();
+
+    let mut announced = false;
+    while let Ok(event) = internal_event_rx.lock().unwrap().try_recv() {
+        if matches!(event, InternalEvent::LeaderDiscovered(5, 2)) {
+            announced = true;
+        }
+    }
+    assert!(
+        announced,
+        "the snapshot path must send LeaderDiscovered(5, 2)"
     );
 }
 
@@ -4207,7 +4275,6 @@ fn grant_update(
         new_voted_for: Some(VotedFor {
             voted_for_id: candidate_id,
             voted_for_term: term,
-            committed: false,
         }),
         term_update: Some(term),
     }
@@ -4848,7 +4915,6 @@ async fn test_handle_vote_request_repeated_after_failed_save_is_not_granted() {
             new_voted_for: Some(VotedFor {
                 voted_for_id: 1,
                 voted_for_term: 100,
-                committed: false,
             }),
             term_update: Some(100),
         })
@@ -4900,4 +4966,238 @@ async fn test_handle_vote_request_repeated_after_failed_save_is_not_granted() {
         vote_before,
         "the unsaved vote must not be kept"
     );
+}
+
+// ============================================================================
+// Leader tracking (#516): the leader is kept in memory only, never written as a vote.
+//
+// `current_leader` is either empty or the leader of the current term: a term increase clears it,
+// and a heartbeat announces its sender (`LeaderDiscovered`) only when it differs from the
+// remembered leader. The vote on disk records the vote and nothing else.
+// ============================================================================
+
+/// A follower context whose AppendEntries always succeed, recording every saved hard state.
+fn leader_tracking_context(
+    graceful_rx: watch::Receiver<()>
+) -> (
+    RaftContext<MockTypeConfig>,
+    tempfile::TempDir,
+    Arc<std::sync::Mutex<Vec<HardState>>>,
+) {
+    let (mut context, temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
+
+    let mut replication_handler = MockReplicationCore::new();
+    replication_handler.expect_handle_append_entries().returning(|request, _, _| {
+        Ok(AppendResponseWithUpdates {
+            response: AppendEntriesResponse::success(1, request.term, None),
+            commit_index_update: None,
+        })
+    });
+    context.handlers.replication_handler = replication_handler;
+    context.membership = Arc::new(MockMembership::new());
+
+    let saved = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorder = Arc::clone(&saved);
+    let mut raft_log = MockRaftLog::new();
+    raft_log.expect_last_entry_id().returning(|| 0);
+    raft_log.expect_last_log_id().returning(|| None);
+    raft_log.expect_save_hard_state().returning(move |s| {
+        recorder.lock().unwrap().push(*s);
+        Ok(())
+    });
+    context.storage.raft_log = Arc::new(raft_log);
+
+    (context, temp_dir, saved)
+}
+
+/// Delivers one AppendEntries from `leader_id` at `term` and returns the leaders it announced.
+async fn deliver_heartbeat(
+    state: &mut FollowerState<MockTypeConfig>,
+    context: &RaftContext<MockTypeConfig>,
+    term: u64,
+    leader_id: u32,
+) -> Vec<(u32, u64)> {
+    let request = AppendEntriesRequest {
+        term,
+        leader_id,
+        prev_log_index: 0,
+        prev_log_term: 0,
+        entries: vec![],
+        leader_commit_index: 0,
+    };
+    let (resp_tx, _resp_rx) = oneshot::channel();
+    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    state
+        .handle_inbound_event(
+            InboundEvent::AppendEntries(request, vec![resp_tx]),
+            context,
+            internal_event_tx,
+        )
+        .await
+        .unwrap();
+
+    let mut announced = Vec::new();
+    while let Ok(event) = internal_event_rx.try_recv() {
+        if let InternalEvent::LeaderDiscovered(id, t) = event {
+            announced.push((id, t));
+        }
+    }
+    announced
+}
+
+/// Story: node 1 follows leader 3 in term 5. Leader 3 dies; node 5 wins term 6 and its first
+/// heartbeat reaches node 1. Node 1 must announce node 5: clients still waiting on leader 3
+/// have to be told where to go.
+#[tokio::test]
+async fn test_follower_heartbeat_from_a_new_leader_in_a_later_term_is_announced() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (context, _temp_dir, _saved) = leader_tracking_context(graceful_rx);
+    let mut node = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    node.shared_state_mut().update_current_term(5);
+    node.shared_state().set_current_leader(3);
+
+    let announced = deliver_heartbeat(&mut node, &context, 6, 5).await;
+
+    assert_eq!(announced, vec![(5, 6)]);
+    assert_eq!(node.shared_state().current_leader(), Some(5));
+}
+
+/// Story: node 3 led term 5. A partition makes node 1 lose contact; node 3 wins again in term 6
+/// and its heartbeat reaches node 1. Same node, but a new term: node 1 must announce it, or
+/// anyone waiting for a term-6 leader waits forever. Comparing leader ids alone would miss this
+/// unless the term increase first forgets the term-5 leader.
+#[tokio::test]
+async fn test_follower_heartbeat_from_the_same_leader_in_a_later_term_is_announced() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (context, _temp_dir, _saved) = leader_tracking_context(graceful_rx);
+    let mut node = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    node.shared_state_mut().update_current_term(5);
+    node.shared_state().set_current_leader(3);
+
+    let announced = deliver_heartbeat(&mut node, &context, 6, 3).await;
+
+    assert_eq!(announced, vec![(3, 6)]);
+    assert_eq!(node.shared_state().current_leader(), Some(3));
+}
+
+/// Story: node 1 follows leader 3 in term 4 and restarts. It loads term 4 and its vote from
+/// disk, but remembers no leader, so it cannot route clients. Leader 3's first heartbeat must be
+/// announced; the next one must not be announced again. Neither heartbeat writes to disk: the
+/// term is unchanged and the vote is not touched.
+#[tokio::test]
+async fn test_follower_after_restart_announces_the_leader_once_without_saving() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (context, _temp_dir, saved) = leader_tracking_context(graceful_rx);
+    let on_disk = HardState {
+        current_term: 4,
+        voted_for: Some(VotedFor {
+            voted_for_id: 3,
+            voted_for_term: 4,
+        }),
+    };
+    let mut node =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), Some(on_disk), None);
+    assert_eq!(
+        node.shared_state().current_leader(),
+        None,
+        "setup: a restarted node knows no leader"
+    );
+
+    let first = deliver_heartbeat(&mut node, &context, 4, 3).await;
+    let second = deliver_heartbeat(&mut node, &context, 4, 3).await;
+
+    assert_eq!(
+        first,
+        vec![(3, 4)],
+        "the leader is announced again after a restart"
+    );
+    assert!(
+        second.is_empty(),
+        "a known leader's heartbeat is not announced again"
+    );
+    assert!(
+        saved.lock().unwrap().is_empty(),
+        "same-term heartbeats write nothing"
+    );
+}
+
+/// Story: nodes 1 and 2 both campaign in term 2; node 1 votes for itself, node 2 wins. When
+/// node 2's heartbeat arrives, node 1 learns its leader but its vote stays its own: a node casts
+/// one vote per term and never rewrites it. Nothing is saved, since the term does not change.
+#[tokio::test]
+async fn test_follower_heartbeat_in_the_same_term_keeps_its_own_vote() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (context, _temp_dir, saved) = leader_tracking_context(graceful_rx);
+    let own_vote = VotedFor {
+        voted_for_id: 1,
+        voted_for_term: 2,
+    };
+    let on_disk = HardState {
+        current_term: 2,
+        voted_for: Some(own_vote),
+    };
+    let mut node =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), Some(on_disk), None);
+
+    let announced = deliver_heartbeat(&mut node, &context, 2, 2).await;
+
+    assert_eq!(announced, vec![(2, 2)]);
+    assert_eq!(
+        node.voted_for().unwrap(),
+        Some(own_vote),
+        "the term-2 vote is unchanged"
+    );
+    assert!(
+        saved.lock().unwrap().is_empty(),
+        "nothing is written to disk"
+    );
+}
+
+/// Story: node 1 follows leader 3 in term 5. Leader 3 goes quiet; candidate 5 asks for votes in
+/// term 6 and node 1 grants. No leader exists yet in term 6: node 1 must forget leader 3 and must
+/// not announce candidate 5 as a leader.
+#[tokio::test]
+async fn test_follower_granting_a_vote_in_a_later_term_forgets_the_leader_and_announces_none() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (mut context, _temp_dir, _saved) = leader_tracking_context(graceful_rx);
+    let mut election_handler = MockElectionCore::<MockTypeConfig>::new();
+    election_handler.expect_handle_vote_request().times(1).returning(|_, _, _, _| {
+        Ok(StateUpdate {
+            new_voted_for: Some(VotedFor {
+                voted_for_id: 5,
+                voted_for_term: 6,
+            }),
+            term_update: Some(6),
+        })
+    });
+    context.handlers.election_handler = election_handler;
+    let mut node = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    node.shared_state_mut().update_current_term(5);
+    node.shared_state().set_current_leader(3);
+
+    let (resp_tx, resp_rx) = oneshot::channel();
+    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    node.handle_inbound_event(
+        create_vote_request_event(6, 5, resp_tx),
+        &context,
+        internal_event_tx,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        resp_rx.await.unwrap().unwrap().vote_granted,
+        "precondition: vote granted"
+    );
+    assert_eq!(
+        node.shared_state().current_leader(),
+        None,
+        "leader 3 led term 5, not term 6"
+    );
+    while let Ok(event) = internal_event_rx.try_recv() {
+        assert!(
+            !matches!(event, InternalEvent::LeaderDiscovered(..)),
+            "a vote for a candidate is not a leader, got {event:?}"
+        );
+    }
 }
