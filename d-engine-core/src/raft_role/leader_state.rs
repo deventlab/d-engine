@@ -766,8 +766,6 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
         ctx: &RaftContext<T>,
     ) -> Result<Option<RoleTransition>> {
         let now = Instant::now();
-        // Keep syncing leader_id (hot-path: ~5ns atomic store)
-        self.shared_state().set_current_leader(self.node_id());
 
         // 1. Stale learner O(1) deadline check — None short-circuits immediately
         if self.stale_check_deadline.is_some_and(|d| now >= d)
@@ -4391,7 +4389,6 @@ impl<T: TypeConfig> From<&CandidateState<T>> for LeaderState<T> {
 
         // Clone shared_state and set self as leader immediately
         let shared_state = candidate.shared_state.clone();
-        shared_state.set_current_leader(candidate.node_id());
 
         Self {
             shared_state,

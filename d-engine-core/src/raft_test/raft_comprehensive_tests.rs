@@ -3560,4 +3560,161 @@ mod role_transition_takes_effect_at_once {
         let _ = raft.handle_tick().await;
         assert_switched_to(&raft, "Follower", "a CheckQuorum step-down");
     }
+
+    // ---- Same-term step-downs right after an election ---------------------------------------
+    //
+    // A new leader that cannot start its noop, or whose noop never commits, steps down in the
+    // same term. No term change clears the leader on the way, so these are the cases where the
+    // node would keep naming itself.
+
+    fn leader_naming_itself_after(
+        raft: &Raft<MockTypeConfig>,
+        path: &str,
+    ) {
+        assert_eq!(
+            role_name(raft),
+            "Follower",
+            "precondition: {path} ends as a follower"
+        );
+        assert_eq!(
+            raft.role.current_term(),
+            5,
+            "precondition: a same-term step-down"
+        );
+        assert_ne!(
+            raft.role.state().shared_state().current_leader(),
+            Some(SELF_ID),
+            "after {path}, the follower still names itself as the leader"
+        );
+    }
+
+    /// The new leader cannot even start its noop and steps down at once.
+    #[tokio::test]
+    async fn test_leader_noop_start_failure_does_not_name_itself() {
+        let (_shutdown_tx, shutdown_rx) = watch::channel(());
+        let mut replication = MockReplicationCore::<MockTypeConfig>::new();
+        replication
+            .expect_prepare_batch_requests()
+            .returning(|_, _, _, _, _, _| Err(crate::Error::Fatal("noop not started".to_string())));
+        let mut raft = MockBuilder::new(shutdown_rx)
+            .with_replication_handler(replication)
+            .turn_on_election(false)
+            .build_raft();
+        raft.role = candidate(raft.ctx.node_config.clone());
+        raft.role.state_mut().update_current_term(5);
+
+        raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
+
+        leader_naming_itself_after(&raft, "a failed noop start");
+    }
+
+    /// The new leader's noop does not commit before its deadline; the next tick steps down.
+    #[tokio::test(start_paused = true)]
+    async fn test_leader_noop_timeout_does_not_name_itself() {
+        let (_shutdown_tx, shutdown_rx) = watch::channel(());
+        let (_, replication, _) = permissive_handlers();
+        // Two other voters: the noop needs one of them, and none answers.
+        let mut membership = crate::MockMembership::<MockTypeConfig>::new();
+        membership.expect_voters().returning(|| {
+            [2, 3]
+                .map(|id| d_engine_proto::server::cluster::NodeMeta {
+                    id,
+                    address: format!("http://127.0.0.1:{}", 55000 + id),
+                    role: NodeRole::Follower.into(),
+                    status: d_engine_proto::common::NodeStatus::Active.into(),
+                })
+                .to_vec()
+        });
+        membership.expect_replication_peers().returning(Vec::new);
+        membership.expect_members().returning(Vec::new);
+        membership.expect_get_peers_id_with_condition().returning(|_| vec![]);
+        membership.expect_is_single_node_cluster().returning(|| false);
+        membership.expect_initial_cluster_size().returning(|| 3);
+        membership.expect_get_cluster_conf_version().returning(|| 1);
+        let mut raft = MockBuilder::new(shutdown_rx)
+            .with_replication_handler(replication)
+            .with_membership(membership)
+            .turn_on_election(false)
+            .build_raft();
+        raft.role = candidate(raft.ctx.node_config.clone());
+        raft.role.state_mut().update_current_term(5);
+        raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
+        assert_eq!(
+            role_name(&raft),
+            "Leader",
+            "precondition: elected, noop pending"
+        );
+
+        let noop_deadline =
+            raft.ctx.node_config.raft.membership.verify_leadership_persistent_timeout;
+        tokio::time::advance(noop_deadline + std::time::Duration::from_millis(1)).await;
+        let _ = raft.handle_tick().await;
+
+        leader_naming_itself_after(&raft, "a noop timeout");
+    }
+
+    /// A candidate that hears from a higher-term leader ends up a follower that knows that
+    /// leader. The candidate raises the term, which forgets any older leader; the loop records the
+    /// new one when it applies the switch, so the raise cannot wipe it out.
+    #[tokio::test]
+    async fn test_candidate_step_down_to_a_higher_term_leader_remembers_it() {
+        let (mut raft, _probe, _shutdown) = raft_in(candidate, 2);
+
+        deliver_inbound(&mut raft, vec![append_entries(3, PEER_ID)]).await;
+
+        assert_eq!(role_name(&raft), "Follower");
+        assert_eq!(
+            raft.role.current_term(),
+            3,
+            "precondition: the term was raised"
+        );
+        assert_eq!(
+            raft.role.state().shared_state().current_leader(),
+            Some(PEER_ID),
+            "the leader that raised the term must be remembered"
+        );
+    }
+
+    /// A follower that starts an election forgets the leader it followed: while it campaigns,
+    /// clients must not be sent to a leader it has stopped hearing from.
+    #[tokio::test]
+    async fn test_follower_starting_an_election_forgets_its_leader() {
+        let (mut raft, _shutdown) = raft_with_election(
+            |cfg| {
+                RaftRole::Follower(Box::new(
+                    crate::raft_role::follower_state::FollowerState::new(SELF_ID, cfg, None, None),
+                ))
+            },
+            5,
+            election_with(Ok(()), Ok(())),
+        );
+        raft.role.state().shared_state().set_current_leader(PEER_ID);
+        let_election_timer_expire().await;
+
+        let _ = raft.handle_tick().await;
+
+        assert_eq!(role_name(&raft), "Candidate", "precondition: the election started");
+        assert_eq!(
+            raft.role.state().shared_state().current_leader(),
+            None,
+            "a candidate must not name the leader it stopped hearing from"
+        );
+    }
+
+    /// A candidate that wins names itself as the leader, so clients that reach it are served
+    /// instead of being told to look elsewhere.
+    #[tokio::test]
+    async fn test_candidate_winning_election_names_itself() {
+        let (mut raft, _shutdown) = raft_with_election(candidate, 5, election_with(Ok(()), Ok(())));
+        let_election_timer_expire().await;
+
+        let _ = raft.handle_tick().await;
+
+        assert_eq!(role_name(&raft), "Leader", "precondition: the election was won");
+        assert_eq!(
+            raft.role.state().shared_state().current_leader(),
+            Some(SELF_ID),
+            "the new leader must name itself"
+        );
+    }
 }

@@ -469,6 +469,13 @@ where
                     new_role.restore_pending_acks(withheld_acks);
                     self.role = new_role;
 
+                    // The leader this node learned of with the switch, or none: a node that
+                    // steps down in the same term must stop naming itself (#517).
+                    match leader_id {
+                        Some(id) => self.role.state().shared_state().set_current_leader(id),
+                        None => self.role.state().shared_state().clear_current_leader(),
+                    }
+
                     let current_term = self.role.current_term();
                     self.notify_leader_change(leader_id, current_term);
                     #[cfg(test)]
@@ -487,6 +494,8 @@ where
                     let withheld_acks = self.role.take_pending_acks();
                     new_role.restore_pending_acks(withheld_acks);
                     self.role = new_role;
+                    // No leader while campaigning.
+                    self.role.state().shared_state().clear_current_leader();
 
                     // No leader during candidate state
                     let current_term = self.role.current_term();
@@ -501,6 +510,8 @@ where
                     let withheld_acks = self.role.take_pending_acks();
                     new_role.restore_pending_acks(withheld_acks);
                     self.role = new_role;
+                    // The only place a node names itself as leader.
+                    self.role.state().shared_state().set_current_leader(self.node_id);
 
                     let peer_ids = self.ctx.membership().get_peers_id_with_condition(|_| true);
                     self.role.init_peers_next_index_and_match_index(

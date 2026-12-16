@@ -353,9 +353,6 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
                         self.commit_hard_state(ctx, Some(append_entries_request.term), None)?;
                     }
 
-                    // Keep syncing leader_id (hot-path: ~5ns atomic store)
-                    self.shared_state().set_current_leader(append_entries_request.leader_id);
-
                     info!(
                         "Candidate will not process AppendEntries request, it should let Follower do it."
                     );

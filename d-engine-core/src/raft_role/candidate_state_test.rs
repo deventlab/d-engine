@@ -2628,9 +2628,9 @@ async fn test_candidate_tick_new_term_forgets_the_previous_terms_leader() {
 /// - Leader 5's AppendEntries for term 3 arrives.
 ///
 /// Expected:
-/// - Node 1 adopts term 3 and knows leader 5 (`current_leader() == Some(5)`). Raising the term
-///   forgets the term-2 leader, so the new leader must be recorded after the term is raised, not
-///   before, or the step-down wipes it out.
+/// - Node 1 adopts term 3 and hands leader 5 to the Raft loop with its step-down. The loop records
+///   it when it applies the switch, after the term was raised here, so the raise cannot wipe it
+///   out (the loop side is checked in `raft_comprehensive_tests`).
 #[tokio::test]
 async fn test_handle_append_entries_higher_term_remembers_the_new_leader() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
@@ -2658,7 +2658,7 @@ async fn test_handle_append_entries_higher_term_remembers_the_new_leader() {
     };
     let (resp_tx, _resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-    state
+    let transition = state
         .handle_inbound_event(
             InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]),
             &context,
@@ -2668,9 +2668,14 @@ async fn test_handle_append_entries_higher_term_remembers_the_new_leader() {
         .unwrap();
 
     assert_eq!(state.current_term(), 3, "precondition: the term was raised");
-    assert_eq!(
-        state.shared_state().current_leader(),
-        Some(5),
-        "the leader that raised the term must be remembered"
+    assert!(
+        matches!(
+            transition,
+            Some(crate::RoleTransition::Follower {
+                leader_id: Some(5),
+                ..
+            })
+        ),
+        "the leader that raised the term must go with the step-down, got {transition:?}"
     );
 }
