@@ -99,11 +99,10 @@ async fn test_learner_tick_succeeds() {
 
     let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-    let (event_tx, _event_rx) = mpsc::channel(1);
 
     // Action: Tick
     assert!(
-        state.tick(&internal_event_tx, &event_tx, &context).await.is_ok(),
+        state.tick(&internal_event_tx, &context).await.is_ok(),
         "Learner tick should succeed"
     );
 }
@@ -1371,24 +1370,15 @@ async fn test_learner_promotion_on_membership_applied() {
     context.membership = Arc::new(mock_membership);
 
     let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone());
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-
-    let result = state.handle_membership_applied(&context, &internal_event_tx).await;
+    let result = state.handle_membership_applied(&context).await;
     assert!(result.is_ok(), "MembershipApplied should succeed");
 
-    let internal_event = tokio::time::timeout(
-        std::time::Duration::from_millis(100),
-        internal_event_rx.recv(),
-    )
-    .await
-    .expect("Should receive event within timeout")
-    .expect("Channel should not be closed");
-
-    match internal_event {
-        crate::InternalEvent::BecomeFollower(leader_id) => {
+    match result {
+        Ok(Some(crate::RoleTransition::Follower { leader_id, replay })) => {
             assert_eq!(leader_id, None, "Should not specify leader on promotion");
+            assert!(replay.is_none(), "a promotion has no message to hand over");
         }
-        other => panic!("Expected BecomeFollower event, got: {other:?}"),
+        other => panic!("Expected the learner to ask to become Follower, got: {other:?}"),
     }
 }
 
@@ -1426,20 +1416,13 @@ async fn test_learner_stays_learner_on_membership_applied() {
     context.membership = Arc::new(mock_membership);
 
     let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone());
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-
-    let result = state.handle_membership_applied(&context, &internal_event_tx).await;
+    let result = state.handle_membership_applied(&context).await;
     assert!(result.is_ok(), "MembershipApplied should succeed");
 
-    let timeout_result = tokio::time::timeout(
-        std::time::Duration::from_millis(100),
-        internal_event_rx.recv(),
-    )
-    .await;
-
-    if let Ok(Some(event)) = timeout_result {
-        panic!("Should not send role transition when still Learner, got: {event:?}");
-    }
+    assert!(
+        matches!(result, Ok(None)),
+        "Should not send role transition when still Learner, got: {result:?}"
+    );
 }
 
 /// Test: LearnerState handles node not found in membership
@@ -1469,23 +1452,16 @@ async fn test_learner_node_not_found_on_membership_applied() {
     context.membership = Arc::new(mock_membership);
 
     let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone());
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-
-    let result = state.handle_membership_applied(&context, &internal_event_tx).await;
+    let result = state.handle_membership_applied(&context).await;
     assert!(
         result.is_ok(),
         "MembershipApplied should succeed even when node not found"
     );
 
-    let timeout_result = tokio::time::timeout(
-        std::time::Duration::from_millis(100),
-        internal_event_rx.recv(),
-    )
-    .await;
-
-    if let Ok(Some(event)) = timeout_result {
-        panic!("Should not send role transition when node not found, got: {event:?}");
-    }
+    assert!(
+        matches!(result, Ok(None)),
+        "Should not send role transition when node not found, got: {result:?}"
+    );
 }
 
 // ============================================================================
@@ -1526,7 +1502,7 @@ mod snapshot_tests {
             "Stale PromoteReadyLearners should be silently ignored"
         );
         assert!(
-            state.handle_self_removed(&internal_event_tx).is_ok(),
+            state.handle_self_removed().is_ok(),
             "Stale StepDownSelfRemoved should be silently ignored"
         );
     }

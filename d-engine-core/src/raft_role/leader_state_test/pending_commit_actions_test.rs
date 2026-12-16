@@ -187,12 +187,11 @@ async fn test_tick_drains_expired_noop_sends_become_follower() {
     let (_shutdown_tx, shutdown_rx) = watch::channel(());
     let ctx = MockBuilder::new(shutdown_rx).build_context();
     let mut state = LeaderState::<MockTypeConfig>::new(1, ctx.node_config.clone());
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel::<InternalEvent>();
-    let (raft_tx, _raft_rx) = mpsc::channel(1);
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel::<InternalEvent>();
 
     state.pending_commit_actions.insert(5, noop_entry(2, expired()));
 
-    state.tick(&internal_event_tx, &raft_tx, &ctx).await.unwrap();
+    let transition = state.tick(&internal_event_tx, &ctx).await.unwrap();
 
     // Entry must be removed.
     assert!(
@@ -200,11 +199,13 @@ async fn test_tick_drains_expired_noop_sends_become_follower() {
         "expired noop entry must be removed by tick"
     );
 
-    // Must have received BecomeFollower(None).
-    let event = internal_event_rx.try_recv().expect("expected BecomeFollower event");
-    match event {
-        InternalEvent::BecomeFollower(None) => {}
-        other => panic!("expected BecomeFollower(None), got {:?}", other),
+    // Must ask the Raft loop to become Follower, with no known leader.
+    match transition {
+        Some(crate::RoleTransition::Follower {
+            leader_id: None,
+            replay: None,
+        }) => {}
+        other => panic!("expected BecomeFollower with no leader, got {other:?}"),
     }
 }
 
@@ -217,18 +218,21 @@ async fn test_tick_keeps_live_noop_in_commit_actions() {
     let ctx = MockBuilder::new(shutdown_rx).build_context();
     let mut state = LeaderState::<MockTypeConfig>::new(1, ctx.node_config.clone());
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel::<InternalEvent>();
-    let (raft_tx, _raft_rx) = mpsc::channel(1);
 
     state.pending_commit_actions.insert(5, noop_entry(2, far_future()));
 
-    state.tick(&internal_event_tx, &raft_tx, &ctx).await.unwrap();
+    let transition = state.tick(&internal_event_tx, &ctx).await.unwrap();
 
     assert_eq!(
         state.pending_commit_actions.len(),
         1,
         "live noop entry must not be removed by tick"
     );
-    // No events should be sent for live entry.
+    // No step-down and no event for a live entry.
+    assert!(
+        transition.is_none(),
+        "a live noop must not end leadership, got {transition:?}"
+    );
     assert!(
         internal_event_rx.try_recv().is_err(),
         "no event for live noop entry"

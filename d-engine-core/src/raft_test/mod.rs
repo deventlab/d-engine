@@ -30,7 +30,7 @@
 //! - **A1.9**: Learner → Follower (valid: learner promotion path)
 //! - **A1.10**: Learner → Candidate (invalid: learners cannot vote)
 //! - **A1.11**: Learner → Leader (invalid: learners are non-voting)
-//! - **A1.12**: Learner → Learner (invalid: cannot re-become Learner)
+//! - **A1.12**: (removed in #517: no role switches into Learner)
 //!
 //! #### A2. Follower Role Entry/Exit
 //! - **A2.1**: BecomeFollower with leader_id=Some(X) - discovers known leader
@@ -54,9 +54,9 @@
 //! - **A4.7**: Single-node cluster - skips peer initialization
 //!
 //! #### A5. Learner Role Entry/Exit
-//! - **A5.1**: BecomeLearner - non-voting state (no leader info)
+//! - **A5.1**: (removed in #517: no role switches into Learner)
 //! - **A5.2**: Learner promotion to Follower
-//! - **A5.3**: Multiple learners in cluster (tracked separately from voters)
+//! - **A5.3**: (removed in #517: no role switches into Learner)
 //!
 //! ### B. InternalEvent Handling Tests (Individual Event Processing)
 //!
@@ -81,9 +81,8 @@
 //! - **B3.6**: Leadership verification via noop entry
 //! - **B3.7**: Auto-downgrade to Follower on verification failure
 //!
-//! #### B4. BecomeLearner Event
-//! - **B4.1**: Valid transition from Follower to Learner
-//! - **B4.2**: leader_change notification sent with None
+//! #### B4. (removed in #517)
+//! A node is a learner from the start (it joins as one); no role switches into Learner.
 //!
 //! #### B5. (removed in #455)
 //! Commit notifications no longer exist: committed entries are delivered by `process_committed()`

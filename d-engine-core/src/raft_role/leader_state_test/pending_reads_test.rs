@@ -49,7 +49,6 @@ use crate::RaftNodeConfig;
 use crate::ReadConsistencyPolicy;
 use crate::client::ClientReadRequest;
 use crate::convert::safe_kv_bytes;
-use crate::event::InboundEvent;
 use crate::raft_role::leader_state::LeaderState;
 use crate::raft_role::leader_state::PendingReadBatch;
 use crate::raft_role::role_state::RaftRoleState;
@@ -446,12 +445,8 @@ async fn test_pending_reads_partition_scenario_times_out() {
     );
 
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-    let (raft_tx, _raft_rx) = mpsc::channel::<InboundEvent>(1);
 
-    state
-        .tick(&internal_event_tx, &raft_tx, &context)
-        .await
-        .expect("tick must succeed");
+    state.tick(&internal_event_tx, &context).await.expect("tick must succeed");
 
     // tick() must remove the expired entry.
     assert_eq!(

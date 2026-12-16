@@ -424,8 +424,6 @@ async fn test_handle_join_cluster_node_exists() {
 #[tokio::test(start_paused = true)]
 #[traced_test]
 async fn test_handle_join_cluster_quorum_failed() {
-    use crate::event::InboundEvent;
-
     let (_graceful_tx, graceful_rx) = watch::channel(());
 
     // Configure short timeout (100ms) so the deadline expires quickly
@@ -460,7 +458,6 @@ async fn test_handle_join_cluster_quorum_failed() {
 
     let (sender, receiver) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-    let (raft_tx, _raft_rx) = mpsc::channel::<InboundEvent>(1);
 
     // Fire-and-forget: returns Ok immediately, entry stored in pending_commit_actions
     let result = state
@@ -491,7 +488,7 @@ async fn test_handle_join_cluster_quorum_failed() {
     tokio::time::advance(Duration::from_millis(200)).await;
 
     // tick() detects the expired NodeJoin and sends deadline_exceeded to the client
-    state.tick(&internal_event_tx, &raft_tx, &context).await.unwrap();
+    state.tick(&internal_event_tx, &context).await.unwrap();
 
     // Client receives deadline_exceeded: join never committed (no quorum)
     let status = receiver.await.unwrap().unwrap_err();

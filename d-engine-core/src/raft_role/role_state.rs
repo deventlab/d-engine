@@ -42,6 +42,7 @@ use crate::RaftContext;
 use crate::RaftLog;
 use crate::ReplicationCore;
 use crate::Result;
+use crate::RoleTransition;
 use crate::SnapshotApplyResult;
 use crate::SnapshotError;
 use crate::StateMachine;
@@ -270,11 +271,6 @@ pub(crate) trait RaftRoleState: Send + Sync + 'static {
 
         Err(StateTransitionError::InvalidTransition.into())
     }
-    fn become_learner(&self) -> Result<RaftRole<Self::T>> {
-        warn!("become_learner Illegal");
-
-        Err(StateTransitionError::InvalidTransition.into())
-    }
 
     //--- Shared States
     fn current_term(&self) -> u64 {
@@ -450,16 +446,15 @@ pub(crate) trait RaftRoleState: Send + Sync + 'static {
     async fn tick(
         &mut self,
         internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-        event_tx: &mpsc::Sender<InboundEvent>,
         ctx: &RaftContext<Self::T>,
-    ) -> Result<()>;
+    ) -> Result<Option<RoleTransition>>;
 
     async fn handle_inbound_event(
         &mut self,
         inbound_event: InboundEvent,
         ctx: &RaftContext<Self::T>,
         internal_event_tx: mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()>;
+    ) -> Result<Option<RoleTransition>>;
 
     /// Push single client command directly to role's internal buffer (zero-copy).
     ///
@@ -632,9 +627,9 @@ pub(crate) trait RaftRoleState: Send + Sync + 'static {
         _result: crate::Result<d_engine_proto::server::replication::AppendEntriesResponse>,
         _ctx: &RaftContext<Self::T>,
         _internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-    ) -> crate::Result<()> {
+    ) -> crate::Result<Option<RoleTransition>> {
         // Non-leader: stale result arrived after step-down — ignore safely.
-        Ok(())
+        Ok(None)
     }
 
     /// Create NOT_LEADER response with leader metadata for client redirection
@@ -1173,26 +1168,22 @@ pub(crate) trait RaftRoleState: Send + Sync + 'static {
     /// Node was removed from cluster membership; step down immediately per Raft protocol.
     /// Leader: emits `BecomeFollower`. Non-leader: unreachable in practice.
     /// Default: warn + Ok(()) (defensive; only Leader should receive this).
-    fn handle_self_removed(
-        &mut self,
-        _internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()> {
+    fn handle_self_removed(&mut self) -> Result<Option<RoleTransition>> {
         warn!(
             "Node {} received StepDownSelfRemoved in non-leader role — ignoring",
             self.node_id()
         );
-        Ok(())
+        Ok(None)
     }
 
     /// Membership config change applied to state — refresh any role-local derived state.
     /// Leader: invalidates `cluster_metadata` cache.
-    /// Learner: checks if promoted to Voter; emits `BecomeFollower` if so.
+    /// Learner: checks if promoted to Voter; asks to become Follower if so.
     /// Default: no-op (Follower/Candidate have no derived state to refresh).
     async fn handle_membership_applied(
         &mut self,
         ctx: &RaftContext<Self::T>,
-        _internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()> {
+    ) -> Result<Option<RoleTransition>> {
         // Followers don't maintain cluster metadata cache
         // This event is only relevant for leaders
         info!("Follower/Candidate node ignoring MembershipApplied event");
@@ -1443,19 +1434,6 @@ pub(super) async fn schedule_installed_snapshot_purge<T: TypeConfig>(
         *pending_purge_upto = Some(target);
     }
     execute_pending_purge(pending_purge_upto, ctx, internal_event_tx).await
-}
-
-/// Send a InboundEvent back into the internal event loop for reprocessing.
-pub(super) fn send_replay_inbound_event(
-    internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-    inbound_event: InboundEvent,
-) -> Result<()> {
-    internal_event_tx
-        .send(InternalEvent::ReprocessEvent(Box::new(inbound_event)))
-        .map_err(|e| {
-            error!("Failed to send: {e:?}");
-            NetworkError::SingalSendFailed(format!("{:?}", e)).into()
-        })
 }
 
 /// Compares an incoming RPC's term against this node's own current term — the

@@ -186,10 +186,10 @@ async fn test_p0_leader_single_command_drain_immediately() {
     raft.ctx.handlers.replication_handler = replication_handler;
 
     // Transition to Leader
-    raft.handle_internal_event(crate::InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(crate::InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
 
@@ -276,10 +276,10 @@ async fn test_p0_leader_high_load_max_batch_cap() {
     raft.ctx.handlers.replication_handler = replication_handler;
 
     // Transition to Leader
-    raft.handle_internal_event(crate::InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(crate::InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
 
@@ -547,7 +547,7 @@ async fn test_p0_candidate_commands_handling() {
     raft.ctx.handlers.state_machine_handler = Arc::new(state_machine_handler);
 
     // Transition to Candidate
-    raft.handle_internal_event(crate::InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
 
@@ -717,10 +717,10 @@ async fn test_p1_medium_load_natural_batching() {
     raft.ctx.handlers.replication_handler = replication_handler;
 
     // Transition to Leader
-    raft.handle_internal_event(crate::InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(crate::InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
 
@@ -829,10 +829,10 @@ async fn test_p1_mixed_workload_read_write_coexistence() {
     raft.ctx.handlers.replication_handler = replication_handler;
 
     // Transition to Leader
-    raft.handle_internal_event(crate::InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(crate::InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
 
@@ -935,10 +935,10 @@ async fn test_p1_burst_load_recovery_after_spike() {
     raft.ctx.handlers.replication_handler = replication_handler;
 
     // Transition to Leader
-    raft.handle_internal_event(crate::InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(crate::InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
 

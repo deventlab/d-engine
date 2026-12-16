@@ -178,7 +178,6 @@ async fn test_tick_triggers_new_election_round_on_success() {
     // Create new candidate state (term=1)
     let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-    let (event_tx, _event_rx) = mpsc::channel(1);
 
     // Advance time to expire the election timer
     let election_timeout_max = context.node_config.raft.election.election_timeout_max;
@@ -186,7 +185,7 @@ async fn test_tick_triggers_new_election_round_on_success() {
 
     // Execute tick
     assert!(
-        state.tick(&internal_event_tx, &event_tx, &context).await.is_ok(),
+        state.tick(&internal_event_tx, &context).await.is_ok(),
         "Tick should succeed"
     );
 
@@ -218,7 +217,7 @@ async fn test_tick_triggers_new_election_round_on_success() {
 ///   nodes to vote for a term it hasn't durably committed to itself
 #[tokio::test(start_paused = true)]
 async fn test_tick_election_timeout_persists_hard_state_before_broadcasting_votes() {
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let mut raft_log = MockRaftLog::new();
@@ -262,19 +261,16 @@ async fn test_tick_election_timeout_persists_hard_state_before_broadcasting_vote
     let election_timeout_max = context.node_config.raft.election.election_timeout_max;
     tokio::time::advance(tokio::time::Duration::from_millis(election_timeout_max + 1)).await;
 
-    let (event_tx, _event_rx) = mpsc::channel(1);
-    assert!(state.tick(&internal_event_tx, &event_tx, &context).await.is_ok());
+    let transition = state.tick(&internal_event_tx, &context).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     // Verify: term updated to higher term
     assert_eq!(state.current_term(), 2, "Term should update to 2");
 
-    // Verify: BecomeLeader sent after the election round completed
+    // Verify: asks to become leader after the election round completed
     assert!(
-        matches!(
-            internal_event_rx.try_recv().unwrap(),
-            InternalEvent::BecomeLeader
-        ),
-        "Should send BecomeLeader event after successful election"
+        matches!(transition, Ok(Some(crate::RoleTransition::Leader))),
+        "a won election must ask the loop to become Leader, got {transition:?}"
     );
 }
 
@@ -317,29 +313,26 @@ async fn test_tick_discovers_higher_term_and_steps_down() {
 
     // Create new candidate state (term=1)
     let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-    let (event_tx, _event_rx) = mpsc::channel(1);
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     // Advance time to expire the election timer
     let election_timeout_max = context.node_config.raft.election.election_timeout_max;
     tokio::time::advance(tokio::time::Duration::from_millis(election_timeout_max + 1)).await;
 
     // Execute tick
+    let transition = state.tick(&internal_event_tx, &context).await;
     assert!(
-        state.tick(&internal_event_tx, &event_tx, &context).await.is_ok(),
+        transition.is_ok(),
         "Tick should succeed even with HigherTerm error"
     );
 
     // Verify: term updated to higher term
     assert_eq!(state.current_term(), 100, "Term should update to 100");
 
-    // Verify: sent BecomeFollower event
+    // Verify: asks to step down
     assert!(
-        matches!(
-            internal_event_rx.try_recv().unwrap(),
-            InternalEvent::BecomeFollower(_)
-        ),
-        "Should send BecomeFollower event"
+        matches!(transition, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "a higher term must ask the loop to become Follower, got {transition:?}"
     );
 }
 
@@ -353,15 +346,13 @@ async fn test_tick_discovers_higher_term_and_steps_down() {
 /// Expected:
 /// - `save_hard_state` is called exactly once with term=100 (the discovered higher term, not the
 ///   candidate's own pre-election term).
-/// - The call happens BEFORE `InternalEvent::BecomeFollower` is sent — per the Raft safety
-///   invariant, a node must not act on (or announce) a term change until it is durable, otherwise a
-///   crash between "step down" and "persist" resurrects the stale term on restart (this is exactly
-///   the class of bug the sm_wal_disabled_crash_recovery integration test surfaced).
+/// - The save happens before the candidate returns its step-down to the Raft loop — per the Raft
+///   safety invariant, a node must not act on (or announce) a term change until it is durable,
+///   otherwise a crash between "step down" and "persist" resurrects the stale term on restart (this
+///   is exactly the class of bug the sm_wal_disabled_crash_recovery integration test surfaced).
 #[tokio::test(start_paused = true)]
 async fn test_tick_discovers_higher_term_via_election_persists_hard_state() {
-    let (internal_event_tx, internal_event_rx) = mpsc::unbounded_channel();
-    let internal_event_rx = Arc::new(std::sync::Mutex::new(internal_event_rx));
-    let rx_for_ordering_check = Arc::clone(&internal_event_rx);
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let mut raft_log = MockRaftLog::new();
@@ -392,10 +383,6 @@ async fn test_tick_discovers_higher_term_via_election_persists_hard_state() {
         .withf(move |s| {
             // Ordering proof: at the moment save_hard_state runs, BecomeFollower
             // must not have been sent yet — try_recv() on an empty channel returns Err.
-            assert!(
-                rx_for_ordering_check.lock().unwrap().try_recv().is_err(),
-                "save_hard_state must be called BEFORE BecomeFollower is sent"
-            );
             s.current_term == 100
         })
         .times(1)
@@ -425,19 +412,17 @@ async fn test_tick_discovers_higher_term_via_election_persists_hard_state() {
     let election_timeout_max = context.node_config.raft.election.election_timeout_max;
     tokio::time::advance(tokio::time::Duration::from_millis(election_timeout_max + 1)).await;
 
-    let (event_tx, _event_rx) = mpsc::channel(1);
-    assert!(state.tick(&internal_event_tx, &event_tx, &context).await.is_ok());
+    // The step-down reaches the loop only when tick returns, after the save above.
+    let transition = state.tick(&internal_event_tx, &context).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     // Verify: term updated to higher term
     assert_eq!(state.current_term(), 100, "Term should update to 100");
 
-    // Verify: sent BecomeFollower event
+    // Verify: asks to step down
     assert!(
-        matches!(
-            internal_event_rx.lock().unwrap().try_recv().unwrap(),
-            InternalEvent::BecomeFollower(_)
-        ),
-        "Should send BecomeFollower event"
+        matches!(transition, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "a higher term must ask the loop to become Follower, got {transition:?}"
     );
 }
 
@@ -474,7 +459,7 @@ async fn test_handle_vote_request_rejects_illegal_request() {
 
     // Prepare VoteRequest event
     let (resp_tx, resp_rx) = oneshot::channel();
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let inbound_event = InboundEvent::ReceiveVoteRequest(
         VoteRequest {
             term: request_term,
@@ -486,13 +471,8 @@ async fn test_handle_vote_request_rejects_illegal_request() {
     );
 
     // Execute
-    assert!(
-        state
-            .handle_inbound_event(inbound_event, &context, internal_event_tx)
-            .await
-            .is_ok(),
-        "Should handle event successfully"
-    );
+    let transition = state.handle_inbound_event(inbound_event, &context, internal_event_tx).await;
+    assert!(transition.is_ok(), "Should handle event successfully");
 
     // Verify: response with vote_granted=false
     let response = resp_rx.await.unwrap().unwrap();
@@ -500,7 +480,7 @@ async fn test_handle_vote_request_rejects_illegal_request() {
 
     // Verify: no role change event
     assert!(
-        internal_event_rx.try_recv().is_err(),
+        matches!(transition, Ok(None)),
         "Should not send role change event"
     );
 
@@ -544,7 +524,7 @@ async fn test_handle_vote_request_grants_and_steps_down_when_legal() {
 
     // Prepare VoteRequest event with higher term
     let (resp_tx, resp_rx) = oneshot::channel();
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let inbound_event = InboundEvent::ReceiveVoteRequest(
         VoteRequest {
             term: updated_term,
@@ -556,30 +536,19 @@ async fn test_handle_vote_request_grants_and_steps_down_when_legal() {
     );
 
     // Execute
-    assert!(
-        state
-            .handle_inbound_event(inbound_event, &context, internal_event_tx)
-            .await
-            .is_ok(),
-        "Should handle event successfully"
-    );
+    let transition = state.handle_inbound_event(inbound_event, &context, internal_event_tx).await;
+    assert!(transition.is_ok(), "Should handle event successfully");
 
-    // Verify: steps down to Follower
+    // Verify: steps down and hands the message to the Follower
     assert!(
         matches!(
-            internal_event_rx.try_recv(),
-            Ok(InternalEvent::BecomeFollower(None))
+            transition,
+            Ok(Some(crate::RoleTransition::Follower {
+                leader_id: None,
+                replay: Some(_)
+            }))
         ),
-        "Should send BecomeFollower event"
-    );
-
-    // Verify: reprocess event
-    assert!(
-        matches!(
-            internal_event_rx.try_recv().unwrap(),
-            InternalEvent::ReprocessEvent(_)
-        ),
-        "Should send ReprocessEvent for Follower to handle"
+        "must step down and replay the message to the Follower, got {transition:?}"
     );
 
     // Verify: term updated
@@ -590,6 +559,8 @@ async fn test_handle_vote_request_grants_and_steps_down_when_legal() {
     );
 
     // Verify: no response sent (Follower will handle)
+    // The message, with its reply channel, now travels in `transition`.
+    drop(transition);
     assert!(
         resp_rx.await.is_err(),
         "Should not send response, let Follower handle it"
@@ -699,25 +670,25 @@ async fn test_handle_append_entries_steps_down_to_follower() {
     };
     let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+
+    let transition = state.handle_inbound_event(inbound_event, &context, internal_event_tx).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert!(
-        state
-            .handle_inbound_event(inbound_event, &context, internal_event_tx)
-            .await
-            .is_ok()
+        matches!(
+            transition,
+            Ok(Some(crate::RoleTransition::Follower {
+                leader_id: Some(5),
+                replay: Some(_)
+            }))
+        ),
+        "must ask the loop to become Follower, got {transition:?}"
     );
-
-    assert!(matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::BecomeFollower(Some(5)))
-    ));
-    assert!(matches!(
-        internal_event_rx.try_recv().unwrap(),
-        InternalEvent::ReprocessEvent(_)
-    ));
     assert_eq!(state.current_term(), new_leader_term);
     assert!(state.commit_index() != new_leader_commit);
+    // The message, with its reply channel, now travels in `transition`.
+    drop(transition);
     assert!(resp_rx.await.is_err());
 }
 
@@ -752,15 +723,14 @@ async fn test_handle_append_entries_rejects_lower_term() {
     };
     let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
+    let transition = state.handle_inbound_event(inbound_event, &context, internal_event_tx).await;
+    assert!(transition.is_ok(), "{transition:?}");
     assert!(
-        state
-            .handle_inbound_event(inbound_event, &context, internal_event_tx)
-            .await
-            .is_ok()
+        matches!(transition, Ok(None)),
+        "no role change expected, got {transition:?}"
     );
-    assert!(internal_event_rx.try_recv().is_err());
     assert_eq!(state.current_term(), term);
 
     let response = resp_rx.await.expect("should succeed").unwrap();
@@ -811,16 +781,12 @@ async fn test_handle_append_entries_rejects_stale_leader() {
     };
     let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
+    let transition = state.handle_inbound_event(inbound_event, &context, internal_event_tx).await;
+    assert!(transition.is_ok(), "{transition:?}");
     assert!(
-        state
-            .handle_inbound_event(inbound_event, &context, internal_event_tx)
-            .await
-            .is_ok()
-    );
-    assert!(
-        internal_event_rx.try_recv().is_err(),
+        matches!(transition, Ok(None)),
         "Candidate must not change role for stale leader"
     );
     assert_eq!(state.current_term(), term);
@@ -943,34 +909,28 @@ async fn test_handle_append_entries_same_term_log_conflict_steps_down() {
     };
     let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
-    assert!(
-        state
-            .handle_inbound_event(inbound_event, &context, internal_event_tx)
-            .await
-            .is_ok()
-    );
+    let transition = state.handle_inbound_event(inbound_event, &context, internal_event_tx).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert!(
         matches!(
-            internal_event_rx.try_recv(),
-            Ok(InternalEvent::BecomeFollower(Some(5)))
+            transition,
+            Ok(Some(crate::RoleTransition::Follower {
+                leader_id: Some(5),
+                replay: Some(_)
+            }))
         ),
-        "Candidate must step down when receiving AppendEntries with term >= currentTerm (Raft §5.2)"
-    );
-    assert!(
-        matches!(
-            internal_event_rx.try_recv().unwrap(),
-            InternalEvent::ReprocessEvent(_)
-        ),
-        "Candidate must replay the event so Follower can handle the log conflict"
+        "must ask the loop to become Follower, got {transition:?}"
     );
 
     // Term unchanged — request.term == my_term, no update needed
     assert_eq!(state.current_term(), term);
 
     // No response from candidate — Follower responds after reprocessing
+    // The message, with its reply channel, now travels in `transition`.
+    drop(transition);
     assert!(
         resp_rx.await.is_err(),
         "Candidate must not send a response; Follower will respond after reprocessing"
@@ -1025,28 +985,20 @@ async fn test_handle_append_entries_higher_term_log_conflict_steps_down_and_upda
     };
     let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
-    assert!(
-        state
-            .handle_inbound_event(inbound_event, &context, internal_event_tx)
-            .await
-            .is_ok()
-    );
+    let transition = state.handle_inbound_event(inbound_event, &context, internal_event_tx).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert!(
         matches!(
-            internal_event_rx.try_recv(),
-            Ok(InternalEvent::BecomeFollower(Some(5)))
+            transition,
+            Ok(Some(crate::RoleTransition::Follower {
+                leader_id: Some(5),
+                replay: Some(_)
+            }))
         ),
-        "Candidate must step down when receiving AppendEntries with term > currentTerm (Raft §5.2)"
-    );
-    assert!(
-        matches!(
-            internal_event_rx.try_recv().unwrap(),
-            InternalEvent::ReprocessEvent(_)
-        ),
-        "Candidate must replay the event so Follower can handle the log conflict"
+        "must ask the loop to become Follower, got {transition:?}"
     );
 
     // Term must be updated to the higher leader term
@@ -1057,6 +1009,8 @@ async fn test_handle_append_entries_higher_term_log_conflict_steps_down_and_upda
     );
 
     // No response from candidate — Follower responds after reprocessing
+    // The message, with its reply channel, now travels in `transition`.
+    drop(transition);
     assert!(
         resp_rx.await.is_err(),
         "Candidate must not send a response; Follower will respond after reprocessing"
@@ -1086,20 +1040,12 @@ async fn test_handle_append_entries_higher_term_persists_hard_state_before_stepp
     );
     let my_term = 2;
     let leader_term = my_term + 1;
-    let (internal_event_tx, internal_event_rx) = mpsc::unbounded_channel();
-    let internal_event_rx = Arc::new(std::sync::Mutex::new(internal_event_rx));
-    let rx_for_ordering_check = Arc::clone(&internal_event_rx);
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let mut raft_log = MockRaftLog::new();
     raft_log
         .expect_save_hard_state()
-        .withf(move |s| {
-            assert!(
-                rx_for_ordering_check.lock().unwrap().try_recv().is_err(),
-                "save_hard_state must be called BEFORE BecomeFollower is sent"
-            );
-            s.current_term == 3 && s.voted_for.is_none()
-        })
+        .withf(move |s| s.current_term == 3 && s.voted_for.is_none())
         .times(1)
         .returning(|_| Ok(()));
 
@@ -1124,26 +1070,18 @@ async fn test_handle_append_entries_higher_term_persists_hard_state_before_stepp
     let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
 
-    assert!(
-        state
-            .handle_inbound_event(inbound_event, &context, internal_event_tx)
-            .await
-            .is_ok()
-    );
+    let transition = state.handle_inbound_event(inbound_event, &context, internal_event_tx).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert!(
         matches!(
-            internal_event_rx.lock().unwrap().try_recv(),
-            Ok(InternalEvent::BecomeFollower(Some(5)))
+            transition,
+            Ok(Some(crate::RoleTransition::Follower {
+                leader_id: Some(5),
+                replay: Some(_)
+            }))
         ),
-        "Candidate must step down when receiving AppendEntries with term > currentTerm (Raft §5.2)"
-    );
-    assert!(
-        matches!(
-            internal_event_rx.lock().unwrap().try_recv().unwrap(),
-            InternalEvent::ReprocessEvent(_)
-        ),
-        "Candidate must replay the event so Follower can handle the log conflict"
+        "must ask the loop to become Follower, got {transition:?}"
     );
 
     // Term must be updated to the higher leader term
@@ -1154,6 +1092,8 @@ async fn test_handle_append_entries_higher_term_persists_hard_state_before_stepp
     );
 
     // No response from candidate — Follower responds after reprocessing
+    // The message, with its reply channel, now travels in `transition`.
+    drop(transition);
     assert!(
         resp_rx.await.is_err(),
         "Candidate must not send a response; Follower will respond after reprocessing"
@@ -1192,44 +1132,123 @@ async fn test_handle_client_write_returns_not_leader() {
     }
 }
 
-/// Test: send_replay_inbound_event sends correct events
+/// A candidate that steps down for a message returns the switch to the Raft loop together with
+/// that message, so the follower handles it next (#517). Nothing goes through the internal event
+/// queue: a queued step-down or replay would let other events run in the candidate role first.
 ///
-/// Original: test_send_replay_inbound_event
-#[test]
-fn test_send_become_follower_and_replay_events() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let context = mock_raft_context("/tmp/test_replay_event", graceful_rx, None);
+/// Scenario: candidate in term 5 receives (a) a vote request for term 6, (b) AppendEntries from
+/// the term-5 leader, (c) a snapshot from the term-5 leader.
+///
+/// Expected: each returns `BecomeFollower` carrying the very message it received (the leader id
+/// when the message names one), and leaves the internal event queue empty.
+#[tokio::test]
+async fn test_candidate_step_down_returns_the_message_for_the_follower() {
+    use crate::RoleTransition;
 
-    let state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    async fn step_down_for(event: InboundEvent) -> (Option<RoleTransition>, Vec<InternalEvent>) {
+        let (_graceful_tx, graceful_rx) = watch::channel(());
+        let mut context = mock_raft_context(
+            "/tmp/test_candidate_step_down_returns_message",
+            graceful_rx,
+            None,
+        );
+        let mut sm_handler = MockStateMachineHandler::new();
+        sm_handler.expect_prepare_snapshot_stream().times(0);
+        context.handlers.state_machine_handler = Arc::new(sm_handler);
+        let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
+        state.shared_state_mut().update_current_term(5);
+        let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+
+        let transition = state
+            .handle_inbound_event(event, &context, internal_event_tx)
+            .await
+            .expect("stepping down is not an error");
+        let mut queued = Vec::new();
+        while let Ok(e) = internal_event_rx.try_recv() {
+            queued.push(e);
+        }
+        (transition, queued)
+    }
+
+    // (a) vote request for a higher term
     let (resp_tx, _resp_rx) = oneshot::channel();
-
-    assert!(state.send_become_follower_event(None, &internal_event_tx).is_ok());
+    let vote = VoteRequest {
+        term: 6,
+        candidate_id: 2,
+        last_log_index: 0,
+        last_log_term: 0,
+    };
+    let (transition, queued) = step_down_for(InboundEvent::ReceiveVoteRequest(vote, resp_tx)).await;
+    match transition {
+        Some(RoleTransition::Follower {
+            leader_id: None,
+            replay: Some(InboundEvent::ReceiveVoteRequest(replayed, _)),
+        }) => assert_eq!(
+            replayed, vote,
+            "the follower must get the same vote request"
+        ),
+        other => panic!("vote request: expected BecomeFollower with the request, got {other:?}"),
+    }
     assert!(
-        state
-            .send_replay_inbound_event(
-                &internal_event_tx,
-                InboundEvent::ReceiveVoteRequest(
-                    VoteRequest {
-                        term: 1,
-                        candidate_id: 1,
-                        last_log_index: 0,
-                        last_log_term: 0,
-                    },
-                    resp_tx,
-                ),
-            )
-            .is_ok()
+        queued.is_empty(),
+        "vote request: nothing may be queued, got {queued:?}"
     );
 
-    assert!(matches!(
-        internal_event_rx.try_recv().unwrap(),
-        InternalEvent::BecomeFollower(None)
-    ));
-    assert!(matches!(
-        internal_event_rx.try_recv().unwrap(),
-        InternalEvent::ReprocessEvent(_)
-    ));
+    // (b) AppendEntries from the leader of the candidate's own term
+    let (resp_tx, _resp_rx) = oneshot::channel();
+    let append = AppendEntriesRequest {
+        term: 5,
+        leader_id: 3,
+        prev_log_index: 0,
+        prev_log_term: 0,
+        entries: vec![],
+        leader_commit_index: 0,
+    };
+    let (transition, queued) =
+        step_down_for(InboundEvent::AppendEntries(append.clone(), vec![resp_tx])).await;
+    match transition {
+        Some(RoleTransition::Follower {
+            leader_id: Some(3),
+            replay: Some(InboundEvent::AppendEntries(replayed, senders)),
+        }) => {
+            assert_eq!(
+                replayed, append,
+                "the follower must get the same AppendEntries"
+            );
+            assert_eq!(senders.len(), 1, "the reply channel goes with the message");
+        }
+        other => {
+            panic!("AppendEntries: expected BecomeFollower(3) with the request, got {other:?}")
+        }
+    }
+    assert!(
+        queued.is_empty(),
+        "AppendEntries: nothing may be queued, got {queued:?}"
+    );
+
+    // (c) a snapshot from the leader of the candidate's own term
+    let (resp_tx, _resp_rx) = oneshot::channel();
+    let (tx, rx) = mpsc::channel(32);
+    tx.send(create_test_chunk(0, b"chunk0", 5, 3, 1)).await.unwrap();
+    drop(tx);
+    let (transition, queued) = step_down_for(InboundEvent::InstallSnapshotChunk(rx, resp_tx)).await;
+    match transition {
+        Some(RoleTransition::Follower {
+            replay: Some(InboundEvent::InstallSnapshotChunk(mut stream, _)),
+            ..
+        }) => {
+            let chunk = stream.recv().await.expect("the stream must reach the follower untouched");
+            assert_eq!(
+                chunk.leader_term, 5,
+                "the first chunk must still be in the stream"
+            );
+        }
+        other => panic!("snapshot: expected BecomeFollower with the stream, got {other:?}"),
+    }
+    assert!(
+        queued.is_empty(),
+        "snapshot: nothing may be queued, got {queued:?}"
+    );
 }
 
 /// A Candidate that receives a snapshot from a legitimate leader must step down to Follower.
@@ -1269,7 +1288,7 @@ async fn test_candidate_steps_down_for_install_snapshot_from_legitimate_leader()
     let (tx, rx) = mpsc::channel(32);
     tx.send(create_test_chunk(0, b"chunk0", term, 2, 1)).await.unwrap();
     drop(tx);
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let result = state
         .handle_inbound_event(
@@ -1284,15 +1303,16 @@ async fn test_candidate_steps_down_for_install_snapshot_from_legitimate_leader()
         "a snapshot from the leader of the Candidate's own term is not a role violation: {result:?}"
     );
 
-    let mut became_follower = false;
-    while let Ok(event) = internal_event_rx.try_recv() {
-        if matches!(event, InternalEvent::BecomeFollower(_)) {
-            became_follower = true;
-        }
-    }
     assert!(
-        became_follower,
-        "the Candidate must step down to Follower for a legitimate leader's snapshot"
+        matches!(
+            result,
+            Ok(Some(crate::RoleTransition::Follower {
+                replay: Some(InboundEvent::InstallSnapshotChunk(_, _)),
+                ..
+            }))
+        ),
+        "the Candidate must step down to Follower for a legitimate leader's snapshot and hand \
+         it the snapshot"
     );
 
     // A reply is optional here (the Follower may answer after the step-down), but a denial is not.
@@ -1333,9 +1353,9 @@ async fn test_candidate_hands_stale_install_snapshot_to_follower_without_install
     let (tx, rx) = mpsc::channel(32);
     tx.send(create_test_chunk(0, b"chunk0", own_term - 1, 2, 1)).await.unwrap();
     drop(tx);
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
-    state
+    let transition = state
         .handle_inbound_event(
             InboundEvent::InstallSnapshotChunk(rx, resp_tx),
             &context,
@@ -1344,12 +1364,13 @@ async fn test_candidate_hands_stale_install_snapshot_to_follower_without_install
         .await
         .expect("handing the event to the Follower is not an error");
 
-    let mut replayed = false;
-    while let Ok(event) = internal_event_rx.try_recv() {
-        if let InternalEvent::ReprocessEvent(event) = event {
-            replayed = matches!(*event, InboundEvent::InstallSnapshotChunk(_, _));
-        }
-    }
+    let replayed = matches!(
+        transition,
+        Some(crate::RoleTransition::Follower {
+            replay: Some(InboundEvent::InstallSnapshotChunk(_, _)),
+            ..
+        })
+    );
     assert!(
         replayed,
         "the snapshot event must be replayed unchanged, so the Follower can check the term"
@@ -1672,12 +1693,12 @@ async fn test_new_leader_initializes_empty_buffers() {
     raft.ctx.handlers.replication_handler = replication_handler;
 
     // Transition to Candidate
-    raft.handle_internal_event(crate::InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
 
     // Transition to Leader (Candidate wins election)
-    raft.handle_internal_event(crate::InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
 
@@ -1861,11 +1882,11 @@ async fn test_tick_pre_vote_failure_keeps_term_and_skips_real_election() {
         });
     election_core.expect_broadcast_vote_requests().times(0);
 
-    let (mut state, context, mut internal_event_rx, internal_event_tx) =
+    let (mut state, context, _internal_event_rx, internal_event_tx) =
         expired_candidate(election_core, MockRaftLog::new()).await;
-    let (event_tx, _event_rx) = mpsc::channel(1);
 
-    assert!(state.tick(&internal_event_tx, &event_tx, &context).await.is_ok());
+    let transition = state.tick(&internal_event_tx, &context).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert_eq!(
         state.current_term(),
@@ -1873,7 +1894,7 @@ async fn test_tick_pre_vote_failure_keeps_term_and_skips_real_election() {
         "a failed PreVote must not bump the term"
     );
     assert!(
-        internal_event_rx.try_recv().is_err(),
+        matches!(transition, Ok(None)),
         "a failed PreVote must not trigger any role change"
     );
 }
@@ -1920,17 +1941,17 @@ async fn test_tick_pre_vote_runs_for_next_term_before_persisting_it() {
         .times(1)
         .returning(|_| Ok(()));
 
-    let (mut state, context, mut internal_event_rx, internal_event_tx) =
+    let (mut state, context, _internal_event_rx, internal_event_tx) =
         expired_candidate(election_core, raft_log).await;
-    let (event_tx, _event_rx) = mpsc::channel(1);
 
-    assert!(state.tick(&internal_event_tx, &event_tx, &context).await.is_ok());
+    let transition = state.tick(&internal_event_tx, &context).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert_eq!(state.current_term(), 2);
-    assert!(matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::BecomeLeader)
-    ));
+    assert!(
+        matches!(transition, Ok(Some(crate::RoleTransition::Leader))),
+        "must ask the loop to become Leader, got {transition:?}"
+    );
 }
 
 /// Test: a PreVote that discovers a higher term catches up without starting an election.
@@ -1954,20 +1975,12 @@ async fn test_tick_pre_vote_higher_term_catches_up_without_real_election() {
         });
     election_core.expect_broadcast_vote_requests().times(0);
 
-    let (internal_event_tx, internal_event_rx) = mpsc::unbounded_channel();
-    let internal_event_rx = Arc::new(std::sync::Mutex::new(internal_event_rx));
-    let rx_for_ordering_check = Arc::clone(&internal_event_rx);
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let mut raft_log = MockRaftLog::new();
     raft_log
         .expect_save_hard_state()
-        .withf(move |s| {
-            assert!(
-                rx_for_ordering_check.lock().unwrap().try_recv().is_err(),
-                "save_hard_state must be called BEFORE BecomeFollower is sent"
-            );
-            s.current_term == 100
-        })
+        .withf(move |s| s.current_term == 100)
         .times(1)
         .returning(|_| Ok(()));
 
@@ -1982,15 +1995,15 @@ async fn test_tick_pre_vote_higher_term_catches_up_without_real_election() {
     let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
     let election_timeout_max = context.node_config.raft.election.election_timeout_max;
     tokio::time::advance(tokio::time::Duration::from_millis(election_timeout_max + 1)).await;
-    let (event_tx, _event_rx) = mpsc::channel(1);
 
-    assert!(state.tick(&internal_event_tx, &event_tx, &context).await.is_ok());
+    let transition = state.tick(&internal_event_tx, &context).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert_eq!(state.current_term(), 100);
-    assert!(matches!(
-        internal_event_rx.lock().unwrap().try_recv().unwrap(),
-        InternalEvent::BecomeFollower(_)
-    ));
+    assert!(
+        matches!(transition, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "must ask the loop to become Follower, got {transition:?}"
+    );
 }
 
 // ============================================================================
@@ -2029,8 +2042,8 @@ async fn test_candidate_pre_vote_reports_no_active_leader_and_changes_nothing() 
     let term_before = state.current_term();
 
     let (resp_tx, resp_rx) = oneshot::channel();
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-    state
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+    let transition = state
         .handle_inbound_event(
             InboundEvent::ReceivePreVoteRequest(
                 VoteRequest {
@@ -2044,15 +2057,15 @@ async fn test_candidate_pre_vote_reports_no_active_leader_and_changes_nothing() 
             &context,
             internal_event_tx,
         )
-        .await
-        .unwrap();
+        .await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert!(!seen.load(std::sync::atomic::Ordering::SeqCst));
     let response = resp_rx.await.unwrap().unwrap();
     assert!(response.vote_granted);
     assert_eq!(state.current_term(), term_before);
     assert!(
-        internal_event_rx.try_recv().is_err(),
+        matches!(transition, Ok(None)),
         "a PreVote must not change the Candidate's role"
     );
 }
@@ -2089,9 +2102,9 @@ async fn test_candidate_higher_term_vote_request_with_stale_log_adopts_term_and_
 
     let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
     let (resp_tx, _resp_rx) = oneshot::channel();
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
-    state
+    let transition = state
         .handle_inbound_event(
             InboundEvent::ReceiveVoteRequest(
                 VoteRequest {
@@ -2105,18 +2118,20 @@ async fn test_candidate_higher_term_vote_request_with_stale_log_adopts_term_and_
             &context,
             internal_event_tx,
         )
-        .await
-        .unwrap();
+        .await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert_eq!(state.current_term(), 5, "the higher term must be adopted");
-    assert!(matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::BecomeFollower(_))
-    ));
-    assert!(matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::ReprocessEvent(_))
-    ));
+    assert!(
+        matches!(
+            transition,
+            Ok(Some(crate::RoleTransition::Follower {
+                replay: Some(_),
+                ..
+            }))
+        ),
+        "must ask the loop to become Follower, got {transition:?}"
+    );
 }
 
 /// Test: a Candidate that is no longer an active voter (removed, or only a learner) neither sends
@@ -2129,7 +2144,7 @@ async fn test_candidate_tick_does_not_campaign_when_not_an_active_voter() {
         election_core.expect_broadcast_pre_vote_requests().times(0);
         election_core.expect_broadcast_vote_requests().times(0);
 
-        let (mut state, mut context, mut internal_event_rx, internal_event_tx) =
+        let (mut state, mut context, _internal_event_rx, internal_event_tx) =
             expired_candidate(election_core, MockRaftLog::new()).await;
         let mut membership = crate::MockMembership::<MockTypeConfig>::new();
         membership.expect_retrieve_node_meta().returning(move |id| {
@@ -2142,20 +2157,17 @@ async fn test_candidate_tick_does_not_campaign_when_not_an_active_voter() {
         });
         membership.expect_is_single_node_cluster().returning(|| false);
         context.membership = Arc::new(membership);
-        let (event_tx, _event_rx) = mpsc::channel(1);
         let term_before = state.current_term();
 
-        state.tick(&internal_event_tx, &event_tx, &context).await.unwrap();
+        let transition = state.tick(&internal_event_tx, &context).await;
+        assert!(transition.is_ok(), "{transition:?}");
 
         assert_eq!(
             state.current_term(),
             term_before,
             "own status {own_status:?}"
         );
-        assert!(
-            internal_event_rx.try_recv().is_err(),
-            "own status {own_status:?}"
-        );
+        assert!(matches!(transition, Ok(None)), "own status {own_status:?}");
     }
 }
 
@@ -2233,15 +2245,18 @@ async fn test_candidate_tick_does_not_campaign_with_unapplied_config_change() {
     let mut election_core = MockElectionCore::<MockTypeConfig>::new();
     election_core.expect_broadcast_pre_vote_requests().times(0);
     election_core.expect_broadcast_vote_requests().times(0);
-    let (mut state, context, mut internal_event_rx, internal_event_tx) =
+    let (mut state, context, _internal_event_rx, internal_event_tx) =
         candidate_with_unapplied_range(election_core, 10, 5, vec![config_change_entry(8)]).await;
-    let (event_tx, _event_rx) = mpsc::channel(1);
     let term_before = state.current_term();
 
-    state.tick(&internal_event_tx, &event_tx, &context).await.unwrap();
+    let transition = state.tick(&internal_event_tx, &context).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert_eq!(state.current_term(), term_before);
-    assert!(internal_event_rx.try_recv().is_err());
+    assert!(
+        matches!(transition, Ok(None)),
+        "no role change expected, got {transition:?}"
+    );
 }
 
 /// Test: committed-but-unapplied entries that are NOT membership changes do not block an
@@ -2264,9 +2279,8 @@ async fn test_candidate_tick_campaigns_when_unapplied_entries_are_not_config_cha
     };
     let (mut state, context, _internal_event_rx, internal_event_tx) =
         candidate_with_unapplied_range(election_core, 10, 5, vec![command]).await;
-    let (event_tx, _event_rx) = mpsc::channel(1);
 
-    state.tick(&internal_event_tx, &event_tx, &context).await.unwrap();
+    state.tick(&internal_event_tx, &context).await.unwrap();
 
     assert_eq!(
         state.current_term(),
@@ -2289,9 +2303,8 @@ async fn test_candidate_tick_campaigns_when_everything_committed_is_applied() {
         .returning(|_, _, _, _, _| Ok(()));
     let (mut state, context, _internal_event_rx, internal_event_tx) =
         candidate_with_unapplied_range(election_core, 10, 10, vec![]).await;
-    let (event_tx, _event_rx) = mpsc::channel(1);
 
-    state.tick(&internal_event_tx, &event_tx, &context).await.unwrap();
+    state.tick(&internal_event_tx, &context).await.unwrap();
 
     assert_eq!(state.current_term(), 2);
 }
@@ -2339,9 +2352,8 @@ async fn test_candidate_tick_rearms_the_timer_after_a_round() {
     });
     let (mut state, context, _internal_event_rx, internal_event_tx) =
         expired_candidate(election_core, MockRaftLog::new()).await;
-    let (event_tx, _event_rx) = mpsc::channel(1);
 
-    state.tick(&internal_event_tx, &event_tx, &context).await.unwrap();
+    state.tick(&internal_event_tx, &context).await.unwrap();
 
     assert!(
         !state.is_timer_expired(),
@@ -2372,9 +2384,9 @@ async fn test_candidate_without_a_vote_in_its_term_steps_down_for_a_legal_same_t
     let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
     let term = state.current_term();
     let (resp_tx, _resp_rx) = oneshot::channel();
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
-    state
+    let transition = state
         .handle_inbound_event(
             InboundEvent::ReceiveVoteRequest(
                 VoteRequest {
@@ -2388,17 +2400,19 @@ async fn test_candidate_without_a_vote_in_its_term_steps_down_for_a_legal_same_t
             &context,
             internal_event_tx,
         )
-        .await
-        .unwrap();
+        .await;
+    assert!(transition.is_ok(), "{transition:?}");
 
-    assert!(matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::BecomeFollower(_))
-    ));
-    assert!(matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::ReprocessEvent(_))
-    ));
+    assert!(
+        matches!(
+            transition,
+            Ok(Some(crate::RoleTransition::Follower {
+                replay: Some(_),
+                ..
+            }))
+        ),
+        "must ask the loop to become Follower, got {transition:?}"
+    );
 }
 
 /// Test: a LOWER-term VoteRequest is rejected with our own term and changes nothing.
@@ -2415,9 +2429,9 @@ async fn test_candidate_lower_term_vote_request_is_rejected_without_changes() {
     let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
     state.shared_state_mut().update_current_term(5);
     let (resp_tx, resp_rx) = oneshot::channel();
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
-    state
+    let transition = state
         .handle_inbound_event(
             InboundEvent::ReceiveVoteRequest(
                 VoteRequest {
@@ -2431,8 +2445,8 @@ async fn test_candidate_lower_term_vote_request_is_rejected_without_changes() {
             &context,
             internal_event_tx,
         )
-        .await
-        .unwrap();
+        .await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     let response = resp_rx.await.unwrap().unwrap();
     assert!(!response.vote_granted);
@@ -2442,7 +2456,7 @@ async fn test_candidate_lower_term_vote_request_is_rejected_without_changes() {
     );
     assert_eq!(state.current_term(), 5);
     assert!(
-        internal_event_rx.try_recv().is_err(),
+        matches!(transition, Ok(None)),
         "no role change for a stale request"
     );
 }
@@ -2453,21 +2467,13 @@ async fn test_candidate_lower_term_vote_request_is_rejected_without_changes() {
 /// node could then vote in a term it already gave up on.
 #[tokio::test]
 async fn test_candidate_higher_term_vote_request_persists_term_before_stepping_down() {
-    let (internal_event_tx, internal_event_rx) = mpsc::unbounded_channel();
-    let internal_event_rx = Arc::new(std::sync::Mutex::new(internal_event_rx));
-    let rx_for_ordering_check = Arc::clone(&internal_event_rx);
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let mut raft_log = MockRaftLog::new();
     raft_log.expect_last_log_id().returning(|| None);
     raft_log
         .expect_save_hard_state()
-        .withf(move |state| {
-            assert!(
-                rx_for_ordering_check.lock().unwrap().try_recv().is_err(),
-                "the term must be persisted BEFORE BecomeFollower is sent"
-            );
-            state.current_term == 5
-        })
+        .withf(move |state| state.current_term == 5)
         .times(1)
         .returning(|_| Ok(()));
 
@@ -2483,7 +2489,7 @@ async fn test_candidate_higher_term_vote_request_persists_term_before_stepping_d
     let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
     let (resp_tx, _resp_rx) = oneshot::channel();
 
-    state
+    let transition = state
         .handle_inbound_event(
             InboundEvent::ReceiveVoteRequest(
                 VoteRequest {
@@ -2497,14 +2503,14 @@ async fn test_candidate_higher_term_vote_request_persists_term_before_stepping_d
             &context,
             internal_event_tx,
         )
-        .await
-        .unwrap();
+        .await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert_eq!(state.current_term(), 5);
-    assert!(matches!(
-        internal_event_rx.lock().unwrap().try_recv().unwrap(),
-        InternalEvent::BecomeFollower(_)
-    ));
+    assert!(
+        matches!(transition, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "must ask the loop to become Follower, got {transition:?}"
+    );
 }
 
 /// Test: if the unapplied range cannot be read, the Candidate does not campaign this round.
@@ -2539,19 +2545,19 @@ async fn test_candidate_tick_does_not_campaign_when_the_unapplied_range_cannot_b
         .build_context();
     let mut state = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
     state.shared_state_mut().commit_index = 10;
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-    let (event_tx, _event_rx) = mpsc::channel(1);
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let max = context.node_config.raft.election.election_timeout_max;
     tokio::time::advance(tokio::time::Duration::from_millis(max + 1)).await;
     let term_before = state.current_term();
 
-    state
-        .tick(&internal_event_tx, &event_tx, &context)
-        .await
-        .expect("an unreadable range must not make the tick fail");
+    let transition = state.tick(&internal_event_tx, &context).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert_eq!(state.current_term(), term_before);
-    assert!(internal_event_rx.try_recv().is_err());
+    assert!(
+        matches!(transition, Ok(None)),
+        "no role change expected, got {transition:?}"
+    );
 }
 
 /// A leader is known only for the term it was elected in (Raft §5.2: at most one leader per
@@ -2595,8 +2601,7 @@ async fn test_candidate_tick_new_term_forgets_the_previous_terms_leader() {
     let election_timeout_max = context.node_config.raft.election.election_timeout_max;
     tokio::time::advance(tokio::time::Duration::from_millis(election_timeout_max + 1)).await;
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-    let (event_tx, _event_rx) = mpsc::channel(1);
-    state.tick(&internal_event_tx, &event_tx, &context).await.unwrap();
+    state.tick(&internal_event_tx, &context).await.unwrap();
     assert_eq!(
         state.current_term(),
         2,

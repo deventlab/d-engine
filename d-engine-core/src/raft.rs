@@ -18,16 +18,17 @@ use super::RaftContext;
 use super::RaftCoreHandlers;
 use super::RaftRole;
 use super::RaftStorageHandles;
-#[cfg(test)]
-use super::inbound_event_to_test_event;
 use crate::Membership;
-use crate::NetworkError;
 use crate::RaftLog;
 use crate::RaftNodeConfig;
 use crate::Result;
+use crate::RoleTransition;
 use crate::TypeConfig;
 use crate::alias::MOF;
 use crate::alias::TROF;
+
+#[cfg(test)]
+use super::inbound_event_to_test_event;
 
 pub struct Raft<T>
 where
@@ -273,10 +274,8 @@ where
                 // P1: Tick: start Heartbeat(replication) or start Election
                 _ = &mut tick => {
                     trace!("receive tick");
-                    let internal_event_tx = &self.internal_event_tx;
-                    let event_tx = &self.event_tx;
 
-                    if let Err(e) = self.role.tick(internal_event_tx, event_tx, &self.ctx).await {
+                    if let Err(e) = self.handle_tick().await {
                         error!("tick failed: {:?}", e);
                     } else {
                         trace!("tick success");
@@ -412,11 +411,12 @@ where
             #[cfg(test)]
             let test_event = inbound_event_to_test_event(&event);
 
-            if let Err(e) = self
+            let result = self
                 .role
                 .handle_inbound_event(event, &self.ctx, self.internal_event_tx.clone())
-                .await
-            {
+                .await;
+
+            if let Err(e) = self.apply_transition(result).await {
                 if e.is_fatal() {
                     error!(%self.node_id, ?e, "Fatal error in drain_inbound_events, shutting down");
                     return Err(e);
@@ -444,6 +444,92 @@ where
         self.role.flush_cmd_buffers(&self.ctx, &self.internal_event_tx).await
     }
 
+    async fn handle_tick(&mut self) -> Result<()> {
+        let result = self.role.tick(&self.internal_event_tx, &self.ctx).await;
+        self.apply_transition(result).await
+    }
+
+    /// The only place where the node changes role (#517). Called right after a role method
+    /// returns, before the loop hands the role anything else. A message the old role could not
+    /// handle is put first in line for the new role. Becoming leader can fail to start the noop;
+    /// the node then steps down at once, so this runs until no switch is left.
+    pub(super) async fn apply_transition(
+        &mut self,
+        result: Result<Option<RoleTransition>>,
+    ) -> Result<()> {
+        let mut next = result?;
+        while let Some(transition) = next {
+            next = match transition {
+                RoleTransition::Follower { leader_id, replay } => {
+                    // Drain read buffer when stepping down from Leader; skip otherwise.
+                    let _ = self.role.drain_read_buffer();
+                    debug!("BecomeFollower");
+                    let mut new_role = self.role.become_follower()?;
+                    let withheld_acks = self.role.take_pending_acks();
+                    new_role.restore_pending_acks(withheld_acks);
+                    self.role = new_role;
+
+                    let current_term = self.role.current_term();
+                    self.notify_leader_change(leader_id, current_term);
+                    #[cfg(test)]
+                    self.notify_role_transition();
+
+                    if let Some(event) = replay {
+                        self.buffered_inbound_event.push_front(event);
+                    }
+                    None
+                }
+                RoleTransition::Candidate => {
+                    // Drain read buffer when stepping down from Leader; skip otherwise.
+                    let _ = self.role.drain_read_buffer();
+                    debug!("BecomeCandidate");
+                    let mut new_role = self.role.become_candidate()?;
+                    let withheld_acks = self.role.take_pending_acks();
+                    new_role.restore_pending_acks(withheld_acks);
+                    self.role = new_role;
+
+                    // No leader during candidate state
+                    let current_term = self.role.current_term();
+                    self.notify_leader_change(None, current_term);
+                    #[cfg(test)]
+                    self.notify_role_transition();
+                    None
+                }
+                RoleTransition::Leader => {
+                    debug!("BecomeLeader");
+                    let mut new_role = self.role.become_leader()?;
+                    let withheld_acks = self.role.take_pending_acks();
+                    new_role.restore_pending_acks(withheld_acks);
+                    self.role = new_role;
+
+                    let peer_ids = self.ctx.membership().get_peers_id_with_condition(|_| true);
+                    self.role.init_peers_next_index_and_match_index(
+                        self.ctx.raft_log().last_entry_id(),
+                        peer_ids,
+                    )?;
+                    // Initialize cluster metadata cache for hot path optimization
+                    self.role.state_mut().init_cluster_metadata(&self.ctx.membership()).await?;
+
+                    #[cfg(test)]
+                    self.notify_role_transition();
+
+                    // Fire-and-forget noop to confirm quorum; completion arrives as
+                    // InternalEvent::NoopCommitted. A leader that cannot even start it steps down.
+                    match self.role.initiate_noop_commit(&self.ctx, &self.internal_event_tx).await {
+                        Ok(()) => None,
+                        Err(e) => {
+                            warn!(?e, "initiate_noop_commit failed — stepping down");
+                            Some(RoleTransition::Follower {
+                                leader_id: None,
+                                replay: None,
+                            })
+                        }
+                    }
+                }
+            };
+        }
+        Ok(())
+    }
     /// Drain all pending inbound events (up to max_batch_size).
     fn merge_append_entries(&mut self) {
         let Some(event) = self.buffered_inbound_event.pop_front() else {
@@ -502,102 +588,11 @@ where
         // All inbound and outbound inbound event
 
         match internal_event {
-            InternalEvent::BecomeFollower(leader_id_option) => {
-                // Drain read buffer when stepping down from Leader; skip otherwise.
-                let _ = self.role.drain_read_buffer();
-
-                debug!("BecomeFollower");
-                let mut new_role = self.role.become_follower()?;
-                let withheld_acks = self.role.take_pending_acks();
-                new_role.restore_pending_acks(withheld_acks);
-                self.role = new_role;
-
-                // Notify leader change listeners
-                let current_term = self.role.current_term();
-                self.notify_leader_change(leader_id_option, current_term);
-
-                #[cfg(test)]
-                self.notify_role_transition();
-
-                //TODO: update membership
-            }
-            InternalEvent::BecomeCandidate => {
-                // Drain read buffer when stepping down from Leader; skip otherwise.
-                let _ = self.role.drain_read_buffer();
-
-                debug!("BecomeCandidate");
-                let mut new_role = self.role.become_candidate()?;
-                let withheld_acks = self.role.take_pending_acks();
-                new_role.restore_pending_acks(withheld_acks);
-                self.role = new_role;
-
-                // No leader during candidate state
-                let current_term = self.role.current_term();
-                self.notify_leader_change(None, current_term);
-
-                #[cfg(test)]
-                self.notify_role_transition();
-            }
-            InternalEvent::BecomeLeader => {
-                debug!("BecomeLeader");
-                let mut new_role = self.role.become_leader()?;
-                let withheld_acks = self.role.take_pending_acks();
-                new_role.restore_pending_acks(withheld_acks);
-                self.role = new_role;
-
-                let peer_ids = self.ctx.membership().get_peers_id_with_condition(|_| true);
-
-                self.role.init_peers_next_index_and_match_index(
-                    self.ctx.raft_log().last_entry_id(),
-                    peer_ids,
-                )?;
-
-                // Initialize cluster metadata cache for hot path optimization
-                self.role.state_mut().init_cluster_metadata(&self.ctx.membership()).await?;
-
-                // Fire-and-forget noop to confirm quorum.
-                // Completion is delivered asynchronously via InternalEvent::NoopCommitted.
-                if let Err(e) =
-                    self.role.initiate_noop_commit(&self.ctx, &self.internal_event_tx).await
-                {
-                    warn!(?e, "initiate_noop_commit failed — stepping down");
-                    self.internal_event_tx.send(InternalEvent::BecomeFollower(None)).map_err(
-                        |e| {
-                            error!("Failed to send: {:?}", e);
-                            NetworkError::SingalSendFailed(format!("{:?}", e))
-                        },
-                    )?;
-                }
-
-                #[cfg(test)]
-                self.notify_role_transition();
-            }
-            InternalEvent::BecomeLearner => {
-                // Drain read buffer when stepping down from Leader; skip otherwise.
-                let _ = self.role.drain_read_buffer();
-
-                debug!("BecomeLearner");
-                let mut new_role = self.role.become_learner()?;
-                let withheld_acks = self.role.take_pending_acks();
-                new_role.restore_pending_acks(withheld_acks);
-                self.role = new_role;
-
-                // Learner has no leader initially
-                let current_term = self.role.current_term();
-                self.notify_leader_change(None, current_term);
-
-                #[cfg(test)]
-                self.notify_role_transition();
-            }
             InternalEvent::LeaderDiscovered(leader_id, term) => {
                 debug!("LeaderDiscovered: leader_id={}, term={}", leader_id, term);
                 // Notify leader change listeners - no state transition
                 // The listener is a watch channel: an unchanged (leader, term) wakes no one
                 self.notify_leader_change(Some(leader_id), term);
-            }
-            InternalEvent::ReprocessEvent(inbound_event) => {
-                info!("Replay the InboundEvent: {:?}", &inbound_event);
-                self.buffered_inbound_event.push_front(*inbound_event);
             }
             InternalEvent::LogFlushed { durable_index } => {
                 debug!("LogFlushed: durable_index={}", durable_index);
@@ -623,11 +618,11 @@ where
                 metrics::histogram!("core.raft.central_loop.append_result_queue_wait_ms")
                     .record(sent_at.elapsed().as_secs_f64() * 1_000.0);
                 debug!("AppendResult: follower_id={}", follower_id);
-                if let Err(e) = self
+                let result = self
                     .role
                     .handle_append_result(follower_id, result, &self.ctx, &self.internal_event_tx)
-                    .await
-                {
+                    .await;
+                if let Err(e) = self.apply_transition(result).await {
                     error!("handle_append_result failed: {:?}", e);
                 }
             }
@@ -709,7 +704,8 @@ where
                 }
             }
             InternalEvent::StepDownSelfRemoved => {
-                if let Err(e) = self.role.handle_self_removed(&self.internal_event_tx) {
+                let result = self.role.handle_self_removed();
+                if let Err(e) = self.apply_transition(result).await {
                     if e.is_fatal() {
                         return Err(e);
                     }
@@ -717,9 +713,8 @@ where
                 }
             }
             InternalEvent::MembershipApplied => {
-                if let Err(e) =
-                    self.role.handle_membership_applied(&self.ctx, &self.internal_event_tx).await
-                {
+                let result = self.role.handle_membership_applied(&self.ctx).await;
+                if let Err(e) = self.apply_transition(result).await {
                     if e.is_fatal() {
                         return Err(e);
                     }

@@ -772,8 +772,7 @@ async fn test_handle_cluster_conf_metadata_request() {
 /// - Election timeout has expired (no heartbeat from leader)
 ///
 /// Expected:
-/// - Sends BecomeCandidate event
-/// - Transitions to Candidate role
+/// - Asks the Raft loop to become a Candidate (returns `BecomeCandidate`)
 ///
 /// This validates the core Raft rule: Follower starts election
 /// when it doesn't hear from leader within election timeout.
@@ -786,21 +785,15 @@ async fn test_tick_triggers_election_on_timeout() {
 
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-    let (event_tx, _event_rx) = mpsc::channel(1);
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let election_timeout_max = context.node_config.raft.election.election_timeout_max;
     tokio::time::advance(tokio::time::Duration::from_millis(election_timeout_max + 1)).await;
 
+    let transition = state.tick(&internal_event_tx, &context).await;
     assert!(
-        state.tick(&internal_event_tx, &event_tx, &context).await.is_ok(),
-        "Tick should succeed"
-    );
-
-    let r = internal_event_rx.recv().await.unwrap();
-    assert!(
-        matches!(r, InternalEvent::BecomeCandidate),
-        "Should send BecomeCandidate event on timeout"
+        matches!(transition, Ok(Some(crate::RoleTransition::Candidate))),
+        "an election timeout must ask the loop to become a Candidate, got {transition:?}"
     );
 }
 
@@ -1759,13 +1752,13 @@ mod snapshot_tests {
 
         // StepDownSelfRemoved: only leader can self-remove, stale event must not error
         assert!(
-            state.handle_self_removed(&internal_event_tx).is_ok(),
+            state.handle_self_removed().is_ok(),
             "Stale StepDownSelfRemoved should be silently ignored"
         );
 
         // MembershipApplied: follower has no cache to refresh — pure no-op
         assert!(
-            state.handle_membership_applied(&context, &internal_event_tx).await.is_ok(),
+            state.handle_membership_applied(&context).await.is_ok(),
             "MembershipApplied on follower should be a no-op"
         );
     }
@@ -4616,8 +4609,7 @@ async fn follower_tick_requests_candidacy(
     context.membership = membership_with_own_status(own_status);
     let mut state =
         FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-    let (event_tx, _event_rx) = mpsc::channel(1);
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let max = context.node_config.raft.election.election_timeout_max;
     tokio::time::advance(tokio::time::Duration::from_millis(max + 1)).await;
     assert!(
@@ -4625,12 +4617,9 @@ async fn follower_tick_requests_candidacy(
         "precondition: the election timer expired"
     );
 
-    state.tick(&internal_event_tx, &event_tx, &context).await.unwrap();
+    let transition = state.tick(&internal_event_tx, &context).await.unwrap();
 
-    let requested = matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::BecomeCandidate)
-    );
+    let requested = matches!(transition, Some(crate::RoleTransition::Candidate));
     (requested, !state.is_timer_expired())
 }
 
@@ -4797,7 +4786,13 @@ async fn push_snapshot(
             context,
             internal_event_tx,
         )
-        .await;
+        .await
+        .map(|transition| {
+            assert!(
+                transition.is_none(),
+                "a follower installing a snapshot stays a follower"
+            );
+        });
     let response = tokio::time::timeout(std::time::Duration::from_millis(500), &mut resp_rx)
         .await
         .ok()

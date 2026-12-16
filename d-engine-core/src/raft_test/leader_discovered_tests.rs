@@ -263,7 +263,7 @@ async fn test_restarted_candidate_stepping_down_to_its_leader_announces_it() {
     raft.register_leader_change_listener(leader_tx);
 
     // The election timer fires before leader 3 reaches the node.
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
     assert_eq!(
         raft.role.as_i32(),
         NodeRole::Candidate as i32,

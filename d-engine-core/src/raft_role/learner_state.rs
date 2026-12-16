@@ -43,6 +43,7 @@ use crate::RaftContext;
 use crate::RaftLog;
 use crate::RaftNodeConfig;
 use crate::Result;
+use crate::RoleTransition;
 use crate::StateTransitionError;
 use crate::Transport;
 use crate::TypeConfig;
@@ -154,11 +155,6 @@ impl<T: TypeConfig> RaftRoleState for LearnerState<T> {
 
         Ok(RaftRole::Follower(Box::new(self.into())))
     }
-    fn become_learner(&self) -> Result<RaftRole<T>> {
-        warn!("I am Learner already");
-
-        Err(StateTransitionError::InvalidTransition.into())
-    }
 
     /// As Leader should not vote any more
     fn voted_for(&self) -> Result<Option<VotedFor>> {
@@ -181,10 +177,9 @@ impl<T: TypeConfig> RaftRoleState for LearnerState<T> {
     async fn tick(
         &mut self,
         _internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-        _raft_tx: &mpsc::Sender<InboundEvent>,
         _ctx: &RaftContext<T>,
-    ) -> Result<()> {
-        Ok(())
+    ) -> Result<Option<RoleTransition>> {
+        Ok(None)
     }
 
     async fn handle_inbound_event(
@@ -192,7 +187,7 @@ impl<T: TypeConfig> RaftRoleState for LearnerState<T> {
         inbound_event: InboundEvent,
         ctx: &RaftContext<T>,
         internal_event_tx: mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()> {
+    ) -> Result<Option<RoleTransition>> {
         let state_snapshot = self.state_snapshot();
         let my_term = self.current_term();
 
@@ -287,7 +282,7 @@ impl<T: TypeConfig> RaftRoleState for LearnerState<T> {
                         NetworkError::SingalSendFailed(format!("{:?}", e))
                     })?;
 
-                return Ok(());
+                return Ok(None);
             }
 
             InboundEvent::FatalError { source, error } => {
@@ -298,7 +293,7 @@ impl<T: TypeConfig> RaftRoleState for LearnerState<T> {
             }
         }
 
-        Ok(())
+        Ok(None)
     }
 
     async fn join_cluster(
@@ -441,13 +436,12 @@ impl<T: TypeConfig> RaftRoleState for LearnerState<T> {
 
     /// Membership config change applied to state — refresh any role-local derived state.
     /// Leader: invalidates `cluster_metadata` cache.
-    /// Learner: checks if promoted to Voter; emits `BecomeFollower` if so.
+    /// Learner: checks if promoted to Voter; asks to become Follower.
     /// Default: no-op (Follower/Candidate have no derived state to refresh).
     async fn handle_membership_applied(
         &mut self,
         ctx: &RaftContext<Self::T>,
-        internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()> {
+    ) -> Result<Option<RoleTransition>> {
         // Check if this learner has been promoted to Voter
         let my_id = self.node_id();
         let node_meta = ctx.membership().retrieve_node_meta(my_id);
@@ -464,10 +458,10 @@ impl<T: TypeConfig> RaftRoleState for LearnerState<T> {
                 );
 
                 // Transition to Follower role
-                internal_event_tx.send(InternalEvent::BecomeFollower(None)).map_err(|e| {
-                    error!("Failed to send BecomeFollower event: {e:?}");
-                    NetworkError::SingalSendFailed(format!("{:?}", e))
-                })?;
+                return Ok(Some(RoleTransition::Follower {
+                    leader_id: None,
+                    replay: None,
+                }));
             } else {
                 debug!(
                     "Learner {} still in Learner role (role={}) after MembershipApplied",
@@ -480,7 +474,7 @@ impl<T: TypeConfig> RaftRoleState for LearnerState<T> {
                 my_id
             );
         }
-        Ok(())
+        Ok(None)
     }
 
     // Stale in-flight events — these are Leader-only operations that may arrive

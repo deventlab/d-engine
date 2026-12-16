@@ -339,8 +339,7 @@ async fn test_pending_lease_reads_timeout_on_tick() {
     });
 
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-    let (raft_tx, _raft_rx) = mpsc::channel(1);
-    state.tick(&internal_event_tx, &raft_tx, &context).await.unwrap();
+    state.tick(&internal_event_tx, &context).await.unwrap();
 
     // Queue must be cleared
     assert_eq!(
@@ -483,9 +482,7 @@ async fn test_multiple_lease_reads_batched_on_single_quorum_ack() {
 async fn test_pending_lease_reads_drained_on_higher_term_stepdown() {
     use d_engine_proto::server::replication::AppendEntriesResponse;
 
-    use crate::event::InternalEvent;
-
-    let (mut state, mut context, internal_event_tx, mut internal_event_rx) =
+    let (mut state, mut context, internal_event_tx, _internal_event_rx) =
         setup_multi_voter_expired_lease(
             "/tmp/test_pending_lease_reads_drained_on_higher_term_stepdown",
         )
@@ -520,17 +517,18 @@ async fn test_pending_lease_reads_drained_on_higher_term_stepdown() {
     let result = state
         .handle_append_result(2, Ok(higher_term_resp), &context, &internal_event_tx)
         .await;
+    let transition = &result;
 
     // handle_append_result must return Err(HigherTerm)
-    assert!(result.is_err(), "higher term must return Err");
+    assert!(
+        matches!(result, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "a higher term must make the leader ask to become Follower, got {result:?}"
+    );
 
     // BecomeFollower event must be sent to the Raft loop
     assert!(
-        matches!(
-            internal_event_rx.try_recv(),
-            Ok(InternalEvent::BecomeFollower(_))
-        ),
-        "BecomeFollower event must be queued"
+        matches!(transition, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "must ask the loop to become Follower, got {transition:?}"
     );
 
     // Simulate Raft loop completing the step-down: drain_read_buffer is called

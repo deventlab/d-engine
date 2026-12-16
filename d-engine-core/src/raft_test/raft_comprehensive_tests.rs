@@ -51,6 +51,14 @@ fn is_learner(role_i32: i32) -> bool {
     role_i32 == Learner as i32
 }
 
+/// Puts the node in the Learner role, as a node that joins the cluster starts. No role
+/// transition leads into Learner, so tests of learner behaviour start here.
+fn start_as_learner(raft: &mut crate::Raft<MockTypeConfig>) {
+    raft.role = crate::raft_role::RaftRole::Learner(Box::new(
+        crate::raft_role::learner_state::LearnerState::new(1, raft.ctx.node_config.clone()),
+    ));
+}
+
 // Helper function from server tests
 fn prepare_succeed_majority_confirmation() -> (
     crate::MockRaftLog,
@@ -134,25 +142,35 @@ async fn test_role_transition_follower_candidate_leader_follower() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Follower cannot directly become Follower
-    assert!(raft.handle_internal_event(InternalEvent::BecomeFollower(None)).await.is_err());
+    assert!(
+        raft.apply_transition(Ok(Some(crate::RoleTransition::Follower {
+            leader_id: None,
+            replay: None
+        })))
+        .await
+        .is_err()
+    );
     assert!(is_follower(raft.role.as_i32()));
 
     // Follower → Candidate
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Follower should transition to Candidate");
     assert!(is_candidate(raft.role.as_i32()));
 
     // Candidate → Leader
-    raft.handle_internal_event(InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Candidate should transition to Leader");
     assert!(is_leader(raft.role.as_i32()));
 
     // Leader → Follower
-    raft.handle_internal_event(InternalEvent::BecomeFollower(None))
-        .await
-        .expect("Leader should transition to Follower");
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Follower {
+        leader_id: None,
+        replay: None,
+    })))
+    .await
+    .expect("Leader should transition to Follower");
     assert!(is_follower(raft.role.as_i32()));
 }
 
@@ -166,15 +184,18 @@ async fn test_role_transition_follower_candidate_follower() {
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
     // Follower → Candidate
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Follower should transition to Candidate");
     assert!(is_candidate(raft.role.as_i32()));
 
     // Candidate → Follower (step down after election failure)
-    raft.handle_internal_event(InternalEvent::BecomeFollower(None))
-        .await
-        .expect("Candidate should step down to Follower");
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Follower {
+        leader_id: None,
+        replay: None,
+    })))
+    .await
+    .expect("Candidate should step down to Follower");
     assert!(is_follower(raft.role.as_i32()));
 }
 
@@ -191,13 +212,13 @@ async fn test_role_transition_follower_candidate_leader() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Follower → Candidate
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Follower should transition to Candidate");
     assert!(is_candidate(raft.role.as_i32()));
 
     // Candidate → Leader
-    raft.handle_internal_event(InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Candidate should transition to Leader");
     assert!(is_leader(raft.role.as_i32()));
@@ -213,15 +234,18 @@ async fn test_role_transition_candidate_follower() {
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
     // Follower → Candidate
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
     assert!(is_candidate(raft.role.as_i32()));
 
     // Candidate → Follower (on discovery of higher term)
-    raft.handle_internal_event(InternalEvent::BecomeFollower(Some(2)))
-        .await
-        .expect("Candidate should step down to Follower");
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Follower {
+        leader_id: Some(2),
+        replay: None,
+    })))
+    .await
+    .expect("Candidate should step down to Follower");
     assert!(is_follower(raft.role.as_i32()));
 }
 
@@ -236,13 +260,13 @@ async fn test_role_transition_candidate_candidate_invalid() {
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
     // Follower → Candidate
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
     assert!(is_candidate(raft.role.as_i32()));
 
     // Candidate → Candidate (invalid - should error)
-    let result = raft.handle_internal_event(InternalEvent::BecomeCandidate).await;
+    let result = raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await;
     assert!(
         result.is_err(),
         "Candidate should not transition to Candidate"
@@ -263,18 +287,21 @@ async fn test_role_transition_leader_follower() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Follower → Candidate → Leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
     assert!(is_leader(raft.role.as_i32()));
 
     // Leader → Follower (step down)
-    raft.handle_internal_event(InternalEvent::BecomeFollower(Some(2)))
-        .await
-        .expect("Leader should step down to Follower");
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Follower {
+        leader_id: Some(2),
+        replay: None,
+    })))
+    .await
+    .expect("Leader should step down to Follower");
     assert!(is_follower(raft.role.as_i32()));
 }
 
@@ -292,16 +319,16 @@ async fn test_role_transition_leader_candidate_invalid() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Follower → Candidate → Leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
     assert!(is_leader(raft.role.as_i32()));
 
     // Leader → Candidate (invalid - should error)
-    let result = raft.handle_internal_event(InternalEvent::BecomeCandidate).await;
+    let result = raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await;
     assert!(result.is_err(), "Leader should not transition to Candidate");
     assert!(is_leader(raft.role.as_i32()), "Should remain Leader");
 }
@@ -319,16 +346,16 @@ async fn test_role_transition_leader_leader_invalid() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Follower → Candidate → Leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
     assert!(is_leader(raft.role.as_i32()));
 
     // Leader → Leader (invalid - should error)
-    let result = raft.handle_internal_event(InternalEvent::BecomeLeader).await;
+    let result = raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await;
     assert!(result.is_err(), "Leader should not transition to Leader");
     assert!(is_leader(raft.role.as_i32()), "Should remain Leader");
 }
@@ -342,16 +369,17 @@ async fn test_role_transition_learner_follower() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
-    // Follower → Learner
-    raft.handle_internal_event(InternalEvent::BecomeLearner)
-        .await
-        .expect("Should become Learner");
+    // A node is a learner from the start (it joins as one); no role switches into it.
+    start_as_learner(&mut raft);
     assert!(is_learner(raft.role.as_i32()));
 
     // Learner → Follower (promotion)
-    raft.handle_internal_event(InternalEvent::BecomeFollower(None))
-        .await
-        .expect("Learner should transition to Follower");
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Follower {
+        leader_id: None,
+        replay: None,
+    })))
+    .await
+    .expect("Learner should transition to Follower");
     assert!(is_follower(raft.role.as_i32()));
 }
 
@@ -365,14 +393,12 @@ async fn test_role_transition_learner_candidate_invalid() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
-    // Follower → Learner
-    raft.handle_internal_event(InternalEvent::BecomeLearner)
-        .await
-        .expect("Should become Learner");
+    // A node is a learner from the start (it joins as one); no role switches into it.
+    start_as_learner(&mut raft);
     assert!(is_learner(raft.role.as_i32()));
 
     // Learner → Candidate (invalid - should error)
-    let result = raft.handle_internal_event(InternalEvent::BecomeCandidate).await;
+    let result = raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await;
     assert!(
         result.is_err(),
         "Learner should not transition to Candidate"
@@ -389,36 +415,13 @@ async fn test_role_transition_learner_leader_invalid() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
-    // Follower → Learner
-    raft.handle_internal_event(InternalEvent::BecomeLearner)
-        .await
-        .expect("Should become Learner");
+    // A node is a learner from the start (it joins as one); no role switches into it.
+    start_as_learner(&mut raft);
     assert!(is_learner(raft.role.as_i32()));
 
     // Learner → Leader (invalid - should error)
-    let result = raft.handle_internal_event(InternalEvent::BecomeLeader).await;
+    let result = raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await;
     assert!(result.is_err(), "Learner should not transition to Leader");
-    assert!(is_learner(raft.role.as_i32()), "Should remain Learner");
-}
-
-/// Test: Learner → Learner (invalid: cannot re-become Learner)
-///
-/// Verifies state machine prevents learner self-transition.
-/// See A1.12 in test scenarios.
-#[tokio::test]
-async fn test_role_transition_learner_learner_invalid() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let mut raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Follower → Learner
-    raft.handle_internal_event(InternalEvent::BecomeLearner)
-        .await
-        .expect("Should become Learner");
-    assert!(is_learner(raft.role.as_i32()));
-
-    // Learner → Learner (invalid - should error)
-    let result = raft.handle_internal_event(InternalEvent::BecomeLearner).await;
-    assert!(result.is_err(), "Learner should not transition to Learner");
     assert!(is_learner(raft.role.as_i32()), "Should remain Learner");
 }
 
@@ -435,17 +438,23 @@ async fn test_follower_become_with_known_leader() {
 
     // Follower with known leader
     let leader_id = 3;
-    raft.handle_internal_event(InternalEvent::BecomeFollower(Some(leader_id)))
-        .await
-        .expect_err("Initial follower should not be able to become follower again");
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Follower {
+        leader_id: Some(leader_id),
+        replay: None,
+    })))
+    .await
+    .expect_err("Initial follower should not be able to become follower again");
 
     // First transition to candidate, then back to follower with known leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(InternalEvent::BecomeFollower(Some(leader_id)))
-        .await
-        .expect("Should transition to Follower with known leader");
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Follower {
+        leader_id: Some(leader_id),
+        replay: None,
+    })))
+    .await
+    .expect("Should transition to Follower with known leader");
     assert!(is_follower(raft.role.as_i32()));
 }
 
@@ -459,14 +468,17 @@ async fn test_follower_become_without_leader() {
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
     // First become candidate, then follower without known leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
     assert!(is_candidate(raft.role.as_i32()));
 
-    raft.handle_internal_event(InternalEvent::BecomeFollower(None))
-        .await
-        .expect("Should transition to Follower without known leader");
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Follower {
+        leader_id: None,
+        replay: None,
+    })))
+    .await
+    .expect("Should transition to Follower without known leader");
     assert!(is_follower(raft.role.as_i32()));
 }
 
@@ -483,7 +495,7 @@ async fn test_become_follower_keeps_the_vote_of_the_same_term() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
     let vote = VotedFor {
@@ -496,9 +508,12 @@ async fn test_become_follower_keeps_the_vote_of_the_same_term() {
         .expect("the candidate votes for itself");
     let term = raft.role.current_term();
 
-    raft.handle_internal_event(InternalEvent::BecomeFollower(None))
-        .await
-        .expect("Should transition to Follower");
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Follower {
+        leader_id: None,
+        replay: None,
+    })))
+    .await
+    .expect("Should transition to Follower");
 
     assert!(is_follower(raft.role.as_i32()));
     assert_eq!(
@@ -530,7 +545,7 @@ async fn test_candidate_become_increments_term() {
     let initial_term = raft.role.current_term();
 
     // Transition to candidate
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
     assert!(is_candidate(raft.role.as_i32()));
@@ -556,7 +571,7 @@ async fn test_candidate_become_votes_for_self() {
     let _node_id = raft.ctx.node_id;
 
     // Transition to candidate
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
     assert!(is_candidate(raft.role.as_i32()));
@@ -574,7 +589,7 @@ async fn test_candidate_become_clears_leader() {
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
     // First make candidate
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
     assert!(is_candidate(raft.role.as_i32()));
@@ -598,12 +613,12 @@ async fn test_leader_become_does_not_save_hard_state() {
     raft.ctx.storage.raft_log = Arc::new(raft_log);
     raft.ctx.handlers.replication_handler = replication_core;
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
     let saves_before = saves.load(std::sync::atomic::Ordering::SeqCst);
 
-    raft.handle_internal_event(InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
     assert!(is_leader(raft.role.as_i32()));
@@ -629,10 +644,10 @@ async fn test_leader_become_initializes_peer_indices() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Transition to leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
     assert!(is_leader(raft.role.as_i32()));
@@ -653,10 +668,10 @@ async fn test_leader_become_initializes_metadata_cache() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Transition to leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
     assert!(is_leader(raft.role.as_i32()));
@@ -677,10 +692,10 @@ async fn test_leader_become_sends_noop_entry() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Transition to leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
     assert!(is_leader(raft.role.as_i32()));
@@ -700,10 +715,10 @@ async fn test_leader_verification_succeeds() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Transition to leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
     assert!(is_leader(raft.role.as_i32()));
@@ -740,14 +755,18 @@ async fn test_leader_verification_fails_downgrades() {
     raft.ctx.handlers.replication_handler = replication_handler;
 
     // Transition to leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
-    assert!(is_leader(raft.role.as_i32()));
-    // On verification failure, leader should downgrade to follower
+    // The noop cannot start, so the new leader steps down within the same switch (#517):
+    // by the time BecomeLeader returns, the node is already a follower.
+    assert!(
+        is_follower(raft.role.as_i32()),
+        "a leader that cannot start its noop must step down at once"
+    );
 }
 
 /// Test: Single-node cluster - skips peer initialization
@@ -772,10 +791,10 @@ async fn test_leader_single_node_cluster() {
     raft.ctx.membership = Arc::new(membership);
 
     // Transition to leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
     assert!(is_leader(raft.role.as_i32()));
@@ -783,24 +802,6 @@ async fn test_leader_single_node_cluster() {
 }
 
 // A5. Learner Role Entry/Exit Tests
-
-/// Test: BecomeLearner - non-voting state (no leader info)
-///
-/// Verifies that learner is in non-voting state with no leader.
-/// Learners receive replicated entries but don't vote.
-/// See A5.1 in test scenarios.
-#[tokio::test]
-async fn test_learner_become_non_voting() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let mut raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Transition to learner
-    raft.handle_internal_event(InternalEvent::BecomeLearner)
-        .await
-        .expect("Should become Learner");
-    assert!(is_learner(raft.role.as_i32()));
-    // Learner is non-voting state with no leader info
-}
 
 /// Test: Learner promotion to Follower
 ///
@@ -811,34 +812,18 @@ async fn test_learner_promotion_to_follower() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
-    // Transition to learner
-    raft.handle_internal_event(InternalEvent::BecomeLearner)
-        .await
-        .expect("Should become Learner");
+    // A node is a learner from the start (it joins as one); no role switches into it.
+    start_as_learner(&mut raft);
     assert!(is_learner(raft.role.as_i32()));
 
     // Promote learner to follower
-    raft.handle_internal_event(InternalEvent::BecomeFollower(None))
-        .await
-        .expect("Learner should be promoted to Follower");
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Follower {
+        leader_id: None,
+        replay: None,
+    })))
+    .await
+    .expect("Learner should be promoted to Follower");
     assert!(is_follower(raft.role.as_i32()));
-}
-
-/// Test: Multiple learners in cluster (tracked separately from voters)
-///
-/// Verifies that learners are tracked separately from voting nodes.
-/// See A5.3 in test scenarios.
-#[tokio::test]
-async fn test_multiple_learners_tracking() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let mut raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Transition to learner (this learner instance is tracked)
-    raft.handle_internal_event(InternalEvent::BecomeLearner)
-        .await
-        .expect("Should become Learner");
-    assert!(is_learner(raft.role.as_i32()));
-    // Multiple learners in cluster are tracked separately from voters
 }
 
 // ============================================================================
@@ -861,15 +846,18 @@ async fn test_become_follower_sends_leader_notification() {
     raft.register_leader_change_listener(leader_tx);
 
     // First become candidate
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
 
     // Then become follower with a known leader
     let leader_id = 2;
-    raft.handle_internal_event(InternalEvent::BecomeFollower(Some(leader_id)))
-        .await
-        .expect("Should become Follower");
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Follower {
+        leader_id: Some(leader_id),
+        replay: None,
+    })))
+    .await
+    .expect("Should become Follower");
     assert!(is_follower(raft.role.as_i32()));
 
     // Verify notification was sent (listener should see the change)
@@ -893,7 +881,7 @@ async fn test_become_candidate_clears_leader_notification() {
     raft.register_leader_change_listener(leader_tx);
 
     // Become candidate (no leader in this state)
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
     assert!(is_candidate(raft.role.as_i32()));
@@ -920,10 +908,10 @@ async fn test_become_leader_full_initialization() {
     raft.register_leader_change_listener(leader_tx);
 
     // Become candidate then leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
     assert!(is_leader(raft.role.as_i32()));
@@ -946,8 +934,8 @@ async fn test_leader_ready_notification_only_after_noop_committed() {
     let (leader_tx, mut leader_rx) = watch::channel(None);
     raft.register_leader_change_listener(leader_tx);
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
 
     // In the async design, BecomeLeader queues InternalEvent::NoopCommitted via internal_event_tx.
     // The Raft loop would process it, but in unit tests we drive events manually.
@@ -994,8 +982,8 @@ async fn test_leader_ready_notification_suppressed_when_noop_fails() {
     let (leader_tx, mut leader_rx) = watch::channel(None);
     raft.register_leader_change_listener(leader_tx);
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
 
     // Must NOT receive Some(leader_id). Channel starts as None; BecomeFollower writes None
     // again — send_if_modified skips (no change), so changed() never fires. Timeout = correct.
@@ -1008,29 +996,6 @@ async fn test_leader_ready_notification_suppressed_when_noop_fails() {
         );
     }
     // timeout: no notification at all — also correct, Some was never sent
-}
-
-// B4. BecomeLearner Event Tests
-
-/// Test: BecomeLearner sends leader_change with None
-///
-/// Verifies learner transitions correctly with no leader notification.
-/// See B4.1-B4.2 in test scenarios.
-#[tokio::test]
-async fn test_become_learner_no_leader() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let mut raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Register a leader change listener
-    let (leader_tx, _leader_rx) = watch::channel(None);
-    raft.register_leader_change_listener(leader_tx);
-
-    // Become learner (no leader in this state)
-    raft.handle_internal_event(InternalEvent::BecomeLearner)
-        .await
-        .expect("Should become Learner");
-    assert!(is_learner(raft.role.as_i32()));
-    // Leader notification sent with None (no leader for learners)
 }
 
 // B6. LeaderDiscovered Event Tests (already has good coverage, but documenting here)
@@ -1111,7 +1076,7 @@ async fn test_create_snapshot_event_dispatch_on_candidate() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
     assert!(is_candidate(raft.role.as_i32()));
 
     // RoleViolation is non-fatal — dispatch swallows it and returns Ok.
@@ -1160,22 +1125,15 @@ async fn test_step_down_self_removed_leader_transitions_to_follower() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Establish Leader role.
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
 
-    // Step 1: dispatch StepDownSelfRemoved — handle_self_removed enqueues
-    // BecomeFollower(None) on the internal internal_event_tx and returns Ok.
+    // Dispatch StepDownSelfRemoved: the leader asks to become Follower and the loop switches
+    // before this call returns (#517).
     raft.handle_internal_event(InternalEvent::StepDownSelfRemoved)
         .await
         .expect("StepDownSelfRemoved on Leader must not return a fatal error");
-
-    // Step 2: simulate the main loop consuming the queued BecomeFollower(None).
-    // In production this is driven by the biased select! loop; in unit tests
-    // we drive it manually to verify the full transition completes.
-    raft.handle_internal_event(InternalEvent::BecomeFollower(None))
-        .await
-        .expect("BecomeFollower queued by StepDownSelfRemoved must succeed");
 
     assert!(
         is_follower(raft.role.as_i32()),
@@ -1250,7 +1208,7 @@ async fn test_snapshot_created_dispatch_on_candidate() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
     assert!(is_candidate(raft.role.as_i32()));
 
     let err_result = Err(crate::SnapshotError::OperationFailed("simulated".into()).into());
@@ -1276,7 +1234,7 @@ async fn test_membership_applied_dispatch_on_candidate() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
     assert!(is_candidate(raft.role.as_i32()));
 
     raft.handle_internal_event(InternalEvent::MembershipApplied)
@@ -1301,7 +1259,7 @@ async fn test_promote_ready_learners_dispatch_on_candidate() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
     assert!(is_candidate(raft.role.as_i32()));
 
     raft.handle_internal_event(InternalEvent::PromoteReadyLearners)
@@ -1329,7 +1287,7 @@ async fn test_log_purge_completed_dispatch_on_candidate() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
     assert!(is_candidate(raft.role.as_i32()));
 
     raft.handle_internal_event(InternalEvent::LogPurgeCompleted(LogId {
@@ -1399,8 +1357,8 @@ async fn become_leader_with_peers(
     raft.ctx.storage.raft_log = Arc::new(raft_log);
     raft.ctx.handlers.replication_handler = replication_core;
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
     raft
 }
@@ -1500,8 +1458,8 @@ async fn test_snapshot_push_completed_uses_snapshot_boundary_not_leader_tip() {
     raft.ctx.storage.raft_log = Arc::new(raft_log);
     raft.ctx.handlers.replication_handler = replication_core;
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
 
     let peer_id = 42;
@@ -1549,8 +1507,8 @@ async fn test_snapshot_push_completed_failure_does_not_change_next_index() {
     raft.ctx.storage.raft_log = Arc::new(raft_log);
     raft.ctx.handlers.replication_handler = replication_core;
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
 
     let peer_id = 42;
     let before = raft.role.state().next_index(peer_id);
@@ -1586,8 +1544,8 @@ async fn test_snapshot_push_completed_missing_boundary_does_not_fall_back_to_lea
     raft.ctx.storage.raft_log = Arc::new(raft_log);
     raft.ctx.handlers.replication_handler = replication_core;
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
 
     let peer_id = 42;
     let before = raft.role.state().next_index(peer_id);
@@ -1633,8 +1591,8 @@ async fn test_stale_term_snapshot_push_completed_does_not_seed_next_index() {
     raft.ctx.storage.raft_log = Arc::new(raft_log);
     raft.ctx.handlers.replication_handler = replication_core;
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
 
     let current_term = raft.current_term();
@@ -1681,8 +1639,8 @@ async fn test_earlier_term_push_report_does_not_settle_the_current_push() {
     raft.ctx.storage.raft_log = Arc::new(raft_log);
     raft.ctx.handlers.replication_handler = replication_core;
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     let earlier_term = raft.current_term();
 
     let peer_id = 42;
@@ -1748,8 +1706,8 @@ async fn test_earlier_push_success_in_the_same_term_does_not_settle_the_current_
     raft.ctx.storage.raft_log = Arc::new(raft_log);
     raft.ctx.handlers.replication_handler = replication_core;
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     let current_term = raft.current_term();
 
     let peer_id = 42;
@@ -1814,8 +1772,8 @@ async fn test_snapshot_push_completed_for_peer_not_in_snapshot_does_not_seed_nex
     raft.ctx.storage.raft_log = Arc::new(raft_log);
     raft.ctx.handlers.replication_handler = replication_core;
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
 
     let current_term = raft.current_term();
@@ -1875,8 +1833,8 @@ async fn test_peer_stream_error_does_not_touch_peer_in_snapshot_state() {
     raft.ctx.storage.raft_log = Arc::new(raft_log);
     raft.ctx.handlers.replication_handler = replication_core;
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
 
     let peer_id = 42;
     let push = crate::role_state::SnapshotPushId {
@@ -1924,8 +1882,8 @@ async fn test_peer_stream_error_downgrades_non_snapshot_peer_to_probe() {
     raft.ctx.storage.raft_log = Arc::new(raft_log);
     raft.ctx.handlers.replication_handler = replication_core;
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
 
     let peer_id = 42;
     {
@@ -2011,8 +1969,8 @@ async fn test_leader_metadata_cache_replication_peers() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Become leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
     // Metadata cache includes all replication peers
 }
@@ -2030,8 +1988,8 @@ async fn test_leader_metadata_cache_voters() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Become leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
     // Metadata cache includes voters for quorum calculation
 }
@@ -2049,8 +2007,8 @@ async fn test_leader_metadata_cache_all_active() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Become leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
     // Cache includes all active peers
 }
@@ -2068,8 +2026,8 @@ async fn test_leader_metadata_cache_learner_separation() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Become leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
     // Learners are tracked separately from voters
 }
@@ -2095,8 +2053,8 @@ async fn test_leader_metadata_cache_single_node() {
     raft.ctx.membership = Arc::new(membership);
 
     // Become leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
     // Single-node cluster metadata cache has no peers
 }
@@ -2121,8 +2079,8 @@ async fn test_leadership_verification_success() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Become leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
     // Leadership verification succeeds with majority confirmation
 }
@@ -2159,10 +2117,14 @@ async fn test_leadership_verification_failure_downgrades() {
     raft.ctx.handlers.replication_handler = replication_handler;
 
     // Become leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
-    assert!(is_leader(raft.role.as_i32()));
-    // On verification failure, leader should downgrade
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
+    // The noop cannot start, so the new leader steps down within the same switch (#517):
+    // by the time BecomeLeader returns, the node is already a follower.
+    assert!(
+        is_follower(raft.role.as_i32()),
+        "a leader that cannot start its noop must step down at once"
+    );
 }
 
 /// Test: Single-node cluster verification always succeeds
@@ -2186,8 +2148,8 @@ async fn test_leadership_verification_single_node() {
     raft.ctx.membership = Arc::new(membership);
 
     // Become leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
     // Single-node verification always succeeds
 }
@@ -2207,8 +2169,8 @@ async fn test_quorum_exactly_majority_3node() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Become leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
     // 2 out of 3 is exactly the majority
 }
@@ -2226,8 +2188,8 @@ async fn test_quorum_5node_minority_failure() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Become leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
     // 5-node cluster needs 3+ responses for quorum
 }
@@ -2262,10 +2224,14 @@ async fn test_network_partition_minority_loses_leadership() {
     raft.ctx.handlers.replication_handler = replication_handler;
 
     // Become leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
-    assert!(is_leader(raft.role.as_i32()));
-    // Minority partition should lose leadership
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
+    // The noop cannot start, so the new leader steps down within the same switch (#517):
+    // by the time BecomeLeader returns, the node is already a follower.
+    assert!(
+        is_follower(raft.role.as_i32()),
+        "a leader that cannot start its noop must step down at once"
+    );
 }
 
 // ============================================================================
@@ -2292,8 +2258,8 @@ async fn test_leader_change_notification_correctness() {
     raft.register_leader_change_listener(leader_tx);
 
     // Become candidate then leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
 
     // Leader should send notification with self as leader
     assert!(is_leader(raft.role.as_i32()));
@@ -2319,12 +2285,12 @@ async fn test_role_transition_notification() {
     raft.register_role_transition_listener(tx);
 
     // Transition: Follower → Candidate
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
     let role = rx.recv().await.expect("Should receive role transition");
     assert!(is_candidate(role));
 
     // Transition: Candidate → Leader
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     let role = rx.recv().await.expect("Should receive role transition");
     assert!(is_leader(role));
 }
@@ -2464,7 +2430,7 @@ async fn test_election_timeout_candidate_restart() {
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
     // Become candidate
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
     assert!(is_candidate(raft.role.as_i32()));
     // Candidate timeout restarts election
 }
@@ -2482,8 +2448,8 @@ async fn test_election_timeout_leader_no_action() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // Become leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
     // Leader timeout doesn't trigger election, continues heartbeat
 }
@@ -2519,11 +2485,11 @@ async fn test_complete_election_flow() {
     assert!(is_follower(raft.role.as_i32()));
 
     // Follower → Candidate (tick timeout)
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
     assert!(is_candidate(raft.role.as_i32()));
 
     // Candidate → Leader (majority votes received)
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
 
     // Complete election flow with proper event ordering
@@ -2543,15 +2509,18 @@ async fn test_invalid_transitions_return_error() {
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
 
     // Follower cannot transition to Follower
-    assert!(raft.handle_internal_event(InternalEvent::BecomeFollower(None)).await.is_err());
+    assert!(
+        raft.apply_transition(Ok(Some(crate::RoleTransition::Follower {
+            leader_id: None,
+            replay: None
+        })))
+        .await
+        .is_err()
+    );
 
     // Candidate → Candidate (invalid)
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    assert!(raft.handle_internal_event(InternalEvent::BecomeCandidate).await.is_err());
-
-    // Learner → Learner (invalid)
-    raft.handle_internal_event(InternalEvent::BecomeLearner).await.unwrap();
-    assert!(raft.handle_internal_event(InternalEvent::BecomeLearner).await.is_err());
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    assert!(raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.is_err());
 }
 
 /// Test: State unchanged after failed transition
@@ -2567,7 +2536,12 @@ async fn test_failed_transition_state_unchanged() {
     let initial_role = raft.role.as_i32();
 
     // Try invalid transition
-    let _ = raft.handle_internal_event(InternalEvent::BecomeFollower(None)).await;
+    let _ = raft
+        .apply_transition(Ok(Some(crate::RoleTransition::Follower {
+            leader_id: None,
+            replay: None,
+        })))
+        .await;
 
     // State should be unchanged
     assert_eq!(raft.role.as_i32(), initial_role);
@@ -2595,11 +2569,11 @@ async fn test_single_node_cluster_election() {
     raft.ctx.membership = Arc::new(membership);
 
     // Become candidate
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
     assert!(is_candidate(raft.role.as_i32()));
 
     // Single node becomes leader immediately
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     assert!(is_leader(raft.role.as_i32()));
 }
 
@@ -2616,14 +2590,14 @@ async fn test_late_listener_registration() {
     raft.ctx.handlers.replication_handler = replication_core;
 
     // First transition
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
 
     // Now register listener
     let (tx, mut rx) = mpsc::unbounded_channel::<i32>();
     raft.register_role_transition_listener(tx);
 
     // Next transition should be received
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     let role = rx.recv().await.expect("Should receive late registration");
     assert!(is_leader(role));
 }
@@ -2880,8 +2854,8 @@ async fn test_re_elected_leader_starts_with_fresh_peer_state() {
     raft.ctx.storage.raft_log = Arc::new(raft_log);
     raft.ctx.handlers.replication_handler = replication_core;
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
 
     let peer_id = 42;
     {
@@ -2894,9 +2868,14 @@ async fn test_re_elected_leader_starts_with_fresh_peer_state() {
         );
     }
 
-    raft.handle_internal_event(InternalEvent::BecomeFollower(None)).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
-    raft.handle_internal_event(InternalEvent::BecomeLeader).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Follower {
+        leader_id: None,
+        replay: None,
+    })))
+    .await
+    .unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
 
     let crate::RaftRole::Leader(leader) = &raft.role else {
         panic!("expected Leader role after the second BecomeLeader");
@@ -2922,11 +2901,663 @@ async fn test_become_candidate_leaves_the_new_candidate_due_to_campaign() {
         "precondition: a fresh Follower is not due"
     );
 
-    raft.handle_internal_event(InternalEvent::BecomeCandidate).await.unwrap();
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
 
     assert!(is_candidate(raft.role.as_i32()));
     assert!(
         raft.role.is_timer_expired(),
         "the new Candidate must be due to start its first round immediately"
     );
+}
+
+// ============================================================================
+// Role transitions take effect at once (#517)
+//
+// When a role decides to change role (step down, start an election, win one), the loop must
+// switch roles before it hands the role anything else: no other event, no tick, no client
+// command may run in the old role. A leader that has adopted a higher term but is still the
+// leader object would otherwise replicate in a term it never won.
+//
+// Each test hands the trigger to the loop through the same entry point the running loop uses,
+// then checks the role right after that call returns, without processing queued internal
+// events. A test fails if the switch is left for a later step of the loop.
+// ============================================================================
+
+mod role_transition_takes_effect_at_once {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
+    use d_engine_proto::common::NodeRole;
+    use d_engine_proto::server::election::VoteRequest;
+    use d_engine_proto::server::replication::AppendEntriesRequest;
+    use d_engine_proto::server::replication::AppendEntriesResponse;
+    use d_engine_proto::server::replication::append_entries_response;
+    use d_engine_proto::server::storage::SnapshotChunk;
+    use tokio::sync::mpsc;
+    use tokio::sync::oneshot;
+    use tokio::sync::watch;
+
+    use crate::AppendResponseWithUpdates;
+    use crate::InboundEvent;
+    use crate::InternalEvent;
+    use crate::MockElectionCore;
+    use crate::MockReplicationCore;
+    use crate::Raft;
+    use crate::StateUpdate;
+    use crate::raft_role::RaftRole;
+    use crate::raft_role::candidate_state::CandidateState;
+    use crate::raft_role::leader_state::LeaderState;
+    use crate::raft_role::learner_state::LearnerState;
+    use crate::test_utils::MockBuilder;
+    use crate::test_utils::MockTypeConfig;
+
+    const SELF_ID: u32 = 1;
+    const PEER_ID: u32 = 2;
+
+    /// Counts the AppendEntries a follower actually processes (the follower path calls the
+    /// handler; a leader or candidate steps down instead).
+    struct Probe {
+        follower_appends: Arc<AtomicUsize>,
+        leader_acks_counted: Arc<AtomicUsize>,
+    }
+
+    /// Election and replication mocks that let any role handle what it is given, so a test only
+    /// fails on the role check, never on a missing expectation.
+    fn permissive_handlers() -> (
+        MockElectionCore<MockTypeConfig>,
+        MockReplicationCore<MockTypeConfig>,
+        Probe,
+    ) {
+        let mut election = MockElectionCore::<MockTypeConfig>::new();
+        election.expect_broadcast_pre_vote_requests().returning(|_, _, _, _, _| Ok(()));
+        election.expect_broadcast_vote_requests().returning(|_, _, _, _, _| Ok(()));
+        election.expect_handle_vote_request().returning(|_, _, _, _| {
+            Ok(StateUpdate {
+                new_voted_for: None,
+                term_update: None,
+            })
+        });
+        election.expect_check_vote_request_is_legal().returning(|_, _, _, _, _| false);
+
+        let follower_appends = Arc::new(AtomicUsize::new(0));
+        let leader_acks_counted = Arc::new(AtomicUsize::new(0));
+        let appends = Arc::clone(&follower_appends);
+        let acks = Arc::clone(&leader_acks_counted);
+        let mut replication = MockReplicationCore::<MockTypeConfig>::new();
+        replication.expect_handle_append_entries().returning(move |request, _, _| {
+            appends.fetch_add(1, Ordering::SeqCst);
+            Ok(AppendResponseWithUpdates {
+                response: AppendEntriesResponse::success(SELF_ID, request.term, None),
+                commit_index_update: None,
+            })
+        });
+        replication.expect_handle_success_response().returning(move |_, _, _, _| {
+            acks.fetch_add(1, Ordering::SeqCst);
+            Ok(crate::PeerUpdate {
+                match_index: None,
+                next_index: 1,
+                success: true,
+            })
+        });
+        replication
+            .expect_prepare_batch_requests()
+            .returning(|_, _, _, _, _, _| Ok(crate::PrepareResult::default()));
+
+        (
+            election,
+            replication,
+            Probe {
+                follower_appends,
+                leader_acks_counted,
+            },
+        )
+    }
+
+    fn raft_in(
+        make_role: impl FnOnce(Arc<crate::RaftNodeConfig>) -> RaftRole<MockTypeConfig>,
+        term: u64,
+    ) -> (Raft<MockTypeConfig>, Probe, watch::Sender<()>) {
+        let (shutdown_tx, shutdown_rx) = watch::channel(());
+        let (election, replication, probe) = permissive_handlers();
+        // A replayed snapshot reaches the follower; its content is not what these tests check.
+        let mut snapshots = crate::MockStateMachineHandler::<MockTypeConfig>::new();
+        snapshots.expect_prepare_snapshot_stream().returning(|_, _, _, _| {
+            Err(crate::SnapshotError::OperationFailed("not under test".to_string()).into())
+        });
+        let mut raft = MockBuilder::new(shutdown_rx)
+            .with_election_handler(election)
+            .with_replication_handler(replication)
+            .with_state_machine_handler(snapshots)
+            .turn_on_election(false)
+            .build_raft();
+        raft.role = make_role(raft.ctx.node_config.clone());
+        raft.role.state_mut().update_current_term(term);
+        (raft, probe, shutdown_tx)
+    }
+
+    fn leader(cfg: Arc<crate::RaftNodeConfig>) -> RaftRole<MockTypeConfig> {
+        RaftRole::Leader(Box::new(LeaderState::new(SELF_ID, cfg)))
+    }
+
+    fn candidate(cfg: Arc<crate::RaftNodeConfig>) -> RaftRole<MockTypeConfig> {
+        RaftRole::Candidate(Box::new(CandidateState::new(SELF_ID, cfg)))
+    }
+
+    fn learner(cfg: Arc<crate::RaftNodeConfig>) -> RaftRole<MockTypeConfig> {
+        RaftRole::Learner(Box::new(LearnerState::new(SELF_ID, cfg)))
+    }
+
+    fn role_name(raft: &Raft<MockTypeConfig>) -> &'static str {
+        match raft.role.as_i32() {
+            r if r == NodeRole::Follower as i32 => "Follower",
+            r if r == NodeRole::Candidate as i32 => "Candidate",
+            r if r == NodeRole::Leader as i32 => "Leader",
+            r if r == NodeRole::Learner as i32 => "Learner",
+            _ => "unknown",
+        }
+    }
+
+    fn assert_switched_to(
+        raft: &Raft<MockTypeConfig>,
+        expected: &str,
+        trigger: &str,
+    ) {
+        assert_eq!(
+            role_name(raft),
+            expected,
+            "after {trigger}, the loop must already run as {expected} before it handles anything \
+             else; the switch was left for a later step"
+        );
+    }
+
+    fn vote_request(term: u64) -> InboundEvent {
+        let (tx, _rx) = oneshot::channel();
+        InboundEvent::ReceiveVoteRequest(
+            VoteRequest {
+                term,
+                candidate_id: PEER_ID,
+                last_log_index: 0,
+                last_log_term: 0,
+            },
+            tx,
+        )
+    }
+
+    fn append_entries(
+        term: u64,
+        leader_id: u32,
+    ) -> InboundEvent {
+        let (tx, _rx) = oneshot::channel();
+        InboundEvent::AppendEntries(
+            AppendEntriesRequest {
+                term,
+                leader_id,
+                prev_log_index: 0,
+                prev_log_term: 0,
+                entries: vec![],
+                leader_commit_index: 0,
+            },
+            vec![tx],
+        )
+    }
+
+    async fn snapshot_chunk(
+        term: u64,
+        leader_id: u32,
+    ) -> InboundEvent {
+        let (chunk_tx, chunk_rx) = mpsc::channel(1);
+        chunk_tx
+            .send(SnapshotChunk {
+                leader_term: term,
+                leader_id,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let (resp_tx, _resp_rx) = oneshot::channel();
+        InboundEvent::InstallSnapshotChunk(chunk_rx, resp_tx)
+    }
+
+    fn append_result(
+        term: u64,
+        result: Option<append_entries_response::Result>,
+    ) -> InternalEvent {
+        InternalEvent::AppendResult {
+            follower_id: PEER_ID,
+            result: Ok(AppendEntriesResponse {
+                node_id: PEER_ID,
+                term,
+                result,
+            }),
+            sent_at: tokio::time::Instant::now(),
+        }
+    }
+
+    async fn deliver_inbound(
+        raft: &mut Raft<MockTypeConfig>,
+        events: Vec<InboundEvent>,
+    ) {
+        raft.buffered_inbound_event = events.into_iter().collect();
+        let _ = raft.process_inbound_events().await;
+    }
+
+    // ---- Inbound messages ----------------------------------------------------------------
+
+    /// A leader with no recent quorum ACK receives a vote request for a higher term.
+    #[tokio::test]
+    async fn test_leader_higher_term_vote_request_switches_to_follower_at_once() {
+        let (mut raft, _probe, _shutdown) = raft_in(leader, 5);
+        deliver_inbound(&mut raft, vec![vote_request(6)]).await;
+        assert_switched_to(
+            &raft,
+            "Follower",
+            "a term-6 vote request to a term-5 leader",
+        );
+    }
+
+    /// A leader receives AppendEntries from another leader of a higher term.
+    #[tokio::test]
+    async fn test_leader_higher_term_append_entries_switches_to_follower_at_once() {
+        let (mut raft, _probe, _shutdown) = raft_in(leader, 5);
+        deliver_inbound(&mut raft, vec![append_entries(6, PEER_ID)]).await;
+        assert_switched_to(&raft, "Follower", "term-6 AppendEntries to a term-5 leader");
+    }
+
+    /// A candidate receives a vote request for a higher term.
+    #[tokio::test]
+    async fn test_candidate_higher_term_vote_request_switches_to_follower_at_once() {
+        let (mut raft, _probe, _shutdown) = raft_in(candidate, 5);
+        deliver_inbound(&mut raft, vec![vote_request(6)]).await;
+        assert_switched_to(
+            &raft,
+            "Follower",
+            "a term-6 vote request to a term-5 candidate",
+        );
+    }
+
+    /// A candidate hears from the leader of its own term.
+    #[tokio::test]
+    async fn test_candidate_append_entries_from_leader_switches_to_follower_at_once() {
+        let (mut raft, _probe, _shutdown) = raft_in(candidate, 5);
+        deliver_inbound(&mut raft, vec![append_entries(5, PEER_ID)]).await;
+        assert_switched_to(&raft, "Follower", "AppendEntries from the term-5 leader");
+    }
+
+    /// A candidate receives a snapshot from a leader.
+    #[tokio::test]
+    async fn test_candidate_snapshot_from_leader_switches_to_follower_at_once() {
+        let (mut raft, _probe, _shutdown) = raft_in(candidate, 5);
+        let chunk = snapshot_chunk(5, PEER_ID).await;
+        deliver_inbound(&mut raft, vec![chunk]).await;
+        assert_switched_to(&raft, "Follower", "a snapshot from the term-5 leader");
+    }
+
+    /// In one batch, the message after the one that ends leadership is handled by the follower.
+    ///
+    /// Batch: a term-6 vote request (the leader steps down), then AppendEntries from the term-6
+    /// leader. Only a follower processes the second one; a leader would step down again and
+    /// push it back for later.
+    #[tokio::test]
+    async fn test_leader_step_down_mid_batch_hands_the_next_message_to_the_follower() {
+        let (mut raft, probe, _shutdown) = raft_in(leader, 5);
+        deliver_inbound(&mut raft, vec![vote_request(6), append_entries(6, PEER_ID)]).await;
+        assert_eq!(
+            probe.follower_appends.load(Ordering::SeqCst),
+            1,
+            "the message after the step-down must be handled by the follower in the same batch"
+        );
+    }
+
+    // ---- Internal events -----------------------------------------------------------------
+
+    /// A replication reply carries a higher term.
+    #[tokio::test]
+    async fn test_leader_reply_with_higher_term_switches_to_follower_at_once() {
+        let (mut raft, _probe, _shutdown) = raft_in(leader, 5);
+        let _ = raft.handle_internal_event(append_result(6, None)).await;
+        assert_switched_to(&raft, "Follower", "a replication reply from term 6");
+    }
+
+    /// A replication reply reports `HigherTerm`.
+    #[tokio::test]
+    async fn test_leader_higher_term_result_switches_to_follower_at_once() {
+        let (mut raft, _probe, _shutdown) = raft_in(leader, 5);
+        let result = append_entries_response::Result::HigherTerm(6);
+        let _ = raft.handle_internal_event(append_result(5, Some(result))).await;
+        assert_switched_to(&raft, "Follower", "a HigherTerm(6) result");
+    }
+
+    /// The leader has been removed from the membership.
+    #[tokio::test]
+    async fn test_leader_removed_from_membership_switches_to_follower_at_once() {
+        let (mut raft, _probe, _shutdown) = raft_in(leader, 5);
+        let _ = raft.handle_internal_event(InternalEvent::StepDownSelfRemoved).await;
+        assert_switched_to(&raft, "Follower", "removal from the membership");
+    }
+
+    /// A learner sees, after a membership change, that it is now a voter.
+    #[tokio::test]
+    async fn test_learner_promoted_to_voter_switches_to_follower_at_once() {
+        let (mut raft, _probe, _shutdown) = raft_in(learner, 5);
+        let _ = raft.handle_internal_event(InternalEvent::MembershipApplied).await;
+        assert_switched_to(&raft, "Follower", "promotion to voter");
+    }
+
+    /// In one batch of internal events, a reply after the one that ends leadership is not
+    /// counted by the leader.
+    ///
+    /// Batch: a reply from term 6 (the leader adopts term 6 and steps down), then a successful
+    /// reply stamped term 6. A leader object still running would count it as an ACK of term 6,
+    /// a term it never led.
+    #[tokio::test]
+    async fn test_leader_step_down_mid_batch_does_not_count_later_replies() {
+        let (mut raft, probe, _shutdown) = raft_in(leader, 5);
+        let success = append_entries_response::Result::Success(Default::default());
+        raft.buffered_internal_event =
+            vec![append_result(6, None), append_result(6, Some(success))]
+                .into_iter()
+                .collect();
+        let _ = raft.process_internal_events().await;
+        assert_eq!(
+            probe.leader_acks_counted.load(Ordering::SeqCst),
+            0,
+            "a reply handled after the step-down must not be counted as a leader ACK"
+        );
+    }
+
+    /// A message the old role hands to the new role is handled before the messages that arrived
+    /// after it, so a step-down does not reorder the node's inbound traffic.
+    ///
+    /// Batch: vote requests for term 6 from candidate 2, then from candidate 3. The term-5
+    /// candidate steps down on the first one and hands it to the follower. The follower must see
+    /// candidate 2's request first: answering 3 before 2 would let the later request take the
+    /// vote that belongs to the earlier one.
+    #[tokio::test]
+    async fn test_candidate_step_down_handles_the_handed_over_message_before_later_ones() {
+        let (shutdown_tx, shutdown_rx) = watch::channel(());
+        let (_, replication, _) = permissive_handlers();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&seen);
+        let mut election = MockElectionCore::<MockTypeConfig>::new();
+        election.expect_handle_vote_request().returning(move |request, _, _, _| {
+            recorder.lock().unwrap().push(request.candidate_id);
+            Ok(StateUpdate {
+                new_voted_for: None,
+                term_update: None,
+            })
+        });
+        election.expect_check_vote_request_is_legal().returning(|_, _, _, _, _| false);
+        let mut raft = MockBuilder::new(shutdown_rx)
+            .with_election_handler(election)
+            .with_replication_handler(replication)
+            .turn_on_election(false)
+            .build_raft();
+        raft.role = candidate(raft.ctx.node_config.clone());
+        raft.role.state_mut().update_current_term(5);
+
+        let (tx2, _rx2) = oneshot::channel();
+        let (tx3, _rx3) = oneshot::channel();
+        let request = |candidate_id, tx| {
+            InboundEvent::ReceiveVoteRequest(
+                VoteRequest {
+                    term: 6,
+                    candidate_id,
+                    last_log_index: 0,
+                    last_log_term: 0,
+                },
+                tx,
+            )
+        };
+        deliver_inbound(&mut raft, vec![request(2, tx2), request(3, tx3)]).await;
+        drop(shutdown_tx);
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![2, 3],
+            "the handed-over request must be handled first"
+        );
+    }
+
+    // ---- After any step-down the node no longer names itself as the leader ----------------
+    //
+    // While it was leader, the node named itself as the current leader. Once it is a follower,
+    // clients that ask it get a NotLeader reply with a leader hint; the hint must never point
+    // back at this node, or clients are sent round in a circle until a higher term arrives.
+
+    /// Runs the loop's later steps until nothing is queued: what the running loop does next.
+    async fn settle(raft: &mut Raft<MockTypeConfig>) {
+        for _ in 0..16 {
+            let _ = raft.drain_internal_events().await;
+            if raft.buffered_internal_event.is_empty() && raft.buffered_inbound_event.is_empty() {
+                return;
+            }
+            let _ = raft.process_internal_events().await;
+            let _ = raft.process_inbound_events().await;
+        }
+        panic!("the loop kept producing events; settle gave up");
+    }
+
+    fn leader_naming_itself(term: u64) -> (Raft<MockTypeConfig>, Probe, watch::Sender<()>) {
+        let (raft, probe, shutdown) = raft_in(leader, term);
+        raft.role.state().shared_state().set_current_leader(SELF_ID);
+        (raft, probe, shutdown)
+    }
+
+    fn assert_not_naming_itself(
+        raft: &Raft<MockTypeConfig>,
+        path: &str,
+    ) {
+        assert_eq!(
+            role_name(raft),
+            "Follower",
+            "precondition: {path} ends as a follower"
+        );
+        assert_ne!(
+            raft.role.state().shared_state().current_leader(),
+            Some(SELF_ID),
+            "after {path}, the follower still names itself as the leader"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_leader_step_down_on_higher_term_vote_request_does_not_name_itself() {
+        let (mut raft, _probe, _shutdown) = leader_naming_itself(5);
+        deliver_inbound(&mut raft, vec![vote_request(6)]).await;
+        settle(&mut raft).await;
+        assert_not_naming_itself(&raft, "a step-down on a term-6 vote request");
+    }
+
+    #[tokio::test]
+    async fn test_leader_step_down_on_higher_term_append_entries_does_not_name_itself() {
+        let (mut raft, _probe, _shutdown) = leader_naming_itself(5);
+        deliver_inbound(&mut raft, vec![append_entries(6, PEER_ID)]).await;
+        settle(&mut raft).await;
+        assert_not_naming_itself(&raft, "a step-down on term-6 AppendEntries");
+    }
+
+    #[tokio::test]
+    async fn test_leader_step_down_on_higher_term_reply_does_not_name_itself() {
+        let (mut raft, _probe, _shutdown) = leader_naming_itself(5);
+        let _ = raft.handle_internal_event(append_result(6, None)).await;
+        settle(&mut raft).await;
+        assert_not_naming_itself(&raft, "a step-down on a term-6 reply");
+    }
+
+    #[tokio::test]
+    async fn test_leader_step_down_on_higher_term_result_does_not_name_itself() {
+        let (mut raft, _probe, _shutdown) = leader_naming_itself(5);
+        let result = append_entries_response::Result::HigherTerm(6);
+        let _ = raft.handle_internal_event(append_result(5, Some(result))).await;
+        settle(&mut raft).await;
+        assert_not_naming_itself(&raft, "a step-down on a HigherTerm(6) result");
+    }
+
+    /// Same-term step-down: no term change clears the leader on the way.
+    #[tokio::test]
+    async fn test_leader_removed_from_membership_does_not_name_itself() {
+        let (mut raft, _probe, _shutdown) = leader_naming_itself(5);
+        let _ = raft.handle_internal_event(InternalEvent::StepDownSelfRemoved).await;
+        settle(&mut raft).await;
+        assert_not_naming_itself(&raft, "removal from the membership");
+    }
+
+    /// Same-term step-down through the real loop: a leader no quorum has answered for longer
+    /// than the CheckQuorum limit steps down on its own tick.
+    #[tokio::test]
+    async fn test_leader_check_quorum_step_down_does_not_name_itself() {
+        let (shutdown_tx, shutdown_rx) = watch::channel(());
+        let (election, replication, _probe) = permissive_handlers();
+        let mut config = crate::RaftNodeConfig::default();
+        config.raft.replication.rpc_append_entries_clock_in_ms = 10;
+        config.raft.election.election_timeout_min = 40;
+        config.raft.election.election_timeout_max = 50;
+        let mut raft = MockBuilder::new(shutdown_rx)
+            .with_node_config(config)
+            .with_election_handler(election)
+            .with_replication_handler(replication)
+            .turn_on_election(false)
+            .build_raft();
+        raft.role = leader(raft.ctx.node_config.clone());
+        raft.role.state_mut().update_current_term(5);
+        raft.role.state().shared_state().set_current_leader(SELF_ID);
+        let (role_tx, mut role_rx) = mpsc::unbounded_channel();
+        raft.register_role_transition_listener(role_tx);
+
+        let handle = tokio::spawn(async move {
+            let _ = raft.run().await;
+            raft
+        });
+        // The node steps down by itself once no quorum has answered for 2 x 50 ms.
+        let became = tokio::time::timeout(std::time::Duration::from_secs(3), role_rx.recv())
+            .await
+            .expect("the leader must step down on CheckQuorum")
+            .expect("listener closed");
+        let _ = shutdown_tx.send(());
+        let raft = handle.await.expect("loop must not panic");
+
+        assert_eq!(
+            became,
+            NodeRole::Follower as i32,
+            "precondition: stepped down to follower"
+        );
+        assert_eq!(
+            raft.role.current_term(),
+            5,
+            "precondition: a same-term step-down"
+        );
+        assert_ne!(
+            raft.role.state().shared_state().current_leader(),
+            Some(SELF_ID),
+            "after a CheckQuorum step-down, the follower still names itself as the leader"
+        );
+    }
+
+    // ---- Tick-triggered transitions --------------------------------------------------------
+    //
+    // These use `handle_tick`, the loop's entry point for a due tick. Election timeouts are 1-2 ms
+    // (`turn_on_election`), so a short real sleep makes the election timer due.
+
+    fn raft_with_election(
+        make_role: impl FnOnce(Arc<crate::RaftNodeConfig>) -> RaftRole<MockTypeConfig>,
+        term: u64,
+        election: MockElectionCore<MockTypeConfig>,
+    ) -> (Raft<MockTypeConfig>, watch::Sender<()>) {
+        let (shutdown_tx, shutdown_rx) = watch::channel(());
+        let (_, replication, _) = permissive_handlers();
+        let mut raft = MockBuilder::new(shutdown_rx)
+            .with_election_handler(election)
+            .with_replication_handler(replication)
+            .turn_on_election(true)
+            .build_raft();
+        raft.role = make_role(raft.ctx.node_config.clone());
+        raft.role.state_mut().update_current_term(term);
+        (raft, shutdown_tx)
+    }
+
+    fn election_with(
+        pre_vote: crate::Result<()>,
+        vote: crate::Result<()>,
+    ) -> MockElectionCore<MockTypeConfig> {
+        let mut election = MockElectionCore::<MockTypeConfig>::new();
+        let pre_vote = std::sync::Mutex::new(Some(pre_vote));
+        let vote = std::sync::Mutex::new(Some(vote));
+        election
+            .expect_broadcast_pre_vote_requests()
+            .returning(move |_, _, _, _, _| pre_vote.lock().unwrap().take().unwrap_or(Ok(())));
+        election
+            .expect_broadcast_vote_requests()
+            .returning(move |_, _, _, _, _| vote.lock().unwrap().take().unwrap_or(Ok(())));
+        election
+    }
+
+    fn higher_term(term: u64) -> crate::Result<()> {
+        Err(crate::Error::Consensus(crate::ConsensusError::Election(
+            crate::ElectionError::HigherTerm(term),
+        )))
+    }
+
+    async fn let_election_timer_expire() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    /// A follower that hears from no leader for an election timeout starts an election.
+    #[tokio::test]
+    async fn test_follower_election_timeout_switches_to_candidate_at_once() {
+        let (mut raft, _shutdown) = raft_with_election(
+            |cfg| {
+                RaftRole::Follower(Box::new(
+                    crate::raft_role::follower_state::FollowerState::new(SELF_ID, cfg, None, None),
+                ))
+            },
+            5,
+            election_with(Ok(()), Ok(())),
+        );
+        let_election_timer_expire().await;
+        let _ = raft.handle_tick().await;
+        assert_switched_to(&raft, "Candidate", "an election timeout");
+    }
+
+    /// A candidate wins its election.
+    #[tokio::test]
+    async fn test_candidate_winning_election_switches_to_leader_at_once() {
+        let (mut raft, _shutdown) = raft_with_election(candidate, 5, election_with(Ok(()), Ok(())));
+        let_election_timer_expire().await;
+        let _ = raft.handle_tick().await;
+        assert_switched_to(&raft, "Leader", "winning the election");
+    }
+
+    /// A candidate's pre-vote round meets a higher term.
+    #[tokio::test]
+    async fn test_candidate_pre_vote_higher_term_switches_to_follower_at_once() {
+        let (mut raft, _shutdown) =
+            raft_with_election(candidate, 5, election_with(higher_term(9), Ok(())));
+        let_election_timer_expire().await;
+        let _ = raft.handle_tick().await;
+        assert_switched_to(
+            &raft,
+            "Follower",
+            "a higher term seen in the pre-vote round",
+        );
+    }
+
+    /// A candidate's vote round meets a higher term.
+    #[tokio::test]
+    async fn test_candidate_vote_higher_term_switches_to_follower_at_once() {
+        let (mut raft, _shutdown) =
+            raft_with_election(candidate, 5, election_with(Ok(()), higher_term(9)));
+        let_election_timer_expire().await;
+        let _ = raft.handle_tick().await;
+        assert_switched_to(&raft, "Follower", "a higher term seen in the vote round");
+    }
+
+    /// A leader no quorum has answered for longer than the CheckQuorum limit (2 x 2 ms here)
+    /// steps down on its tick.
+    #[tokio::test]
+    async fn test_leader_check_quorum_switches_to_follower_at_once() {
+        let (mut raft, _shutdown) = raft_with_election(leader, 5, election_with(Ok(()), Ok(())));
+        let_election_timer_expire().await;
+        let _ = raft.handle_tick().await;
+        assert_switched_to(&raft, "Follower", "a CheckQuorum step-down");
+    }
 }

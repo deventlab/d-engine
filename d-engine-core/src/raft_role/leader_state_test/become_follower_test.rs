@@ -20,7 +20,6 @@ use tokio::sync::watch;
 
 use crate::RaftNodeConfig;
 use crate::event::InboundEvent;
-use crate::event::InternalEvent;
 use crate::now_ms;
 use crate::raft_role::leader_state::LeaderState;
 use crate::raft_role::role_state::RaftRoleState;
@@ -138,7 +137,7 @@ async fn test_receive_higher_term_append_entries_revokes_lease() {
     );
 
     let (resp_tx, _resp_rx) = oneshot::channel();
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let event = InboundEvent::AppendEntries(
         AppendEntriesRequest {
             term: 11, // higher than current term 10
@@ -150,14 +149,12 @@ async fn test_receive_higher_term_append_entries_revokes_lease() {
         },
         vec![resp_tx],
     );
-    state.handle_inbound_event(event, &context, internal_event_tx).await.ok();
+    let transition = state.handle_inbound_event(event, &context, internal_event_tx).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert!(
-        matches!(
-            internal_event_rx.try_recv(),
-            Ok(InternalEvent::BecomeFollower(_))
-        ),
-        "higher-term AppendEntries must emit BecomeFollower"
+        matches!(transition, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "must ask the loop to become Follower, got {transition:?}"
     );
 
     // Simulate Raft loop processing BecomeFollower.
@@ -230,7 +227,7 @@ async fn test_receive_higher_term_vote_request_without_valid_lease_steps_down() 
     );
 
     let (resp_tx, _resp_rx) = oneshot::channel();
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let event = InboundEvent::ReceiveVoteRequest(
         VoteRequest {
             term: 999,
@@ -240,14 +237,12 @@ async fn test_receive_higher_term_vote_request_without_valid_lease_steps_down() 
         },
         resp_tx,
     );
-    state.handle_inbound_event(event, &context, internal_event_tx).await.unwrap();
+    let transition = state.handle_inbound_event(event, &context, internal_event_tx).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert!(
-        matches!(
-            internal_event_rx.try_recv(),
-            Ok(InternalEvent::BecomeFollower(_))
-        ),
-        "higher-term VoteRequest without a valid lease must emit BecomeFollower"
+        matches!(transition, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "must ask the loop to become Follower, got {transition:?}"
     );
 
     let _ = state.become_follower().expect("become_follower must succeed");
@@ -270,7 +265,7 @@ async fn test_vote_request_higher_term_without_valid_lease_adopts_term_and_repla
     assert!(!state.is_lease_valid(), "precondition: lease invalid");
 
     let (resp_tx, _resp_rx) = oneshot::channel();
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let event = InboundEvent::ReceiveVoteRequest(
         VoteRequest {
             term: 999,
@@ -280,17 +275,20 @@ async fn test_vote_request_higher_term_without_valid_lease_adopts_term_and_repla
         },
         resp_tx,
     );
-    state.handle_inbound_event(event, &context, internal_event_tx).await.unwrap();
+    let transition = state.handle_inbound_event(event, &context, internal_event_tx).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert_eq!(state.current_term(), 999, "term must be adopted");
-    assert!(matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::BecomeFollower(_))
-    ));
-    assert!(matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::ReprocessEvent(_))
-    ));
+    assert!(
+        matches!(
+            transition,
+            Ok(Some(crate::RoleTransition::Follower {
+                replay: Some(_),
+                ..
+            }))
+        ),
+        "must ask the loop to become Follower, got {transition:?}"
+    );
 }
 
 /// Higher-term AppendEntries → lease revoked BEFORE Raft loop calls become_follower().
@@ -316,7 +314,7 @@ async fn test_append_entries_higher_term_lease_revoked_before_become_follower() 
     );
 
     let (resp_tx, _resp_rx) = oneshot::channel();
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let event = InboundEvent::AppendEntries(
         AppendEntriesRequest {
             term: 11,
@@ -328,14 +326,12 @@ async fn test_append_entries_higher_term_lease_revoked_before_become_follower() 
         },
         vec![resp_tx],
     );
-    state.handle_inbound_event(event, &context, internal_event_tx).await.ok();
+    let transition = state.handle_inbound_event(event, &context, internal_event_tx).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     assert!(
-        matches!(
-            internal_event_rx.try_recv(),
-            Ok(InternalEvent::BecomeFollower(_))
-        ),
-        "higher-term AppendEntries must emit BecomeFollower"
+        matches!(transition, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "must ask the loop to become Follower, got {transition:?}"
     );
 
     // become_follower() intentionally NOT called — pinning the window-period invariant.
@@ -365,7 +361,7 @@ async fn test_append_result_higher_term_lease_revoked_before_become_follower() {
         "precondition: lease must be valid"
     );
 
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let higher_term_response = AppendEntriesResponse {
         node_id: 2,
         term: 999,
@@ -374,14 +370,15 @@ async fn test_append_result_higher_term_lease_revoked_before_become_follower() {
     let result = state
         .handle_append_result(2, Ok(higher_term_response), &context, &internal_event_tx)
         .await;
+    let transition = &result;
 
-    assert!(result.is_err(), "higher-term AppendResult must return Err");
     assert!(
-        matches!(
-            internal_event_rx.try_recv(),
-            Ok(InternalEvent::BecomeFollower(_))
-        ),
-        "higher-term AppendResult must emit BecomeFollower"
+        matches!(result, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "a higher term must make the leader ask to become Follower, got {result:?}"
+    );
+    assert!(
+        matches!(transition, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "must ask the loop to become Follower, got {transition:?}"
     );
 
     // become_follower() intentionally NOT called — pinning the window-period invariant.
@@ -408,20 +405,12 @@ async fn test_append_result_higher_term_lease_revoked_before_become_follower() {
 async fn test_handle_append_result_higher_term_persists_hard_state_before_stepping_down() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
 
-    let (internal_event_tx, internal_event_rx) = mpsc::unbounded_channel();
-    let internal_event_rx = Arc::new(std::sync::Mutex::new(internal_event_rx));
-    let rx_for_ordering_check = Arc::clone(&internal_event_rx);
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let mut raft_log = crate::MockRaftLog::new();
     raft_log
         .expect_save_hard_state()
-        .withf(move |s| {
-            assert!(
-                rx_for_ordering_check.lock().unwrap().try_recv().is_err(),
-                "save_hard_state must be called BEFORE BecomeFollower is sent"
-            );
-            s.current_term == 999
-        })
+        .withf(move |s| s.current_term == 999)
         .times(1)
         .returning(|_| Ok(()));
 
@@ -440,14 +429,15 @@ async fn test_handle_append_result_higher_term_persists_hard_state_before_steppi
     let result = state
         .handle_append_result(2, Ok(higher_term_response), &context, &internal_event_tx)
         .await;
+    let transition = &result;
 
-    assert!(result.is_err(), "higher-term AppendResult must return Err");
     assert!(
-        matches!(
-            internal_event_rx.lock().unwrap().try_recv(),
-            Ok(InternalEvent::BecomeFollower(_))
-        ),
-        "higher-term AppendResult must emit BecomeFollower"
+        matches!(result, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "a higher term must make the leader ask to become Follower, got {result:?}"
+    );
+    assert!(
+        matches!(transition, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "must ask the loop to become Follower, got {transition:?}"
     );
     assert_eq!(state.current_term(), 999, "Term should update to 999");
 }
@@ -473,7 +463,7 @@ async fn test_append_result_higher_term_revokes_lease() {
         "precondition: lease must be valid"
     );
 
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let higher_term_response = AppendEntriesResponse {
         node_id: 2,
         term: 999, // higher than leader term=1
@@ -482,14 +472,15 @@ async fn test_append_result_higher_term_revokes_lease() {
     let result = state
         .handle_append_result(2, Ok(higher_term_response), &context, &internal_event_tx)
         .await;
+    let transition = &result;
 
-    assert!(result.is_err(), "higher-term AppendResult must return Err");
     assert!(
-        matches!(
-            internal_event_rx.try_recv(),
-            Ok(InternalEvent::BecomeFollower(_))
-        ),
-        "higher-term AppendResult must emit BecomeFollower"
+        matches!(result, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "a higher term must make the leader ask to become Follower, got {result:?}"
+    );
+    assert!(
+        matches!(transition, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "must ask the loop to become Follower, got {transition:?}"
     );
 
     // Simulate Raft loop processing BecomeFollower.
@@ -575,7 +566,7 @@ async fn test_leader_with_expired_quorum_ack_steps_down_on_higher_term_vote_requ
     std::thread::sleep(std::time::Duration::from_millis(5));
 
     let (resp_tx, _resp_rx) = oneshot::channel();
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let event = InboundEvent::ReceiveVoteRequest(
         VoteRequest {
             term: 999,
@@ -585,12 +576,13 @@ async fn test_leader_with_expired_quorum_ack_steps_down_on_higher_term_vote_requ
         },
         resp_tx,
     );
-    state.handle_inbound_event(event, &context, internal_event_tx).await.unwrap();
+    let transition = state.handle_inbound_event(event, &context, internal_event_tx).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
-    assert!(matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::BecomeFollower(_))
-    ));
+    assert!(
+        matches!(transition, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "must ask the loop to become Follower, got {transition:?}"
+    );
 }
 
 // ============================================================================
@@ -741,4 +733,154 @@ async fn test_leader_pre_vote_with_expired_quorum_ack_reports_inactive() {
     leader_pre_vote(&mut state, &context).await;
 
     assert!(!seen.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+/// A leader that has learned of a higher term must not send AppendEntries as that term's leader
+/// while its step-down is still queued.
+///
+/// Story: A leads term 5. A follower's reply says term 6, so A adopts term 6 and queues
+/// `BecomeFollower`. Before the Raft loop handles that event, A's heartbeat is due; the loop polls
+/// the tick first, and A is still in the leader role. If that tick replicates, it stamps term 6
+/// on AppendEntries (and on any buffered client write) although A never won term 6, while another
+/// node may be winning it. A follower would then see two leaders in term 6 (election safety), and
+/// two different entries could share the same index and term 6 (log matching).
+#[tokio::test(start_paused = true)]
+async fn test_leader_tick_after_higher_term_reply_does_not_replicate_in_the_new_term() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+
+    let sent_terms = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+    let recorder = Arc::clone(&sent_terms);
+    let mut replication_handler = crate::MockReplicationCore::<MockTypeConfig>::new();
+    replication_handler.expect_prepare_batch_requests().returning(
+        move |_payloads, state_snapshot, _leader_snapshot, _metadata, _ctx, _gating| {
+            recorder.lock().unwrap().push(state_snapshot.current_term);
+            Ok(crate::PrepareResult::default())
+        },
+    );
+
+    let mut raft_log = crate::MockRaftLog::new();
+    raft_log.expect_last_entry_id().returning(|| 0);
+    raft_log.expect_flush().returning(|| Ok(()));
+    raft_log.expect_save_hard_state().returning(|_| Ok(()));
+
+    let context = MockBuilder::new(graceful_rx)
+        .with_db_path("/tmp/test_leader_tick_after_higher_term_reply")
+        .with_raft_log(raft_log)
+        .with_replication_handler(replication_handler)
+        .build_context();
+
+    let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
+    state.update_current_term(5);
+    // A quorum answered just now, so the tick's CheckQuorum does not step down on its own.
+    state.last_quorum_contact_ms = now_ms();
+
+    // 1. A reply from term 6: the leader adopts term 6 and queues its step-down.
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+    let reply = AppendEntriesResponse {
+        node_id: 2,
+        term: 6,
+        result: None,
+    };
+    let transition = state.handle_append_result(2, Ok(reply), &context, &internal_event_tx).await;
+    assert_eq!(state.current_term(), 6, "precondition: term 6 adopted");
+    assert!(
+        matches!(transition, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "precondition: the leader asked to step down, and the switch is not applied yet"
+    );
+
+    // 2. The leader object runs its tick before the switch is applied.
+    tokio::time::advance(std::time::Duration::from_millis(
+        context.node_config.raft.replication.rpc_append_entries_clock_in_ms + 1,
+    ))
+    .await;
+    let _ = state.tick(&internal_event_tx, &context).await;
+
+    let sent = sent_terms.lock().unwrap().clone();
+    assert!(
+        !sent.contains(&6),
+        "a node that never won term 6 replicated as its leader; terms sent: {sent:?}"
+    );
+}
+
+/// A CheckQuorum step-down revokes the read lease in the same tick that decides it.
+///
+/// The ReadActor runs on another task and checks the lease on its own. Between the tick that ends
+/// leadership and the Raft loop applying the switch, it must already see the lease as invalid, or
+/// it could serve a lease read from a node that has stopped leading.
+#[tokio::test]
+async fn test_check_quorum_step_down_revokes_lease_before_the_switch_is_applied() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    // CheckQuorum limit = 2 x election_timeout_max = 10 ms.
+    let mut node_config = RaftNodeConfig::default();
+    node_config.raft.replication.rpc_append_entries_clock_in_ms = 1;
+    node_config.raft.election.election_timeout_min = 3;
+    node_config.raft.election.election_timeout_max = 5;
+    let context = MockBuilder::new(graceful_rx)
+        .with_db_path("/tmp/test_check_quorum_step_down_revokes_lease")
+        .with_node_config(node_config)
+        .build_context();
+    let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let lease = Arc::clone(&state.shared_state.read_lease);
+    state.test_update_lease_timestamp();
+    assert!(
+        lease.is_valid(now_ms()),
+        "precondition: lease must be valid"
+    );
+    // No quorum answers for longer than the CheckQuorum limit; the lease (60 s) stays valid.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert!(
+        lease.is_valid(now_ms()),
+        "precondition: lease still valid after the silence"
+    );
+
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+    let transition = state.tick(&internal_event_tx, &context).await.unwrap();
+
+    assert!(
+        matches!(transition, Some(crate::RoleTransition::Follower { .. })),
+        "precondition: CheckQuorum must step down, got {transition:?}"
+    );
+    assert!(
+        !lease.is_valid(now_ms()),
+        "the lease must be revoked when the step-down is decided, not when it is applied"
+    );
+}
+
+/// A leader whose noop does not commit in time steps down and revokes the read lease in the same
+/// tick, for the same reason as the CheckQuorum step-down above.
+#[tokio::test]
+async fn test_noop_timeout_step_down_revokes_lease_before_the_switch_is_applied() {
+    use crate::raft_role::leader_state::PostCommitAction;
+    use crate::raft_role::leader_state::PostCommitEntry;
+
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let context = MockBuilder::new(graceful_rx)
+        .with_db_path("/tmp/test_noop_timeout_step_down_revokes_lease")
+        .build_context();
+    let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
+    let lease = Arc::clone(&state.shared_state.read_lease);
+    state.test_update_lease_timestamp();
+    assert!(
+        lease.is_valid(now_ms()),
+        "precondition: lease must be valid"
+    );
+    state.pending_commit_actions.insert(
+        1,
+        PostCommitEntry {
+            deadline: tokio::time::Instant::now() - std::time::Duration::from_secs(1),
+            action: PostCommitAction::LeaderNoop { term: 1 },
+        },
+    );
+
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+    let transition = state.tick(&internal_event_tx, &context).await.unwrap();
+
+    assert!(
+        matches!(transition, Some(crate::RoleTransition::Follower { .. })),
+        "precondition: an expired noop must step down, got {transition:?}"
+    );
+    assert!(
+        !lease.is_valid(now_ms()),
+        "the lease must be revoked when the step-down is decided, not when it is applied"
+    );
 }
