@@ -5,7 +5,8 @@
 //! | 1    | 3 voters, no loss, seed 42         | all three agree on one leader; messages went through |
 //! | 2    | 3 voters, no loss, seed 42, twice  | both runs take the same steps to the same leader     |
 //! | 3    | 3 voters, no loss, seed 42         | the driver's handles show the leader's term and no-op |
-//! | 4    | 3 voters, loss drawn per seed, [`seeds`] | no seed breaks a rule within 20,000 steps     |
+//! | 4    | 3 voters, loss drawn per seed, [`seeds`] | no seed breaks a rule or panics in 20,000 steps |
+//! | 5    | a task panics between two steps    | the next step reports the panic, once               |
 //!
 //! Every step in these tests also runs every check (see `SimCluster::step`); a broken rule fails
 //! the test.
@@ -65,6 +66,13 @@ async fn step(cluster: &mut SimCluster) {
     }
 }
 
+/// Stops the cluster and fails the test if a node did not stop cleanly.
+async fn stop(cluster: SimCluster) {
+    if let Err(e) = cluster.stop().await {
+        panic!("{e}");
+    }
+}
+
 /// Catches: a cluster on the simulated network that never agrees on a leader, for example
 /// because replies never reach the candidate, heartbeats never reach followers, or simulated
 /// time never moves; and nodes that elect a leader without the simulated network.
@@ -83,7 +91,7 @@ async fn test_driver_three_voters_without_loss_elect_one_leader() {
     }
     let messages = cluster.trace().iter().filter(|s| matches!(s, Step::Message(_))).count();
     let steps = cluster.trace().len();
-    cluster.stop().await;
+    stop(cluster).await;
 
     let leader = agreed.unwrap_or_else(|| panic!("no agreed leader within {MAX_STEPS} steps"));
     assert!((1..=3).contains(&leader.leader_id));
@@ -113,7 +121,7 @@ async fn run_to_leader(
         }
     }
     let trace = cluster.trace().to_vec();
-    cluster.stop().await;
+    stop(cluster).await;
     (trace, agreed)
 }
 
@@ -167,7 +175,7 @@ async fn test_driver_handles_show_what_the_leader_wrote() {
     let hard_state = storage.load_hard_state().unwrap().expect("the leader saved its term");
     let log = storage.log();
     let applied = cluster.state_machine(leader.leader_id).last_applied();
-    cluster.stop().await;
+    stop(cluster).await;
 
     assert_eq!(hard_state.current_term, leader.term);
     assert!(
@@ -199,20 +207,43 @@ async fn test_driver_lossy_seeds_break_no_rule() {
         let loss = loss_rate(seed);
         let mut cluster =
             SimCluster::start(seed, 3, loss, cluster_dir(&format!("lossy-{seed}"))).await;
+        let mut failure = None;
         for _ in 0..STEPS_PER_SEED {
             if let Err(e) = cluster.step().await {
-                failures.push(format!("seed {seed} (loss {loss:.3}): {e}"));
+                failure = Some(e);
                 break;
             }
         }
-        cluster.stop().await;
+        // A node that panicked also fails to stop: report the step that saw the panic, once.
+        let stopped = cluster.stop().await;
+        if let Some(e) = failure.or(stopped.err()) {
+            failures.push(format!("seed {seed} (loss {loss:.3}): {e}"));
+        }
     }
     if !failures.is_empty() {
         panic!(
-            "{} of {} seeds broke a rule:\n{}",
+            "{} of {} seeds failed:\n{}",
             failures.len(),
             seeds.end - seeds.start,
             failures.join("\n")
         );
     }
+}
+
+/// Catches: a panic in a task that the run does not notice. A node's Raft loop runs in a spawned
+/// task, and a panicking task just stops, which breaks no rule; the step must report the panic.
+#[tokio::test(start_paused = true)]
+async fn test_driver_step_after_a_task_panics_reports_it() {
+    let mut cluster = SimCluster::start(42, 3, 0.0, cluster_dir("panic")).await;
+    step(&mut cluster).await;
+
+    let _ = tokio::spawn(async { panic!("injected panic") }).await;
+    let reported = cluster.step().await;
+    let next = cluster.step().await;
+    stop(cluster).await;
+
+    let e = reported.expect_err("the step after the panic fails");
+    assert!(e.starts_with("step 2: "), "{e}");
+    assert!(e.contains("injected panic"), "{e}");
+    assert_eq!(next, Ok(()), "a panic is reported once");
 }
