@@ -8,7 +8,6 @@
 //! holds: the storage, the state machine and the probe of each node.
 //!
 //! Not here yet:
-//! - Running `AllChecks` inside the step loop.
 //! - Faults other than message loss: crashes, power loss, partitions.
 
 use std::path::PathBuf;
@@ -25,6 +24,7 @@ use d_engine_server::LeaderInfo;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
+use crate::all_checks::AllChecks;
 use crate::network::MessageInfo;
 use crate::network::SimNetwork;
 use crate::snapshot::ClusterSnapshot;
@@ -96,9 +96,11 @@ impl SimNode {
 pub struct SimCluster {
     pub net: SimNetwork,
     nodes: Vec<SimNode>,
+    /// Root of every node's data directory; removed by [`Self::stop`].
     dir: PathBuf,
     rng: ChaCha8Rng,
     trace: Vec<Step>,
+    checker: AllChecks,
 }
 
 impl SimCluster {
@@ -141,11 +143,16 @@ impl SimCluster {
             dir,
             rng: ChaCha8Rng::seed_from_u64(seed),
             trace: Vec::new(),
+            checker: AllChecks::new(),
         }
     }
 
-    /// Runs one step and records it.
-    pub async fn step(&mut self) -> Step {
+    /// Runs one step and records it in the trace, so a seed can be replayed. Then runs every check
+    /// on the cluster as the step left it.
+    ///
+    /// # Errors
+    /// The step number and every rule the cluster now breaks.
+    pub async fn step(&mut self) -> Result<(), String> {
         let step = match self.net.deliver_next(&mut self.rng).await {
             Some(message) => {
                 for _ in 0..SETTLE_YIELDS {
@@ -159,7 +166,9 @@ impl SimCluster {
             }
         };
         self.trace.push(step);
-        step
+
+        // Every check starts its error with the step number, so it is not added here.
+        self.checker.check(&self.snapshot())
     }
 
     /// Every step run so far, in order.

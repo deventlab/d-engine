@@ -5,14 +5,64 @@
 //! | 1    | 3 voters, no loss, seed 42         | all three agree on one leader; messages went through |
 //! | 2    | 3 voters, no loss, seed 42, twice  | both runs take the same steps to the same leader     |
 //! | 3    | 3 voters, no loss, seed 42         | the driver's handles show the leader's term and no-op |
+//! | 4    | 3 voters, loss drawn per seed, [`seeds`] | no seed breaks a rule within 20,000 steps     |
+//!
+//! Every step in these tests also runs every check (see `SimCluster::step`); a broken rule fails
+//! the test.
+
+use rand::Rng;
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
 
 use crate::driver::SimCluster;
 use crate::driver::Step;
 
 const MAX_STEPS: usize = 50_000;
 
+/// The highest share of messages a run loses. Across 800 runs, bugs showed at every rate from
+/// 0 to 30%, more often at higher rates; rates above 30% are untested.
+const MAX_LOSS_RATE: f64 = 0.3;
+
+/// How many seeds a run covers when `DST_SEEDS` is not set.
+const DEFAULT_SEED_COUNT: u64 = 100;
+
+fn loss_rate(seed: u64) -> f64 {
+    ChaCha8Rng::seed_from_u64(seed).random_range(0.0..=MAX_LOSS_RATE)
+}
+
+/// The seeds this run covers, one simulated run each: `DST_SEED_START` and the `DST_SEEDS - 1`
+/// seeds after it. Without either variable the run covers seeds 1 to 100, the same on every run.
+/// The nightly job sets both, so each night tries seeds no earlier night has tried.
+///
+/// # Panics
+/// If a variable is set but is not a `u64`: a typo must not quietly fall back to the default.
+fn seeds() -> std::ops::Range<u64> {
+    let start = env_u64("DST_SEED_START").unwrap_or(1);
+    let count = env_u64("DST_SEEDS").unwrap_or(DEFAULT_SEED_COUNT);
+    start..start.checked_add(count).expect("the seed range fits in u64")
+}
+
+/// The variable `name` as a `u64`, or `None` if it is not set.
+fn env_u64(name: &str) -> Option<u64> {
+    match std::env::var(name) {
+        Ok(value) => {
+            Some(value.parse().unwrap_or_else(|e| panic!("{name}={value:?} is not a u64: {e}")))
+        }
+        Err(std::env::VarError::NotPresent) => None,
+        Err(e) => panic!("{name} is not valid unicode: {e}"),
+    }
+}
+
 fn cluster_dir(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("d-engine-dst-{}-{name}", std::process::id()))
+}
+
+/// Runs one step and fails the test if the cluster breaks any check. Panics with `{}` rather
+/// than `unwrap()`, which would print the error with `{:?}` and put every broken rule on one line.
+async fn step(cluster: &mut SimCluster) {
+    if let Err(e) = cluster.step().await {
+        panic!("{e}");
+    }
 }
 
 /// Catches: a cluster on the simulated network that never agrees on a leader, for example
@@ -24,7 +74,7 @@ async fn test_driver_three_voters_without_loss_elect_one_leader() {
 
     let mut agreed = None;
     for _ in 0..MAX_STEPS {
-        cluster.step().await;
+        step(&mut cluster).await;
         let leaders = cluster.leaders();
         if leaders[0].is_some() && leaders.iter().all(|l| *l == leaders[0]) {
             agreed = leaders[0];
@@ -55,7 +105,7 @@ async fn run_to_leader(
     let mut cluster = SimCluster::start(seed, 3, 0.0, cluster_dir(name)).await;
     let mut agreed = None;
     for _ in 0..MAX_STEPS {
-        cluster.step().await;
+        step(&mut cluster).await;
         let leaders = cluster.leaders();
         if leaders[0].is_some() && leaders.iter().all(|l| *l == leaders[0]) {
             agreed = leaders[0];
@@ -97,7 +147,7 @@ async fn test_driver_handles_show_what_the_leader_wrote() {
     let mut cluster = SimCluster::start(42, 3, 0.0, cluster_dir("handles")).await;
     let mut agreed = None;
     for _ in 0..MAX_STEPS {
-        cluster.step().await;
+        step(&mut cluster).await;
         let leaders = cluster.leaders();
         if leaders[0].is_some() && leaders.iter().all(|l| *l == leaders[0]) {
             agreed = leaders[0];
@@ -110,7 +160,7 @@ async fn test_driver_handles_show_what_the_leader_wrote() {
         if cluster.state_machine(leader.leader_id).last_applied().index > 0 {
             break;
         }
-        cluster.step().await;
+        step(&mut cluster).await;
     }
 
     let storage = cluster.storage(leader.leader_id);
@@ -128,4 +178,41 @@ async fn test_driver_handles_show_what_the_leader_wrote() {
         applied.term, leader.term,
         "the leader applied its own no-op"
     );
+}
+
+/// How many steps each seed runs in [`test_driver_lossy_seeds_break_no_rule`].
+const STEPS_PER_SEED: usize = 20_000;
+
+/// Catches: any rule broken at any step, on any of many seeds that each lose their own share of
+/// messages; for example a follower that rewrites the vote it cast once it hears from the winner
+/// of a split vote. One seed rarely finds such a bug, so the test runs every seed in [`seeds`],
+/// keeps going after a failure, and reports every failed seed at the end.
+///
+/// A seed decides the whole run, its loss rate included. To replay a failed seed alone, run
+/// this test with `DST_SEED_START=<seed> DST_SEEDS=1`.
+#[tokio::test(start_paused = true)]
+async fn test_driver_lossy_seeds_break_no_rule() {
+    let seeds = seeds();
+    println!("seeds {seeds:?}");
+    let mut failures = Vec::new();
+    for seed in seeds.clone() {
+        let loss = loss_rate(seed);
+        let mut cluster =
+            SimCluster::start(seed, 3, loss, cluster_dir(&format!("lossy-{seed}"))).await;
+        for _ in 0..STEPS_PER_SEED {
+            if let Err(e) = cluster.step().await {
+                failures.push(format!("seed {seed} (loss {loss:.3}): {e}"));
+                break;
+            }
+        }
+        cluster.stop().await;
+    }
+    if !failures.is_empty() {
+        panic!(
+            "{} of {} seeds broke a rule:\n{}",
+            failures.len(),
+            seeds.end - seeds.start,
+            failures.join("\n")
+        );
+    }
 }
