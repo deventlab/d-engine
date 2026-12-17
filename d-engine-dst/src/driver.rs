@@ -27,6 +27,7 @@ use rand_chacha::ChaCha8Rng;
 use crate::all_checks::AllChecks;
 use crate::network::MessageInfo;
 use crate::network::SimNetwork;
+use crate::panics;
 use crate::snapshot::ClusterSnapshot;
 use crate::snapshot::LogEntryView;
 use crate::snapshot::NodeView;
@@ -101,18 +102,31 @@ pub struct SimCluster {
     rng: ChaCha8Rng,
     trace: Vec<Step>,
     checker: AllChecks,
+    /// How many panics in the process [`step`](Self::step) has already reported or that came
+    /// before this cluster started.
+    panics_seen: usize,
 }
 
 impl SimCluster {
     /// Starts voters `1..=voters` under `dir`, which must not exist yet. Snapshots are off:
     /// they are not simulated (#502).
+    ///
+    /// # Panics
+    /// If debug assertions are off: the engine's `debug_assert!`s are checks the simulation
+    /// relies on. For speed, use a profile with `opt-level = 3` and `debug-assertions = true`.
     pub async fn start(
         seed: u64,
         voters: u32,
         loss_rate: f64,
         dir: PathBuf,
     ) -> Self {
+        assert!(
+            cfg!(debug_assertions),
+            "the simulation needs debug assertions on"
+        );
         assert!(!dir.exists(), "{} already exists", dir.display());
+        panics::record();
+        let panics_seen = panics::count();
         let net = SimNetwork::with_loss_rate(loss_rate);
         let mut nodes = Vec::new();
         for id in 1..=voters {
@@ -144,6 +158,7 @@ impl SimCluster {
             rng: ChaCha8Rng::seed_from_u64(seed),
             trace: Vec::new(),
             checker: AllChecks::new(),
+            panics_seen,
         }
     }
 
@@ -151,7 +166,8 @@ impl SimCluster {
     /// on the cluster as the step left it.
     ///
     /// # Errors
-    /// The step number and every rule the cluster now breaks.
+    /// The step number and every panic since the last step, on any thread; or else every rule
+    /// the cluster now breaks.
     pub async fn step(&mut self) -> Result<(), String> {
         let step = match self.net.deliver_next(&mut self.rng).await {
             Some(message) => {
@@ -166,6 +182,13 @@ impl SimCluster {
             }
         };
         self.trace.push(step);
+
+        // A node whose task panicked just stops, which breaks no rule: report the panic itself.
+        let panics = panics::since(self.panics_seen);
+        if !panics.is_empty() {
+            self.panics_seen += panics.len();
+            return Err(format!("step {}: {}", self.trace.len(), panics.join("\n")));
+        }
 
         // Every check starts its error with the step number, so it is not added here.
         self.checker.check(&self.snapshot())
@@ -206,11 +229,23 @@ impl SimCluster {
     }
 
     /// Stops every node and removes the cluster's directory.
-    pub async fn stop(self) {
-        for node in &self.nodes {
-            node.engine.stop().await.expect("stop node");
+    ///
+    /// # Errors
+    /// Every node that did not stop cleanly, for example because its task panicked. The other
+    /// nodes are still stopped and the directory is still removed.
+    pub async fn stop(self) -> Result<(), String> {
+        let mut errors = Vec::new();
+        for (id, node) in (1..).zip(&self.nodes) {
+            if let Err(e) = node.engine.stop().await {
+                errors.push(format!("node {id} did not stop cleanly: {e}"));
+            }
         }
         let _ = std::fs::remove_dir_all(&self.dir);
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("\n"))
+        }
     }
 }
 
