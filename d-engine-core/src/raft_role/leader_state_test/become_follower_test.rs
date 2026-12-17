@@ -735,16 +735,16 @@ async fn test_leader_pre_vote_with_expired_quorum_ack_reports_inactive() {
     assert!(!seen.load(std::sync::atomic::Ordering::SeqCst));
 }
 
-/// A leader that has learned of a higher term must not send AppendEntries as that term's leader
-/// while its step-down is still queued.
+/// A leader that has learned of a higher term must not send anything as that term's leader.
 ///
-/// Story: A leads term 5. A follower's reply says term 6, so A adopts term 6 and queues
-/// `BecomeFollower`. Before the Raft loop handles that event, A's heartbeat is due; the loop polls
-/// the tick first, and A is still in the leader role. If that tick replicates, it stamps term 6
-/// on AppendEntries (and on any buffered client write) although A never won term 6, while another
-/// node may be winning it. A follower would then see two leaders in term 6 (election safety), and
-/// two different entries could share the same index and term 6 (log matching).
+/// Story: A leads term 5. A follower's reply says term 6, so A adopts term 6 and asks to step
+/// down. The Raft loop switches roles at once, so A's leader object never runs again. If some
+/// future change let it run (here: its tick), it would stamp term 6 on AppendEntries and on any
+/// buffered client write although A never won term 6, while another node may be winning it. A
+/// debug build stops before anything is sent.
+#[cfg(debug_assertions)]
 #[tokio::test(start_paused = true)]
+#[should_panic(expected = "acting after the node moved on")]
 async fn test_leader_tick_after_higher_term_reply_does_not_replicate_in_the_new_term() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
 
@@ -794,12 +794,6 @@ async fn test_leader_tick_after_higher_term_reply_does_not_replicate_in_the_new_
     ))
     .await;
     let _ = state.tick(&internal_event_tx, &context).await;
-
-    let sent = sent_terms.lock().unwrap().clone();
-    assert!(
-        !sent.contains(&6),
-        "a node that never won term 6 replicated as its leader; terms sent: {sent:?}"
-    );
 }
 
 /// A CheckQuorum step-down revokes the read lease in the same tick that decides it.
@@ -883,4 +877,90 @@ async fn test_noop_timeout_step_down_revokes_lease_before_the_switch_is_applied(
         !lease.is_valid(now_ms()),
         "the lease must be revoked when the step-down is decided, not when it is applied"
     );
+}
+
+// ============================================================================
+// A leader acts only in the term it won (#517)
+//
+// Every place where the leader acts as leader takes its term from the term it won, and checks
+// that the node has not moved on. A stale leader cannot be reached in a running node (the role
+// switch happens at once), so each test builds one directly: a leader of term 5 whose node is
+// told term 6. Each place must stop a debug build before it acts.
+// ============================================================================
+
+/// A leader of term 5 whose node has already moved on to term 6.
+fn stale_leader(context: &crate::RaftContext<MockTypeConfig>) -> LeaderState<MockTypeConfig> {
+    let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
+    state.update_current_term(5);
+    state.shared_state_mut().update_current_term(6);
+    state
+}
+
+/// Starting the noop would write a term-6 entry from a leader of term 5.
+#[cfg(debug_assertions)]
+#[tokio::test]
+#[should_panic(expected = "acting after the node moved on")]
+async fn test_stale_leader_does_not_start_a_noop() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let context = MockBuilder::new(graceful_rx)
+        .with_db_path("/tmp/test_stale_leader_does_not_start_a_noop")
+        .build_context();
+    let mut state = stale_leader(&context);
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+
+    let _ = state.initiate_noop_commit(&context, &internal_event_tx).await;
+}
+
+/// Renewing the read lease would let a leader of term 5 serve lease reads in term 6.
+#[cfg(debug_assertions)]
+#[tokio::test]
+#[should_panic(expected = "acting after the node moved on")]
+async fn test_stale_leader_does_not_renew_its_read_lease() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let context = MockBuilder::new(graceful_rx)
+        .with_db_path("/tmp/test_stale_leader_does_not_renew_its_read_lease")
+        .build_context();
+    let mut state = stale_leader(&context);
+    // The noop is applied, so the renewal is not skipped before it reaches the lease.
+    state.noop_log_id = Some(1);
+
+    state.update_lease_timestamp(now_ms(), 60_000, 1);
+}
+
+/// Handling a replication reply would count an acknowledgement for a term this leader never led.
+#[cfg(debug_assertions)]
+#[tokio::test]
+#[should_panic(expected = "acting after the node moved on")]
+async fn test_stale_leader_does_not_handle_a_replication_reply() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let context = MockBuilder::new(graceful_rx)
+        .with_db_path("/tmp/test_stale_leader_does_not_handle_a_replication_reply")
+        .build_context();
+    let mut state = stale_leader(&context);
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+    let reply = AppendEntriesResponse {
+        node_id: 2,
+        term: 6,
+        result: None,
+    };
+
+    let _ = state.handle_append_result(2, Ok(reply), &context, &internal_event_tx).await;
+}
+
+/// The node's term going back below the term its leader won means the saved term is wrong. This
+/// is checked in every build, not only in debug builds: acting on a term that went back could
+/// repeat a term already used.
+#[tokio::test]
+#[should_panic(expected = "term went back")]
+async fn test_leader_stops_when_the_term_goes_back() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let context = MockBuilder::new(graceful_rx)
+        .with_db_path("/tmp/test_leader_stops_when_the_term_goes_back")
+        .build_context();
+    let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
+    state.update_current_term(5);
+    state.shared_state_mut().update_current_term(4);
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+
+    let _ = state.initiate_noop_commit(&context, &internal_event_tx).await;
 }

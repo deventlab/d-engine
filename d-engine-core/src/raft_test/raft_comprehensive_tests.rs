@@ -3693,7 +3693,11 @@ mod role_transition_takes_effect_at_once {
 
         let _ = raft.handle_tick().await;
 
-        assert_eq!(role_name(&raft), "Candidate", "precondition: the election started");
+        assert_eq!(
+            role_name(&raft),
+            "Candidate",
+            "precondition: the election started"
+        );
         assert_eq!(
             raft.role.state().shared_state().current_leader(),
             None,
@@ -3710,7 +3714,11 @@ mod role_transition_takes_effect_at_once {
 
         let _ = raft.handle_tick().await;
 
-        assert_eq!(role_name(&raft), "Leader", "precondition: the election was won");
+        assert_eq!(
+            role_name(&raft),
+            "Leader",
+            "precondition: the election was won"
+        );
         assert_eq!(
             raft.role.state().shared_state().current_leader(),
             Some(SELF_ID),

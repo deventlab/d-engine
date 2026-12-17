@@ -332,6 +332,15 @@ impl Drop for SnapshotPushReport {
     }
 }
 
+/// The term this node won as leader. Only built when a candidate becomes leader.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ElectedTerm(u64);
+impl ElectedTerm {
+    pub(super) fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// Leader node's state in Raft consensus algorithm.
 ///
 /// This structure maintains all state that should be persisted on leader crashes,
@@ -343,6 +352,9 @@ pub struct LeaderState<T: TypeConfig> {
     // -- Core Raft Leader State --
     /// Shared cluster state with lock protection
     pub shared_state: SharedState,
+
+    /// The term this node won as leader; never changes while this leader exists.
+    elected_term: ElectedTerm,
 
     /// === Volatile State ===
     /// For each server (node_id), index of the next log entry to send to that server
@@ -645,6 +657,16 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
             self.peer_metrics(node_id).match_index.set(new_match_id as f64);
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn update_current_term(
+        &mut self,
+        term: u64,
+    ) {
+        // Tests use this to say "this node leads term `term`".
+        self.shared_state_mut().update_current_term(term);
+        self.elected_term = ElectedTerm(term);
     }
 
     fn match_index(
@@ -1501,7 +1523,7 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
         ctx: &RaftContext<T>,
         internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
     ) -> Result<Option<RoleTransition>> {
-        let leader_term = self.current_term();
+        let elected_term = self.elected_term().get();
 
         let response = match result {
             Err(Error::System(SystemError::Network(NetworkError::ResponseChannelClosed))) => {
@@ -1533,10 +1555,10 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
         };
 
         // Skip stale responses from earlier terms.
-        if response.term < leader_term {
+        if response.term < elected_term {
             debug!(
                 "Ignoring stale AppendResult from peer {} (term {} < {})",
-                follower_id, response.term, leader_term
+                follower_id, response.term, elected_term
             );
             return Ok(None);
         }
@@ -1551,7 +1573,7 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
         );
 
         // Higher term: step down immediately.
-        if response.term > leader_term {
+        if response.term > elected_term {
             warn!(
                 "HigherTerm {} from peer {} — stepping down",
                 response.term, follower_id
@@ -1571,7 +1593,7 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
         let peer_update = match response.result {
             Some(append_entries_response::Result::Success(success)) => ctx
                 .replication_handler()
-                .handle_success_response(follower_id, response.term, success, leader_term)?,
+                .handle_success_response(follower_id, response.term, success, elected_term)?,
             Some(append_entries_response::Result::Conflict(conflict)) => {
                 let current_next_index = self.next_index.get(&follower_id).copied().unwrap_or(1);
                 let update = ctx.replication_handler().handle_conflict_response(
@@ -1589,7 +1611,7 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
                 update?
             }
             Some(append_entries_response::Result::HigherTerm(term)) => {
-                if term > leader_term {
+                if term > elected_term {
                     self.commit_hard_state(ctx, Some(term), None)?;
 
                     self.drain_pending_writes_with_error(ErrorCode::TermOutdated);
@@ -2008,6 +2030,23 @@ fn record_rtt_sample(
 }
 
 impl<T: TypeConfig> LeaderState<T> {
+    /// The term this leader may act in.
+    fn elected_term(&self) -> ElectedTerm {
+        let current = self.current_term();
+        let elected_term = self.elected_term.get();
+        assert!(
+            current >= elected_term,
+            "term went back from {} to {current}: the saved term is wrong",
+            elected_term
+        );
+        debug_assert_eq!(
+            current, elected_term,
+            "leader of term {} acting after the node moved on to term {}",
+            elected_term, current
+        );
+        self.elected_term
+    }
+
     // ---- Per-follower ReplicationWorker management ----------------------------------------
 
     /// Spawn a long-running replication worker task for the given peer.
@@ -2492,7 +2531,7 @@ impl<T: TypeConfig> LeaderState<T> {
         ctx: &RaftContext<T>,
         internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
     ) -> Result<()> {
-        let term = self.current_term();
+        let term = self.elected_term().get();
         let deadline = Instant::now()
             + Duration::from_millis(
                 ctx.node_config.raft.membership.verify_leadership_persistent_timeout.as_millis()
@@ -2693,7 +2732,7 @@ impl<T: TypeConfig> LeaderState<T> {
     /// The fun will retrieve current state snapshot
     pub fn state_snapshot(&self) -> StateSnapshot {
         StateSnapshot {
-            current_term: self.current_term(),
+            current_term: self.elected_term().get(),
             voted_for: None,
             commit_index: self.commit_index(),
             role: Leader as i32,
@@ -3343,13 +3382,16 @@ impl<T: TypeConfig> LeaderState<T> {
 
         let batch_size = node_config.raft.batching.max_batch_size;
 
+        let shared_state = SharedState::new(node_id, None, None);
+
         LeaderState {
             cluster_metadata: ClusterMetadata {
                 single_voter: false,
                 total_voters: 0,
                 replication_targets: vec![],
             },
-            shared_state: SharedState::new(node_id, None, None),
+            elected_term: ElectedTerm(shared_state.current_term()),
+            shared_state,
             quorum_ack_deadline_ms: 0,
             last_quorum_contact_ms: now_ms(),
             peer_ack_send_ts: HashMap::new(),
@@ -3683,7 +3725,7 @@ impl<T: TypeConfig> LeaderState<T> {
                     }
                     self.snapshot_push_seq += 1;
                     let push = SnapshotPushId {
-                        term: self.current_term(),
+                        term: self.elected_term().get(),
                         seq: self.snapshot_push_seq,
                     };
                     self.send_to_worker_or_spawn(
@@ -3836,6 +3878,9 @@ impl<T: TypeConfig> LeaderState<T> {
     /// Uses a monotonic `Instant` so NTP clock adjustments cannot extend the lease.
     /// Returns true iff this leader holds a valid quorum-backed lease.
     /// Uses a single atomic load (~4 ns) — no mutex, no lock contention.
+    ///
+    /// Checked against the node's current term, not the term this leader won: once the node
+    /// knows a newer term, the lease it renewed as leader must stop serving reads.
     pub fn is_lease_valid(&self) -> bool {
         self.shared_state.read_lease.is_valid_for_leader(self.current_term(), now_ms())
     }
@@ -4014,7 +4059,7 @@ impl<T: TypeConfig> LeaderState<T> {
             _ => return,
         }
 
-        self.shared_state.read_lease.renew(self.current_term(), deadline);
+        self.shared_state.read_lease.renew(self.elected_term().get(), deadline);
     }
 
     /// Unified write + linearizable read: single RPC for both (2*RTT → 1*RTT).
@@ -4391,6 +4436,7 @@ impl<T: TypeConfig> From<&CandidateState<T>> for LeaderState<T> {
         let shared_state = candidate.shared_state.clone();
 
         Self {
+            elected_term: ElectedTerm(shared_state.current_term()),
             shared_state,
             quorum_ack_deadline_ms: 0,
             last_quorum_contact_ms: now_ms(),
