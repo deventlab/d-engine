@@ -385,10 +385,14 @@ impl MockBuilder {
         let event_tx = raft.event_sender();
         let cmd_tx = raft.cmd_sender();
         let node_config = node_config_option.unwrap_or_else(|| {
-            RaftNodeConfig::new()
+            let mut config = RaftNodeConfig::new()
                 .expect("Should succeed to init RaftNodeConfig")
                 .validate()
-                .expect("Should succeed to validate RaftNodeConfig")
+                .expect("Should succeed to validate RaftNodeConfig");
+            // This builder binds the listen address; the default one is the same for every test
+            // and collides when tests run in parallel.
+            config.cluster.listen_address = crate::test_utils::free_listen_address();
+            config
         });
         let membership = raft.ctx.membership.clone();
         let transport = raft.ctx.transport().clone();

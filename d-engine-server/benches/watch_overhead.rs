@@ -79,11 +79,13 @@ async fn create_embedded_engine()
 
     // Create config with watch enabled
     let config_path = temp_dir.path().join("d-engine.toml");
-    let port = 50000 + (std::process::id() % 10000);
+    // Let the operating system pick a free port: a fixed or process-id-derived port can already
+    // be held by another process, and every engine this bench starts needs its own.
+    let listen_address = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     let config_content = format!(
         r#"
 [cluster]
-listen_address = "127.0.0.1:{port}"
+listen_address = "{listen_address}"
 data_dir = "{}"
 single_node = true
 
