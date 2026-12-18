@@ -1144,3 +1144,80 @@ async fn test_commit_hard_state_saves_again_after_a_failed_save() {
         "the second commit must try to save again and report its failure, not succeed silently"
     );
 }
+
+// ============================================================================
+// A node's term never goes back (P1-1, #517)
+//
+// Every term change goes through `commit_hard_state`. A lower term there means a caller passed a
+// stale term: saving it would let the node vote or lead again in a term it already used. It must
+// stop before anything is written, in every build and in every role.
+// ============================================================================
+
+/// A raft log that fails the test if anything is saved: the check must come before the save.
+fn raft_log_that_must_not_save() -> MockRaftLog {
+    let mut raft_log = MockRaftLog::new();
+    raft_log.expect_save_hard_state().times(0);
+    raft_log
+}
+
+/// A follower in term 5 asked to save term 4 stops before saving it.
+#[tokio::test]
+#[should_panic(expected = "term must not go back")]
+async fn test_follower_refuses_to_save_a_lower_term() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let context = MockBuilder::new(graceful_rx)
+        .with_raft_log(raft_log_that_must_not_save())
+        .build_context();
+    let mut node = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    node.update_current_term(5);
+
+    let _ = node.commit_hard_state(&context, Some(4), None);
+}
+
+/// A candidate in term 5 asked to save term 4, with a vote, stops before saving either.
+#[tokio::test]
+#[should_panic(expected = "term must not go back")]
+async fn test_candidate_refuses_to_save_a_lower_term_with_a_vote() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let context = MockBuilder::new(graceful_rx)
+        .with_raft_log(raft_log_that_must_not_save())
+        .build_context();
+    let mut node = CandidateState::<MockTypeConfig>::new(1, context.node_config.clone());
+    node.update_current_term(5);
+
+    let _ = node.commit_hard_state(&context, Some(4), Some(vote_for(2, 4)));
+}
+
+/// A learner in term 5 asked to save term 4 stops before saving it.
+#[tokio::test]
+#[should_panic(expected = "term must not go back")]
+async fn test_learner_refuses_to_save_a_lower_term() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let context = MockBuilder::new(graceful_rx)
+        .with_raft_log(raft_log_that_must_not_save())
+        .build_context();
+    let mut node = crate::raft_role::learner_state::LearnerState::<MockTypeConfig>::new(
+        1,
+        context.node_config.clone(),
+    );
+    node.update_current_term(5);
+
+    let _ = node.commit_hard_state(&context, Some(4), None);
+}
+
+/// A leader in term 5 asked to save term 4 stops before saving it, before it would act again.
+#[tokio::test]
+#[should_panic(expected = "term must not go back")]
+async fn test_leader_refuses_to_save_a_lower_term() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let context = MockBuilder::new(graceful_rx)
+        .with_raft_log(raft_log_that_must_not_save())
+        .build_context();
+    let mut node = crate::raft_role::leader_state::LeaderState::<MockTypeConfig>::new(
+        1,
+        context.node_config.clone(),
+    );
+    node.update_current_term(5);
+
+    let _ = node.commit_hard_state(&context, Some(4), None);
+}

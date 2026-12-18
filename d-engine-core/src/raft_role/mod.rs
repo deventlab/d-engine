@@ -236,12 +236,19 @@ impl SharedState {
         if let Some(t) = term
             && t != next.current_term
         {
+            // A node's term only moves forward. A lower term here means a caller passed a stale
+            // term; saving it would let this node vote or lead again in a term it already used.
+            // Stop before anything is written, in every build (#517).
+            assert!(
+                t > next.current_term,
+                "term must not go back: current {}, asked to save {}",
+                next.current_term,
+                t
+            );
             // Raft §5.1: a new term starts with `votedFor = null`. A vote cast in an older
             // term must not outlive the term change, or it blocks a legitimate vote request
             // in the new term. A vote supplied by the caller is applied below.
-            if t > next.current_term {
-                next.voted_for = None;
-            }
+            next.voted_for = None;
             next.current_term = t;
             changed = true;
         }
