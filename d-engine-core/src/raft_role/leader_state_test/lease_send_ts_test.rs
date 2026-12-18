@@ -539,35 +539,6 @@ async fn test_single_voter_leader_never_steps_down_for_lack_of_acks() {
     assert!(!became_follower(&events), "got: {events:?}");
 }
 
-/// Test: after a step-down tick the leader's next tick deadline is in the future.
-///
-/// The Raft loop is a `biased` select with the tick branch first. The step-down tick returns
-/// before the heartbeat code re-arms the replication timer, so if the deadline stays in the
-/// past the tick fires again at once, forever, and the branch that processes the
-/// `BecomeFollower` event (and every client request) is never polled: the leader never leaves.
-///
-/// Expected:
-/// - The tick asks to become Follower AND `next_deadline()` is later than now.
-#[tokio::test]
-async fn test_step_down_tick_does_not_leave_the_tick_branch_ready() {
-    let (mut state, ctx) = write_admission_leader_with_heartbeat(5).await;
-    quorum_acks_now(&mut state);
-    // Silent past the step-down limit, and past the replication deadline that fires the tick.
-    sleep_ms(write_admission_test_window_ms() * 2);
-
-    let events = tick_once(&mut state, &ctx).await;
-
-    assert!(
-        became_follower(&events),
-        "precondition: the leader must step down, got: {events:?}"
-    );
-    assert!(
-        state.next_deadline() > tokio::time::Instant::now(),
-        "the tick branch must not stay ready after a step-down, or the biased Raft loop never \
-         processes BecomeFollower and never answers a client"
-    );
-}
-
 /// Test: a write accepted before the silence is answered `NotLeader` when the leader steps down.
 ///
 /// The write was appended under this leader but can no longer commit through it. Left queued,

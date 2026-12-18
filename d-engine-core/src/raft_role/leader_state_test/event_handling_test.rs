@@ -414,6 +414,65 @@ async fn test_handle_append_entries_step_down_on_higher_term() {
     assert!(resp_rx.await.is_err());
 }
 
+/// Leader A (term 10) hears AppendEntries from node 7 in term 11 and steps down.
+///
+/// The loop names node 7 as leader as soon as the call returns. If term 11 were saved
+/// only later, when the follower replays the request, A would for a while report
+/// "leader is 7" while its own term is still 10, and a crash in between would leave
+/// term 10 on disk. So term 11 must be on disk before the call returns, as on every
+/// other step-down on a higher term.
+#[tokio::test]
+async fn test_handle_append_entries_higher_term_saves_term_before_stepping_down() {
+    let my_term = 10;
+    let request_term = my_term + 1;
+    let new_leader_id = 7;
+
+    let mut raft_log = MockRaftLog::new();
+    raft_log
+        .expect_save_hard_state()
+        .withf(move |s| s.current_term == request_term && s.voted_for.is_none())
+        .times(1)
+        .returning(|_| Ok(()));
+
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let context = MockBuilder::new(graceful_rx)
+        .with_db_path("/tmp/test_handle_append_entries_higher_term_saves_term_before_stepping_down")
+        .with_raft_log(raft_log)
+        .build_context();
+    let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
+    state.shared_state_mut().update_current_term(my_term);
+
+    let append_entries_request = AppendEntriesRequest {
+        term: request_term,
+        leader_id: new_leader_id,
+        prev_log_index: 0,
+        prev_log_term: 1,
+        entries: vec![],
+        leader_commit_index: 0,
+    };
+    let (resp_tx, _resp_rx) = oneshot::channel();
+    let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+
+    let transition = state.handle_inbound_event(inbound_event, &context, internal_event_tx).await;
+
+    assert!(
+        matches!(
+            transition,
+            Ok(Some(crate::RoleTransition::Follower {
+                leader_id: Some(7),
+                replay: Some(_),
+            }))
+        ),
+        "must ask the loop to follow node 7, got {transition:?}"
+    );
+    assert_eq!(
+        state.current_term(),
+        request_term,
+        "term 11 must be adopted before the loop names node 7 as leader"
+    );
+}
+
 // ============================================================================
 // Client Request Event Tests
 // ============================================================================

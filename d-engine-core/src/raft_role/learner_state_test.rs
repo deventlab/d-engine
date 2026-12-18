@@ -1341,8 +1341,8 @@ async fn test_join_cluster_succeeds_large_cluster() {
 /// - Membership shows node has been promoted to Follower role
 ///
 /// Expected:
-/// - Sends BecomeFollower event
-/// - handle_inbound_event returns Ok()
+/// - Asks the loop to become Follower, with no message to replay
+/// - This learner knows no leader yet, so the promotion names none
 ///
 /// This validates learner promotion mechanism.
 ///
@@ -1375,11 +1375,55 @@ async fn test_learner_promotion_on_membership_applied() {
 
     match result {
         Ok(Some(crate::RoleTransition::Follower { leader_id, replay })) => {
-            assert_eq!(leader_id, None, "Should not specify leader on promotion");
+            assert_eq!(
+                leader_id, None,
+                "a learner that knows no leader promotes without one"
+            );
             assert!(replay.is_none(), "a promotion has no message to hand over");
         }
         other => panic!("Expected the learner to ask to become Follower, got: {other:?}"),
     }
+}
+
+/// Learner 3 follows leader 1. A config change promotes it to voter.
+///
+/// Promotion does not change the term, so leader 1 still leads. The new follower must
+/// keep pointing at it: if it forgot, it would answer clients "no leader known" until
+/// the next AppendEntries, even though the cluster has a healthy leader.
+#[tokio::test]
+async fn test_learner_promotion_keeps_the_leader_it_follows() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
+
+    let mut mock_membership = MockMembership::<MockTypeConfig>::new();
+    let promoted_node = NodeMeta {
+        id: 3,
+        address: "127.0.0.1:8003".to_string(),
+        role: NodeRole::Follower as i32,
+        status: NodeStatus::Active as i32,
+    };
+    mock_membership
+        .expect_retrieve_node_meta()
+        .with(eq(3))
+        .times(1)
+        .return_once(move |_| Some(promoted_node));
+    context.membership = Arc::new(mock_membership);
+
+    let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone());
+    state.shared_state().set_current_leader(1);
+
+    let result = state.handle_membership_applied(&context).await;
+
+    assert!(
+        matches!(
+            result,
+            Ok(Some(crate::RoleTransition::Follower {
+                leader_id: Some(1),
+                replay: None,
+            }))
+        ),
+        "the promoted follower must keep following leader 1, got {result:?}"
+    );
 }
 
 /// Test: LearnerState remains Learner on MembershipApplied

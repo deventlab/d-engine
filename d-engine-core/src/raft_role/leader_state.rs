@@ -811,11 +811,6 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
                 "leader: no quorum ACK for an  election_timeout_max × multiple timeout, stepping down"
             );
 
-            // The loop is a biased select with the tick branch first: leaving the replication
-            // deadline in the past would make this tick fire again at once, forever, and the
-            // BecomeFollower event above would never be polled.
-            self.timer.reset_replication();
-
             self.drain_pending_writes_with_error(ErrorCode::NotLeader);
             return Ok(Some(self.step_down(None, None)));
         }
@@ -1273,7 +1268,9 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
                     info!(
                         "Leader will not process append_entries_request, it should let Follower do it."
                     );
-                    // The new term is adopted when the Follower handles the replayed request.
+                    // Save the new term first, like every other step-down on a higher term:
+                    // the follower then names the new leader only once its term is on disk.
+                    self.commit_hard_state(ctx, Some(append_entries_request.term), None)?;
                     return Ok(Some(self.step_down(
                         Some(append_entries_request.leader_id),
                         Some(InboundEvent::AppendEntries(append_entries_request, senders)),

@@ -459,7 +459,8 @@ impl<T: TypeConfig> RaftRoleState for LearnerState<T> {
 
                 // Transition to Follower role
                 return Ok(Some(RoleTransition::Follower {
-                    leader_id: None,
+                    // Promotion keeps the term, so the leader this learner follows still leads.
+                    leader_id: self.shared_state().current_leader(),
                     replay: None,
                 }));
             } else {
