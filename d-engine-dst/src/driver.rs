@@ -21,6 +21,7 @@ use d_engine_proto::common::NodeStatus;
 use d_engine_proto::server::cluster::NodeMeta;
 use d_engine_server::EmbeddedEngine;
 use d_engine_server::LeaderInfo;
+use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
@@ -43,6 +44,11 @@ use crate::storage::MemStorageEngine;
 /// step ends only after the node it reached has written to disk and sent its reply, however slow
 /// the machine is.
 const STEP_TICK: Duration = Duration::from_millis(1);
+
+/// The range each seed draws its client timeout from, in milliseconds. The short end times out
+/// before a write can commit, so many writes end with an unknown outcome; the long end outlasts
+/// a whole leader change, so a write can wait through one.
+const CLIENT_TIMEOUT_MS: std::ops::RangeInclusive<u64> = 10..=2000;
 
 /// What one step did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +109,8 @@ pub struct SimCluster {
     /// Root of every node's data directory; removed by [`Self::stop`].
     dir: PathBuf,
     rng: ChaCha8Rng,
+    /// How long a client write waits for its result, drawn from the seed.
+    client_timeout: Duration,
     trace: Vec<Step>,
     checker: AllChecks,
     /// How many panics in the process [`step`](Self::step) has already reported or that came
@@ -130,6 +138,12 @@ impl SimCluster {
         assert!(!dir.exists(), "{} already exists", dir.display());
         panics::record();
         let panics_seen = panics::count();
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        // The tests draw the loss rate from a generator seeded the same way: a stream of its own
+        // keeps every choice in the run independent of the loss rate.
+        rng.set_stream(1);
+        let client_timeout = Duration::from_millis(rng.random_range(CLIENT_TIMEOUT_MS));
+
         let net = SimNetwork::with_loss_rate(loss_rate);
         let mut nodes = Vec::new();
         for id in 1..=voters {
@@ -142,7 +156,7 @@ impl SimCluster {
                 state_machine.clone(),
                 net.transport(id),
                 seed,
-                node_config(id, voters),
+                node_config(id, voters, client_timeout),
             )
             .await
             .expect("start node");
@@ -158,7 +172,8 @@ impl SimCluster {
             net,
             nodes,
             dir,
-            rng: ChaCha8Rng::seed_from_u64(seed),
+            rng,
+            client_timeout,
             trace: Vec::new(),
             checker: AllChecks::new(),
             panics_seen,
@@ -189,6 +204,11 @@ impl SimCluster {
 
         // Every check starts its error with the step number, so it is not added here.
         self.checker.check(&self.snapshot())
+    }
+
+    /// How long a client write waits for its result, drawn from the seed.
+    pub fn client_timeout(&self) -> Duration {
+        self.client_timeout
     }
 
     /// Every step run so far, in order.
@@ -249,6 +269,7 @@ impl SimCluster {
 fn node_config(
     id: u32,
     voters: u32,
+    client_timeout: Duration,
 ) -> RaftNodeConfig {
     let mut config = RaftNodeConfig::new().expect("default config loads");
     config.cluster.node_id = id;
@@ -262,5 +283,6 @@ fn node_config(
         })
         .collect();
     config.raft.snapshot.enable = false;
+    config.raft.general_raft_timeout_duration_in_ms = client_timeout.as_millis() as u64;
     config
 }

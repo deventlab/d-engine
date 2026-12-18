@@ -7,6 +7,7 @@
 //! | 3    | 3 voters, no loss, seed 42         | the driver's handles show the leader's term and no-op |
 //! | 4    | 3 voters, loss drawn per seed, [`seeds`] | no seed breaks a rule or panics in 20,000 steps |
 //! | 5    | a task panics between two steps    | the next step reports the panic, once               |
+//! | 6    | seeds 1 to 20, each started twice  | each seed draws one client timeout in 10 to 2000 ms, not tied to its loss rate |
 //!
 //! Every step in these tests also runs every check (see `SimCluster::step`); a broken rule fails
 //! the test.
@@ -249,4 +250,37 @@ async fn test_driver_step_after_a_task_panics_reports_it() {
     assert!(e.starts_with("step 2: "), "{e}");
     assert!(e.contains("injected panic"), "{e}");
     assert_eq!(next, Ok(()), "a panic is reported once");
+}
+
+/// Catches: a client timeout that the seed does not decide, one outside 10 to 2000 ms, or one tied
+/// to the loss rate. Both come from the seed: drawn from the same stream they rise and fall
+/// together, and a seed with a high loss rate and a short timeout never runs.
+#[tokio::test(start_paused = true)]
+async fn test_driver_client_timeout_from_seed_is_independent_of_loss_rate() {
+    let mut by_loss = Vec::new();
+    for seed in 1..=20 {
+        let first =
+            SimCluster::start(seed, 3, 0.0, cluster_dir(&format!("timeout-{seed}-a"))).await;
+        let second =
+            SimCluster::start(seed, 3, 0.0, cluster_dir(&format!("timeout-{seed}-b"))).await;
+        let timeout = first.client_timeout();
+        let again = second.client_timeout();
+        stop(first).await;
+        stop(second).await;
+
+        assert_eq!(
+            timeout, again,
+            "seed {seed}: the same seed drew two timeouts"
+        );
+        assert!(
+            (10..=2000).contains(&timeout.as_millis()),
+            "seed {seed}: {timeout:?}"
+        );
+        by_loss.push((loss_rate(seed), timeout));
+    }
+    by_loss.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(
+        by_loss.windows(2).any(|w| w[1].1 < w[0].1),
+        "the timeout rises with the loss rate on every seed: {by_loss:?}"
+    );
 }
