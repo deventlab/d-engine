@@ -951,8 +951,11 @@ async fn test_leader_ready_notification_only_after_noop_committed() {
     assert_eq!(info.leader_id, raft.node_id);
 }
 
-/// Verifies notify_leader_change(Some) is never sent when noop fails (no quorum).
-/// Node steps back to Follower; only None is sent — no false "leader ready" signal.
+/// A new leader that cannot start its noop never signals "leader ready".
+///
+/// It steps back to Follower within the same switch. The watch starts at None and must never
+/// change: a `Some(self)` published on the way, even if `None` replaced it before this test
+/// looks, would already have woken `wait_ready` with a leader that never was.
 #[tokio::test]
 async fn test_leader_ready_notification_suppressed_when_noop_fails() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
@@ -966,9 +969,8 @@ async fn test_leader_ready_notification_suppressed_when_noop_fails() {
     raft_log.expect_load_hard_state().returning(|| Ok(None));
     raft_log.expect_save_hard_state().returning(|_| Ok(()));
 
-    // prepare_batch_requests returning Err simulates noop failure:
-    // verify_internal_quorum returns Err → BecomeFollower queued → notify_leader_change(Some) never
-    // sent.
+    // prepare_batch_requests returning Err simulates noop failure: the noop cannot be started,
+    // so the new leader steps down within the same switch.
     let mut replication_handler = crate::MockReplicationCore::new();
     replication_handler
         .expect_prepare_batch_requests()
@@ -979,23 +981,23 @@ async fn test_leader_ready_notification_suppressed_when_noop_fails() {
     raft.ctx.storage.raft_log = Arc::new(raft_log);
     raft.ctx.handlers.replication_handler = replication_handler;
 
-    let (leader_tx, mut leader_rx) = watch::channel(None);
+    let (leader_tx, leader_rx) = watch::channel(None);
     raft.register_leader_change_listener(leader_tx);
 
     raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
     raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
 
-    // Must NOT receive Some(leader_id). Channel starts as None; BecomeFollower writes None
-    // again — send_if_modified skips (no change), so changed() never fires. Timeout = correct.
-    let result =
-        tokio::time::timeout(tokio::time::Duration::from_millis(200), leader_rx.changed()).await;
-    if result.is_ok() {
-        assert!(
-            leader_rx.borrow().is_none(),
-            "Must not send Some(leader_id) when noop fails — no false leader ready signal"
-        );
-    }
-    // timeout: no notification at all — also correct, Some was never sent
+    // The watch keeps only its latest value, so checking that value would miss a Some that None
+    // replaced. Check that it never changed at all.
+    assert!(
+        is_follower(raft.role.as_i32()),
+        "precondition: stepped down"
+    );
+    assert!(
+        !leader_rx.has_changed().expect("watch is open"),
+        "no leader notification may be sent when the noop fails, got {:?}",
+        *leader_rx.borrow()
+    );
 }
 
 // B6. LeaderDiscovered Event Tests (already has good coverage, but documenting here)
@@ -3247,18 +3249,30 @@ mod role_transition_takes_effect_at_once {
     /// In one batch of internal events, a reply after the one that ends leadership is not
     /// counted by the leader.
     ///
-    /// Batch: a reply from term 6 (the leader adopts term 6 and steps down), then a successful
-    /// reply stamped term 6. A leader object still running would count it as an ACK of term 6,
-    /// a term it never led.
+    /// Batch: the leader is removed from the membership (a step-down that keeps term 5), then a
+    /// successful reply of term 5. If the switch were left until after the batch, the leader
+    /// would still handle that reply and count it as an acknowledgement; once the switch
+    /// happens at once, the follower gets it and ignores it. Both events keep term 5, so no
+    /// term check can stop the old leader instead: only the switch itself can.
     #[tokio::test]
     async fn test_leader_step_down_mid_batch_does_not_count_later_replies() {
         let (mut raft, probe, _shutdown) = raft_in(leader, 5);
         let success = append_entries_response::Result::Success(Default::default());
-        raft.buffered_internal_event =
-            vec![append_result(6, None), append_result(6, Some(success))]
-                .into_iter()
-                .collect();
-        let _ = raft.process_internal_events().await;
+        raft.buffered_internal_event = vec![
+            InternalEvent::StepDownSelfRemoved,
+            append_result(5, Some(success)),
+        ]
+        .into_iter()
+        .collect();
+
+        let result = raft.process_internal_events().await;
+
+        assert!(result.is_ok(), "the batch must complete: {result:?}");
+        assert!(
+            raft.buffered_internal_event.is_empty(),
+            "both events must have been handled"
+        );
+        assert_switched_to(&raft, "Follower", "removal from the membership");
         assert_eq!(
             probe.leader_acks_counted.load(Ordering::SeqCst),
             0,
