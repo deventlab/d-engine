@@ -1,0 +1,56 @@
+name: DST
+
+permissions:
+  contents: read
+
+# The deterministic simulation test runs seeds 1 to 100 on every pull request, inside CI.
+# This job runs it nightly on 2000 seeds that no earlier night has tried: they start at the
+# run id, which the Actions page shows and a re-run keeps. To replay a failed seed:
+#   DST_SEED_START=<seed> DST_SEEDS=1 cargo nextest run -p d-engine-dst --all-features \
+#     test_driver_lossy_seeds_break_no_rule
+on:
+  # Daily at 20:00 UTC, two hours after Jepsen.
+  schedule:
+    - cron: "0 20 * * *"
+
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: full
+
+jobs:
+  dst:
+    name: Deterministic simulation, 2000 new seeds
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      RUST_TOOLCHAIN: 1.89.0
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Cache using Swatinem/rust-cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Protobuf compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+
+      - name: Install cargo-nextest
+        run: cargo install cargo-nextest --version 0.9.114 --locked
+
+      - name: Run the simulation on new seeds
+        env:
+          DST_SEED_START: ${{ github.run_id }}
+          DST_SEEDS: 2000
+        run: |
+          cargo nextest run --locked -p d-engine-dst --all-features \
+            test_driver_lossy_seeds_break_no_rule
