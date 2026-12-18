@@ -1,5 +1,5 @@
-//! The driver loop: one seed, one run. Each step either acts on one network message, or, when
-//! the network is idle, lets simulated time pass so a timer can fire.
+//! The driver loop: one seed, one run. Each step acts on one network message, or on none when
+//! the network is idle; then simulated time moves by one tick, so a timer can fire.
 //!
 //! Every node runs on an in-memory storage engine and state machine; the driver keeps a handle
 //! to each, so it can read what a node has written and applied.
@@ -34,19 +34,22 @@ use crate::snapshot::NodeView;
 use crate::state_machine::MemStateMachine;
 use crate::storage::MemStorageEngine;
 
-/// How far simulated time moves in a step where no message is pending.
-const IDLE_TICK: Duration = Duration::from_millis(1);
-
-/// How many times a step yields after a delivery, so the receiving node can handle it before
-/// the next step.
-const SETTLE_YIELDS: usize = 16;
+/// How far simulated time moves in every step. One millisecond is the finest the clock can move,
+/// so timers that fire close together still land in separate steps, with room for messages
+/// between them.
+///
+/// Moving the clock is also what lets a step settle. The clock only moves once every task is
+/// waiting and no blocking task is running, such as a node's fsync on the blocking pool. So a
+/// step ends only after the node it reached has written to disk and sent its reply, however slow
+/// the machine is.
+const STEP_TICK: Duration = Duration::from_millis(1);
 
 /// What one step did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     /// A message was delivered or lost.
     Message(MessageInfo),
-    /// Nothing was pending; simulated time moved by [`IDLE_TICK`].
+    /// Nothing was pending.
     Idle,
 }
 
@@ -170,17 +173,11 @@ impl SimCluster {
     /// the cluster now breaks.
     pub async fn step(&mut self) -> Result<(), String> {
         let step = match self.net.deliver_next(&mut self.rng).await {
-            Some(message) => {
-                for _ in 0..SETTLE_YIELDS {
-                    tokio::task::yield_now().await;
-                }
-                Step::Message(message)
-            }
-            None => {
-                tokio::time::sleep(IDLE_TICK).await;
-                Step::Idle
-            }
+            Some(message) => Step::Message(message),
+            None => Step::Idle,
         };
+        tokio::time::sleep(STEP_TICK).await;
+
         self.trace.push(step);
 
         // A node whose task panicked just stops, which breaks no rule: report the panic itself.
