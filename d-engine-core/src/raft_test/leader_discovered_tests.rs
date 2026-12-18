@@ -21,6 +21,17 @@ use crate::Raft;
 use crate::test_utils::MockBuilder;
 use crate::test_utils::MockTypeConfig;
 
+/// Puts the follower in the state it is in when it queues `LeaderDiscovered`: it has just heard
+/// from `leader_id` in `term`. A discovery handled in any other state is stale and not published.
+fn hear_from_leader(
+    raft: &mut Raft<MockTypeConfig>,
+    leader_id: u32,
+    term: u64,
+) {
+    raft.role.state_mut().update_current_term(term);
+    raft.role.state().shared_state().set_current_leader(leader_id);
+}
+
 #[tokio::test]
 async fn test_leader_discovered_event_handling() {
     // Test that LeaderDiscovered event triggers leader change notification
@@ -34,6 +45,7 @@ async fn test_leader_discovered_event_handling() {
     // Send LeaderDiscovered event
     let leader_id = 3;
     let term = 5;
+    hear_from_leader(&mut raft, leader_id, term);
     raft.handle_internal_event(InternalEvent::LeaderDiscovered(leader_id, term))
         .await
         .expect("Should handle LeaderDiscovered");
@@ -81,6 +93,7 @@ async fn test_leader_discovered_multiple_listeners() {
     // Send LeaderDiscovered event
     let leader_id = 2;
     let term = 10;
+    hear_from_leader(&mut raft, leader_id, term);
     raft.handle_internal_event(InternalEvent::LeaderDiscovered(leader_id, term))
         .await
         .expect("Should handle LeaderDiscovered");
@@ -108,6 +121,7 @@ async fn test_leader_discovered_with_deduplication() {
     raft.register_leader_change_listener(leader_tx);
 
     // Send same leader multiple times
+    hear_from_leader(&mut raft, 2, 5);
     raft.handle_internal_event(InternalEvent::LeaderDiscovered(2, 5))
         .await
         .expect("Should handle first");

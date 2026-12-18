@@ -2520,9 +2520,9 @@ impl<T: TypeConfig> LeaderState<T> {
     ///
     /// Writes a noop `EntryPayload::noop()` to the local log (no sender → no inline wait),
     /// then records the expected commit index in `pending_commit_actions` keyed by the
-    /// noop log index.  When that index commits, `drain_commit_actions` fires
-    /// `InternalEvent::NoopCommitted { term }` which the Raft loop handles by calling
-    /// `on_noop_committed()` and notifying watch listeners.
+    /// noop log index.  When that index commits, `drain_commit_actions` calls
+    /// `on_noop_committed()` and fires `InternalEvent::NoopCommitted { term }`, which the
+    /// Raft loop handles by notifying watch listeners.
     ///
     /// Returns `Err` only on storage failure (write to raft log).  All other paths are
     /// handled asynchronously via the post-commit action queue.

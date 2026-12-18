@@ -601,9 +601,23 @@ where
         match internal_event {
             InternalEvent::LeaderDiscovered(leader_id, term) => {
                 debug!("LeaderDiscovered: leader_id={}, term={}", leader_id, term);
-                // Notify leader change listeners - no state transition
-                // The listener is a watch channel: an unchanged (leader, term) wakes no one
-                self.notify_leader_change(Some(leader_id), term);
+                // Queued when the node learned of this leader. A role switch since then may
+                // have replaced or cleared it; publishing it now would show a leader that no
+                // longer holds (#517).
+                if self.role.state().shared_state().current_leader() == Some(leader_id)
+                    && self.role.current_term() == term
+                {
+                    // The listener is a watch channel: an unchanged (leader, term) wakes no one
+                    self.notify_leader_change(Some(leader_id), term);
+                } else {
+                    debug!(
+                        leader_id,
+                        term,
+                        current_leader = ?self.role.state().shared_state().current_leader(),
+                        current_term = self.role.current_term(),
+                        "skip a stale LeaderDiscovered: the node moved on before it was handled"
+                    );
+                }
             }
             InternalEvent::LogFlushed { durable_index } => {
                 debug!("LogFlushed: durable_index={}", durable_index);
@@ -639,9 +653,21 @@ where
             }
             InternalEvent::NoopCommitted { term } => {
                 debug!("NoopCommitted: term={}", term);
-                // on_noop_committed already called directly in drain_commit_actions.
-                // Only notify leader change listeners here (requires Raft<T> access).
-                self.notify_leader_change(Some(self.node_id), term);
+                // The leader already recorded the commit (on_noop_committed, called where the
+                // commit is seen). Only the watch notification is left: the listener lives here.
+                // Queued when this leader's noop committed. Publish readiness only if the node
+                // still leads that term: it may have stepped down, or led again in a later term,
+                // before this was handled (#517).
+                if matches!(self.role, RaftRole::Leader(_)) && self.role.current_term() == term {
+                    self.notify_leader_change(Some(self.node_id), term);
+                } else {
+                    debug!(
+                        term,
+                        role = self.role.as_i32(),
+                        current_term = self.role.current_term(),
+                        "skip a stale NoopCommitted: the node no longer leads that term"
+                    );
+                }
             }
             InternalEvent::FatalError { source, error } => {
                 error!(%self.node_id, %source, %error, "Fatal error from {source} — shutting down");

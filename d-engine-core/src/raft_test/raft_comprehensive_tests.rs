@@ -3725,4 +3725,150 @@ mod role_transition_takes_effect_at_once {
             "the new leader must name itself"
         );
     }
+
+    // ---- Queued leader notifications must not outlive the role switch -----------------------
+    //
+    // `LeaderDiscovered` and `NoopCommitted` describe the node at the moment they were queued.
+    // The role switch happens at once, so one of them can be handled after the node has already
+    // moved on. Publishing it then would put a leader in the watch that no longer holds: an
+    // isolated node keeps showing it until the next notification, which may not come for long.
+
+    fn watch_leader(raft: &mut Raft<MockTypeConfig>) -> watch::Receiver<Option<crate::LeaderInfo>> {
+        let (tx, rx) = watch::channel(None);
+        raft.register_leader_change_listener(tx);
+        rx
+    }
+
+    /// A follower learned of leader 2, then started an election before the discovery was
+    /// handled. The candidate must not publish leader 2.
+    #[tokio::test]
+    async fn test_leader_discovery_handled_after_an_election_started_is_not_published() {
+        let (mut raft, _probe, _shutdown) = raft_in(candidate, 5);
+        let rx = watch_leader(&mut raft);
+
+        raft.handle_internal_event(InternalEvent::LeaderDiscovered(PEER_ID, 5))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *rx.borrow(),
+            None,
+            "a candidate must not publish the leader it stopped following"
+        );
+    }
+
+    /// A follower that still follows leader 2 publishes it.
+    #[tokio::test]
+    async fn test_leader_discovery_for_the_current_leader_is_published() {
+        let (mut raft, _probe, _shutdown) = raft_in(
+            |cfg| {
+                RaftRole::Follower(Box::new(
+                    crate::raft_role::follower_state::FollowerState::new(SELF_ID, cfg, None, None),
+                ))
+            },
+            5,
+        );
+        raft.role.state().shared_state().set_current_leader(PEER_ID);
+        let rx = watch_leader(&mut raft);
+
+        raft.handle_internal_event(InternalEvent::LeaderDiscovered(PEER_ID, 5))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *rx.borrow(),
+            Some(crate::LeaderInfo {
+                leader_id: PEER_ID,
+                term: 5
+            })
+        );
+    }
+
+    /// The node's noop for term 5 committed, but a term-6 reply made it a follower before the
+    /// completion was handled. The follower must not publish itself as the term-5 leader.
+    #[tokio::test]
+    async fn test_noop_completion_handled_after_stepping_down_is_not_published() {
+        let (mut raft, _probe, _shutdown) = raft_in(
+            |cfg| {
+                RaftRole::Follower(Box::new(
+                    crate::raft_role::follower_state::FollowerState::new(SELF_ID, cfg, None, None),
+                ))
+            },
+            6,
+        );
+        let rx = watch_leader(&mut raft);
+
+        raft.handle_internal_event(InternalEvent::NoopCommitted { term: 5 })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *rx.borrow(),
+            None,
+            "a node that stepped down must not publish itself as leader"
+        );
+    }
+
+    /// The node led term 5, stepped down, and now leads term 7. A completion left over from term
+    /// 5 must not publish the node as the term-5 leader.
+    #[tokio::test]
+    async fn test_noop_completion_from_an_earlier_leadership_is_not_published() {
+        let (mut raft, _probe, _shutdown) = raft_in(leader, 7);
+        let rx = watch_leader(&mut raft);
+
+        raft.handle_internal_event(InternalEvent::NoopCommitted { term: 5 })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *rx.borrow(),
+            None,
+            "a completion for a term this node no longer leads must not be published"
+        );
+    }
+
+    /// The leader of term 5 whose noop committed publishes itself.
+    #[tokio::test]
+    async fn test_noop_completion_for_the_current_leadership_is_published() {
+        let (mut raft, _probe, _shutdown) = raft_in(leader, 5);
+        let rx = watch_leader(&mut raft);
+
+        raft.handle_internal_event(InternalEvent::NoopCommitted { term: 5 })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *rx.borrow(),
+            Some(crate::LeaderInfo {
+                leader_id: SELF_ID,
+                term: 5
+            })
+        );
+    }
+
+    /// Leader 2 led term 5 and won term 6, and this follower already follows it in term 6. A
+    /// discovery left over from term 5 must not turn the watch back to term 5.
+    #[tokio::test]
+    async fn test_leader_discovery_from_an_earlier_term_of_the_same_leader_is_not_published() {
+        let (mut raft, _probe, _shutdown) = raft_in(
+            |cfg| {
+                RaftRole::Follower(Box::new(
+                    crate::raft_role::follower_state::FollowerState::new(SELF_ID, cfg, None, None),
+                ))
+            },
+            6,
+        );
+        raft.role.state().shared_state().set_current_leader(PEER_ID);
+        let rx = watch_leader(&mut raft);
+
+        raft.handle_internal_event(InternalEvent::LeaderDiscovered(PEER_ID, 5))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *rx.borrow(),
+            None,
+            "a discovery for a term the node has left must not be published"
+        );
+    }
 }
