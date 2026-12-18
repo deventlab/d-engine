@@ -7,7 +7,8 @@ from its seed.
 
 ## Today
 
-- 3 voters on one simulated clock. Each step delivers or loses one message, or lets 1 ms pass.
+- 3 voters on one simulated clock. Each step delivers or loses one message, or none when
+  nothing is pending; then 1 ms passes.
 - Each seed loses its own share of messages, between 0 and 30%.
 - After every step, checks 1 to 11 run on every node, and a panic in any node fails the step.
 - Not yet: crashes, power loss, partitions, a client sending writes and reads (#485).
