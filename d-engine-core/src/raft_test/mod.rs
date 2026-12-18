@@ -33,22 +33,22 @@
 //! - **A1.12**: (removed in #517: no role switches into Learner)
 //!
 //! #### A2. Follower Role Entry/Exit
-//! - **A2.1**: BecomeFollower with leader_id=Some(X) - discovers known leader
-//! - **A2.2**: BecomeFollower with leader_id=None - no leader known
+//! - **A2.1**: Switch to Follower with leader_id=Some(X) - discovers known leader
+//! - **A2.2**: Switch to Follower with leader_id=None - no leader known
 //! - **A2.3**: Follower state reset: voted_for should be cleared
 //! - **A2.4**: Follower state reset: term should not change on transition
 //!
 //! #### A3. Candidate Role Entry/Exit
-//! - **A3.1**: BecomeCandidate - increments term
-//! - **A3.2**: BecomeCandidate - sets voted_for to self
-//! - **A3.3**: BecomeCandidate - clears leader info (no leader in candidate state)
+//! - **A3.1**: Switch to Candidate - increments term
+//! - **A3.2**: Switch to Candidate - sets voted_for to self
+//! - **A3.3**: Switch to Candidate - clears leader info (no leader in candidate state)
 //! - **A3.4**: Candidate timeout triggers election (tested with tokio fake timer)
 //!
 //! #### A4. Leader Role Entry/Exit
-//! - **A4.1**: BecomeLeader - writes nothing to disk
-//! - **A4.2**: BecomeLeader - initializes peer tracking (next_index, match_index)
-//! - **A4.3**: BecomeLeader - initializes cluster metadata cache
-//! - **A4.4**: BecomeLeader - sends noop entry for leadership verification
+//! - **A4.1**: Switch to Leader - writes nothing to disk
+//! - **A4.2**: Switch to Leader - initializes peer tracking (next_index, match_index)
+//! - **A4.3**: Switch to Leader - initializes cluster metadata cache
+//! - **A4.4**: Switch to Leader - sends noop entry for leadership verification
 //! - **A4.5**: Leadership verification succeeds - leader established
 //! - **A4.6**: Leadership verification fails - auto-downgrades to Follower
 //! - **A4.7**: Single-node cluster - skips peer initialization
@@ -60,19 +60,19 @@
 //!
 //! ### B. InternalEvent Handling Tests (Individual Event Processing)
 //!
-//! These tests verify that each InternalEvent variant is processed correctly and sends
-//! appropriate notifications to listeners.
+//! These tests verify that each role switch and each InternalEvent variant is processed
+//! correctly and sends appropriate notifications to listeners.
 //!
-//! #### B1. BecomeFollower Event
+//! #### B1. Switch to Follower (`RoleTransition::Follower`, applied by `apply_transition`)
 //! - **B1.1**: Valid transition and state reset
 //! - **B1.2**: leader_change notification sent with correct leader_id and term
 //! - **B1.3**: voted_for reset when becoming Follower
 //!
-//! #### B2. BecomeCandidate Event
+//! #### B2. Switch to Candidate (`RoleTransition::Candidate`)
 //! - **B2.1**: Valid transition from Follower to Candidate
 //! - **B2.2**: leader_change notification sent with None (no leader)
 //!
-//! #### B3. BecomeLeader Event
+//! #### B3. Switch to Leader (`RoleTransition::Leader`)
 //! - **B3.1**: Valid transition from Candidate to Leader
 //! - **B3.2**: leader_change notification sent with self node_id
 //! - **B3.3**: Peer next_index initialized to last_entry_id + 1
@@ -93,8 +93,10 @@
 //! - **B6.2**: Does NOT change current role (no state transition)
 //! - **B6.3**: Multiple listeners receive notification
 //!
-//! #### B7. ReprocessEvent Event
-//! - **B7.1**: Event re-queued to event_rx for reprocessing
+//! #### B7. Replayed message
+//! - **B7.1**: A message carried by `RoleTransition::Follower { replay }` goes to the front of the
+//!   inbound buffer, so the new role handles it before later messages
+//!   (`test_candidate_step_down_handles_the_handed_over_message_before_later_ones`)
 //!
 //! #### B8. CreateSnapshotEvent (migrated from P4 event_tx → P2 internal_event_tx)
 //! - **B8.1**: Follower — dispatch returns Ok, snapshot task spawned in background
@@ -105,7 +107,7 @@
 //! - **B9.2**: Candidate — RoleViolation non-fatal, swallowed by dispatch layer
 //!
 //! #### B10. StepDownSelfRemoved (migrated from P4 event_tx → P2 internal_event_tx)
-//! - **B10.1**: Leader — handle_self_removed enqueues BecomeFollower; role transitions to Follower
+//! - **B10.1**: Leader — handle_self_removed returns a switch to Follower; the loop applies it at once
 //!
 //! #### B11. MembershipApplied (migrated from P4 event_tx → P2 internal_event_tx)
 //! - **B11.1**: Follower — RoleViolation swallowed; leader-specific logic in membership_change_test
@@ -182,69 +184,30 @@
 //! ### F. Event Loop Priority and Ordering Tests
 //!
 //! These tests verify the critical event priority ordering in Raft::run() main loop.
-//! The `biased` select! ensures deterministic priority: P0 > P1 > P2 > P3.
+//! The `biased` select! ensures deterministic priority: P0 > P1 > P2 > P3 > P4.
 //! This ordering prevents starvation and ensures critical events are processed first.
 //!
 //! Reference: tokio::select! with biased ensures branch order matters
 //!
-//! #### F1. Event Priority Hierarchy
+//! #### F1. Event Priority
 //!
-//! **Priority Order (P0 > P1 > P2 > P3):**
-//! - **P0 (Shutdown)**: shutdown_signal.changed()
-//!   - **F1.1**: Shutdown always processed first, even if tick/internal events pending
-//!   - **F1.2**: Pending events discarded on shutdown
-//!   - **F1.3**: Graceful termination ensures no state corruption
+//! The loop is a biased select, polled in this order: shutdown, tick, internal events, client
+//! commands, inbound messages.
+//! - **F1.1**: Shutdown wins over events already waiting; none is handled or answered
+//!   (`test_shutdown_wins_over_events_already_waiting`; for events already buffered:
+//!   `process_inbound_events_tests::test_shutdown_drops_pending_events_without_responding`)
+//! - **F1.2**: A flood of inbound messages does not starve the tick. Not covered here: whether
+//!   the inbound channel is non-empty at every poll depends on task scheduling.
 //!
-//! - **P1 (Tick)**: sleep_until(next_deadline) - election timeout / heartbeat
-//!   - **F1.4**: Tick has highest operational priority
-//!   - **F1.5**: Tick drives election timeout and heartbeat cadence
-//!   - **F1.6**: Tick fires even if internal_event_rx/event_rx have pending messages
-//!
-//! - **P2 (InternalEvent)**: internal_event_rx.recv() - internal state transitions
-//!   - **F1.7**: InternalEvent processed before network events
-//!   - **F1.8**: Leadership/follower transitions take priority over RPCs
-//!   - **F1.9**: Multiple internal events processed in order (not all at once)
-//!
-//! - **P3 (InboundEvent)**: event_rx.recv() - network RPCs and responses
-//!   - **F1.10**: Network events (AppendEntries, RequestVote) processed last
-//!   - **F1.11**: Responses from followers/candidates deferred until tick completes
-//!   - **F1.12**: This prevents RPC storms from starving timers
-//!
-//! #### F2. Concurrent Event Arrival Scenarios
-//!
-//! **Scenario: Tick fires while internal_event and inbound_event pending**
-//! - **F2.1**: Tick processes first (P1 > P2, P3)
-//! - **F2.2**: internal event processes next (P2 > P3)
-//! - **F2.3**: inbound event processes last
-//! - **F2.4**: Starvation prevention: next iteration will service events
-//!
-//! **Scenario: internal event while multiple inbound events pending**
-//! - **F2.5**: Single internal event dequeued and processed
-//! - **F2.6**: Only one inbound event processed per iteration
-//! - **F2.7**: Multiple internal events do NOT accumulate in single iteration
-//!
-//! **Scenario: Shutdown signal during election**
-//! - **F2.8**: Shutdown takes priority even if Tick and InternalEvent pending
-//! - **F2.9**: Partial election in progress is abandoned
-//! - **F2.10**: State machine remains consistent (no partial transitions)
-//!
-//! #### F3. Election Timeout Behavior
-//!
-//! These tests verify that the Raft main loop correctly handles election timeouts
-//! using tokio::time::pause() for deterministic timing control.
-//!
-//! - **F3.1**: Follower election timeout → BecomeCandidate
-//! - **F3.2**: Candidate timeout → restart election (stay Candidate or become Follower)
-//! - **F3.3**: Leader timeout → no action (heartbeat continues)
-//! - **F3.4**: Timeout NOT missed when internal_event/inbound_event arrive
-//! - **F3.5**: Timeout randomization prevents split brain
-//!
-//! #### F4. Complete Election Flow with Event Ordering
-//! - **F4.1**: Follower → Candidate (election starts via tick)
-//! - **F4.2**: Candidate → Leader (majority votes received via inbound events)
-//! - **F4.3**: Leadership verified (noop entry replicated via inbound events)
-//! - **F4.4**: InternalEvent BecomeLeader processes before any AppendEntries responses
-//! - **F4.5**: Tick continues at regular intervals during replication
+//! #### F2. Election Timeouts
+//! - **F2.1**: Follower election timeout → switch to Candidate
+//!   (`test_follower_election_timeout_switches_to_candidate_at_once`)
+//! - **F2.2**: Candidate timeout → new election round
+//!   (`candidate_state_test::test_tick_triggers_new_election_round_on_success`)
+//! - **F2.3**: A leader its quorum still answers stays leader on tick
+//!   (`lease_send_ts_test::test_leader_stays_when_silence_is_inside_the_limit`)
+//! - **F2.4**: A candidate that wins is Leader before any AppendEntries response is handled
+//!   (`test_candidate_winning_election_switches_to_leader_at_once`)
 //!
 //! ### G. Error Cases and Edge Cases
 //!
@@ -267,42 +230,23 @@
 //! - **G4.1**: Register listeners after role transitions
 //! - **G4.2**: Listener registration/deregistration during events
 //!
-//! ### H. Node Joining/Bootstrapping Tests (Cluster Membership Changes)
+//! ### H. Node Joining
 //!
-//! These tests cover the critical behavior of new nodes joining an existing cluster.
-//! This is a special initialization path that differs from normal role transitions.
-//! Reference: Raft paper §6 (Cluster membership changes)
-//!
-//! #### H1. New Node Snapshot Initialization
-//! - **H1.1**: is_learner() flag indicates bootstrap phase
-//! - **H1.5**: Node starts as Follower (not Candidate, no voting yet)
-//! - **H1.6**: After snapshot, ready to participate in normal replication
-//!
-//! #### H2. New Node Replication Catchup
-//! - **H2.1**: New node receives append_entries from Leader
-//! - **H2.2**: Log entries replicated to new node until match_index catches up
-//! - **H2.3**: match_index reaches last_entry_id
-//! - **H2.4**: New node can participate in quorum once caught up
-//! - **H2.5**: Voter vs Learner distinction during bootstrap
-//!
-//! #### H3. Bootstrap Timing and Ordering
-//! - **H3.1**: Snapshot initialization happens BEFORE main event loop starts
-//! - **H3.2**: is_learner() flag checked once per node startup
-//! - **H3.3**: No role transitions or elections during bootstrap phase
-//! - **H3.4**: join_cluster() vs run() method sequencing
-//!
-//! #### H4. Edge Cases in Joining
-//! - **H4.1**: Leader crashes before sending snapshot
-//! - **H4.2**: Multiple new nodes joining simultaneously
-//! - **H4.3**: New node joining with empty log
-//! - **H4.4**: New node joining when cluster has no Leader
-//! - **H4.5**: New node promoted from Learner to Voter during join phase
-//!
-//! #### H5. Consistency Guarantees During Join
-//! - **H5.1**: New node cannot commit entries before catch-up
-//! - **H5.2**: New node cannot vote before catch-up (if learner)
-//! - **H5.3**: Snapshot consistency: snapshot term/index must be valid
-//! - **H5.4**: Log prefix matching: new entries follow snapshot boundary
+//! Joining is tested where each step happens; this file holds no joining tests.
+//! - **H1**: A node configured as a learner starts as Learner, a voter as Follower (d-engine-server
+//!   `builder_test::test_build_starts_a_learner_as_learner_and_a_voter_as_follower`)
+//! - **H2**: Join request, snapshot metadata, join before run: `learner_state_test` and
+//!   `membership_change_test` (`test_join_cluster_*`), d-engine-server
+//!   `node_test::test_learner_bootstrap_success`
+//! - **H3**: A learner accepts the leader's AppendEntries
+//!   (`learner_state_test::test_learner_handles_append_entries_success`)
+//! - **H4**: Catch-up and promotion: `membership_change_test` (`test_caught_up_*`,
+//!   `test_process_pending_promotions`, `test_partial_batch_promotion`),
+//!   `learner_state_test::test_learner_promotion_keeps_the_leader_it_follows`
+//! - **H5**: A learner never counts toward commit
+//!   (`commit_index_test::test_handle_append_result_excludes_learner_from_quorum`)
+//! - **H6**: A snapshot from a stale leader term is rejected
+//!   (`follower_state_test::test_follower_rejects_install_snapshot_from_stale_leader_term`)
 //!
 //! ### I. Drain-Based Batch Architecture Tests (NEW)
 //!

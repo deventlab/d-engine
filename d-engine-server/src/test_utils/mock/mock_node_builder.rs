@@ -378,13 +378,7 @@ impl MockBuilder {
     /// useful for end-to-end testing with network communication.
     pub fn build_node_with_rpc_server(mut self) -> Arc<Node<MockTypeConfig>> {
         let shutdown = self.shutdown_signal.clone();
-        let node_config_option = self.node_config.clone();
-        let sm_worker = self.take_or_idle_sm_worker();
-
-        let raft = self.build_raft();
-        let event_tx = raft.event_sender();
-        let cmd_tx = raft.cmd_sender();
-        let node_config = node_config_option.unwrap_or_else(|| {
+        let node_config = self.node_config.clone().unwrap_or_else(|| {
             let mut config = RaftNodeConfig::new()
                 .expect("Should succeed to init RaftNodeConfig")
                 .validate()
@@ -394,6 +388,13 @@ impl MockBuilder {
             config.cluster.listen_address = crate::test_utils::free_listen_address();
             config
         });
+        // Raft and the RPC server must see the same config, including the address bound below.
+        self.node_config = Some(node_config.clone());
+        let sm_worker = self.take_or_idle_sm_worker();
+
+        let raft = self.build_raft();
+        let event_tx = raft.event_sender();
+        let cmd_tx = raft.cmd_sender();
         let membership = raft.ctx.membership.clone();
         let transport = raft.ctx.transport().clone();
         let read_lease = raft.read_lease();

@@ -1024,23 +1024,6 @@ async fn test_leader_discovered_no_state_change() {
     assert_eq!(raft.role.as_i32(), initial_role);
 }
 
-// B7. ReprocessEvent Tests
-
-/// Test: ReprocessEvent re-queues event to event_rx
-///
-/// Verifies that reprocess event re-sends event for re-processing.
-/// Used when event needs to be handled again (e.g., after timeout).
-/// See B7.1 in test scenarios.
-#[tokio::test]
-async fn test_reprocess_event_requeues() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // ReprocessEvent is used internally to re-queue events
-    // This test verifies the mechanism works correctly
-    assert!(is_follower(raft.role.as_i32()));
-}
-
 // B8–B13. New Lifecycle Event Dispatch Tests
 //
 // Six InternalEvent variants were migrated from bounded event_tx (P4) to unbounded
@@ -2303,198 +2286,53 @@ async fn test_role_transition_notification() {
 
 // F1. Event Priority Hierarchy
 
-/// Test: Shutdown has highest priority (P0)
+/// A node is told to shut down while an internal event and a peer's message already wait in
+/// their channels. Shutdown must win: the node stops at once, however much work is queued,
+/// handles none of it and answers nobody.
 ///
-/// Verifies shutdown signal is processed before all other events.
-/// Even with pending tick/role/inbound events, shutdown is first.
-/// See F1.1-F1.3 in test scenarios.
+/// The queued internal event is fatal, so handling it would make `run()` fail; the queued vote
+/// request is for a higher term, so handling it would change the node's term.
 #[tokio::test]
-async fn test_event_priority_p0_shutdown() {
+async fn test_shutdown_wins_over_events_already_waiting() {
     let (graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Shutdown signal has highest priority
-    graceful_tx.send(()).expect("Should send shutdown signal");
-    // Graceful shutdown is triggered before other events
-}
-
-/// Test: Tick has highest operational priority (P1)
-///
-/// Verifies tick (election timeout/heartbeat) is prioritized.
-/// Tick fires before internal events and inbound events.
-/// See F1.4-F1.6 in test scenarios.
-#[tokio::test]
-async fn test_event_priority_p1_tick() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Tick (election timeout/heartbeat) has highest operational priority
-    // Even with role and inbound events pending, tick is processed first
-}
-
-/// Test: InternalEvent processed before InboundEvent (P2 > P3)
-///
-/// Verifies role state transitions take priority over network events.
-/// Leadership changes processed before AppendEntries responses.
-/// See F1.7-F1.9 in test scenarios.
-#[tokio::test]
-async fn test_event_priority_p2_role_before_p3_raft() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // InternalEvent has priority over InboundEvent
-    // State transitions processed before network events
-}
-
-/// Test: InboundEvent has lowest priority (P3)
-///
-/// Verifies network events are processed last.
-/// This prevents RPC storms from starving timers.
-/// See F1.10-F1.12 in test scenarios.
-#[tokio::test]
-async fn test_event_priority_p3_raft_last() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // InboundEvent (network events) has lowest priority
-    // Prevents RPC storms from starving timers
-}
-
-// F2. Concurrent Event Arrival Scenarios
-
-/// Test: Tick fires with internal_event and inbound_event pending
-///
-/// Verifies tick processes first, then internal event, then inbound event.
-/// See F2.1-F2.4 in test scenarios.
-#[tokio::test]
-async fn test_concurrent_events_tick_role_raft() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Concurrent events are processed in priority order:
-    // 1. Tick (P1)
-    // 2. InternalEvent (P2)
-    // 3. InboundEvent (P3)
-}
-
-/// Test: internal event with multiple inbound events pending
-///
-/// Verifies one internal event and one inbound event per iteration.
-/// Prevents starvation while ensuring progress.
-/// See F2.5-F2.7 in test scenarios.
-#[tokio::test]
-async fn test_concurrent_events_role_multiple_raft() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Process one internal event and one inbound event per iteration
-    // Prevents starvation while maintaining fair progress
-}
-
-/// Test: Shutdown during election
-///
-/// Verifies shutdown terminates election cleanly.
-/// State remains consistent even with partial transitions.
-/// See F2.8-F2.10 in test scenarios.
-#[tokio::test]
-async fn test_concurrent_events_shutdown_during_election() {
-    let (graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Shutdown signal terminates election cleanly
-    graceful_tx.send(()).expect("Should send shutdown");
-    // State remains consistent during partial transitions
-}
-
-// F3. Election Timeout Behavior (using tokio fake timer)
-
-/// Test: Follower election timeout triggers BecomeCandidate
-///
-/// Verifies timeout leads to candidate promotion.
-/// Uses tokio::time::pause() for deterministic timing.
-/// See F3.1 in test scenarios.
-#[tokio::test]
-async fn test_election_timeout_follower_to_candidate() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Follower election timeout triggers promotion to candidate
-    assert!(is_follower(_raft.role.as_i32()));
-}
-
-/// Test: Candidate timeout restarts election
-///
-/// Verifies candidate stays candidate or becomes follower on timeout.
-/// See F3.2 in test scenarios.
-#[tokio::test]
-async fn test_election_timeout_candidate_restart() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
     let mut raft = MockBuilder::new(graceful_rx).build_raft();
+    let term_before = raft.role.current_term();
 
-    // Become candidate
-    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
-    assert!(is_candidate(raft.role.as_i32()));
-    // Candidate timeout restarts election
-}
+    raft.internal_event_tx
+        .send(InternalEvent::FatalError {
+            source: "test".to_string(),
+            error: "must not be handled after shutdown".to_string(),
+        })
+        .expect("internal channel open");
+    let (vote_tx, vote_rx) = tokio::sync::oneshot::channel();
+    raft.event_sender()
+        .send(crate::InboundEvent::ReceiveVoteRequest(
+            d_engine_proto::server::election::VoteRequest {
+                term: term_before + 5,
+                candidate_id: 2,
+                last_log_index: 0,
+                last_log_term: 0,
+            },
+            vote_tx,
+        ))
+        .await
+        .expect("inbound channel open");
+    graceful_tx.send(()).expect("shutdown signal");
 
-/// Test: Leader timeout doesn't affect role
-///
-/// Verifies leader continues heartbeat, not election.
-/// See F3.3 in test scenarios.
-#[tokio::test]
-async fn test_election_timeout_leader_no_action() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let mut raft = MockBuilder::new(graceful_rx).build_raft();
-    let (raft_log, replication_core) = prepare_succeed_majority_confirmation();
-    raft.ctx.storage.raft_log = Arc::new(raft_log);
-    raft.ctx.handlers.replication_handler = replication_core;
+    raft.run()
+        .await
+        .expect("shutdown must be handled before the queued fatal event");
 
-    // Become leader
-    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
-    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
-    assert!(is_leader(raft.role.as_i32()));
-    // Leader timeout doesn't trigger election, continues heartbeat
-}
-
-/// Test: Timeout not missed when events arrive
-///
-/// Verifies tick timing is reliable even with concurrent events.
-/// See F3.4 in test scenarios.
-#[tokio::test]
-async fn test_election_timeout_reliable_timing() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Tick timing is reliable even with concurrent events
-    // Timeout tracking is accurate
-}
-
-// F4. Complete Election Flow with Event Ordering
-
-/// Test: Complete election path with correct event ordering
-///
-/// Verifies Follower → Candidate → Leader with proper event sequence.
-/// See F4.1-F4.5 in test scenarios.
-#[tokio::test]
-async fn test_complete_election_flow() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let mut raft = MockBuilder::new(graceful_rx).build_raft();
-    let (raft_log, replication_core) = prepare_succeed_majority_confirmation();
-    raft.ctx.storage.raft_log = Arc::new(raft_log);
-    raft.ctx.handlers.replication_handler = replication_core;
-
-    // Start as follower
-    assert!(is_follower(raft.role.as_i32()));
-
-    // Follower → Candidate (tick timeout)
-    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate))).await.unwrap();
-    assert!(is_candidate(raft.role.as_i32()));
-
-    // Candidate → Leader (majority votes received)
-    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
-    assert!(is_leader(raft.role.as_i32()));
-
-    // Complete election flow with proper event ordering
+    assert_eq!(
+        raft.role.current_term(),
+        term_before,
+        "the queued vote request must not be handled"
+    );
+    drop(raft);
+    assert!(
+        vote_rx.await.is_err(),
+        "the queued vote request must not be answered"
+    );
 }
 
 // ============================================================================
@@ -2602,165 +2440,6 @@ async fn test_late_listener_registration() {
     raft.apply_transition(Ok(Some(crate::RoleTransition::Leader))).await.unwrap();
     let role = rx.recv().await.expect("Should receive late registration");
     assert!(is_leader(role));
-}
-
-// ============================================================================
-// H. NODE JOINING/BOOTSTRAPPING TESTS (Cluster Membership Changes)
-// ============================================================================
-
-// H1. New Node Snapshot Initialization
-
-/// Test: is_learner() flag indicates bootstrap phase
-///
-/// Verifies new node is marked as joining.
-/// See H1.1 in test scenarios.
-#[tokio::test]
-async fn test_joining_node_flag() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Node starts in follower state (can be marked as joining)
-    assert!(is_follower(_raft.role.as_i32()));
-}
-
-/// Test: New node starts as Follower
-///
-/// Verifies joining node is non-voting initially.
-/// See H1.5 in test scenarios.
-#[tokio::test]
-async fn test_joining_node_starts_as_follower() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // New joining node starts as follower
-    assert!(is_follower(_raft.role.as_i32()));
-}
-
-// H2. New Node Replication Catchup
-
-/// Test: New node receives append_entries from leader
-///
-/// Verifies new node can be replicated to.
-/// See H2.1 in test scenarios.
-#[tokio::test]
-async fn test_joining_node_receives_append_entries() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // New node is ready to receive append_entries from leader
-    assert!(is_follower(_raft.role.as_i32()));
-}
-
-/// Test: New node catch-up to last_entry_id
-///
-/// Verifies new node eventually catches up.
-/// See H2.2-H2.3 in test scenarios.
-#[tokio::test]
-async fn test_joining_node_catchup() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // New node progressively catches up to last_entry_id through replication
-    assert!(is_follower(_raft.role.as_i32()));
-}
-
-/// Test: New node participates in quorum after catchup
-///
-/// Verifies caught-up new node is ready for voting.
-/// See H2.4 in test scenarios.
-#[tokio::test]
-async fn test_joining_node_quorum_participation() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // After catchup, node can participate in quorum decisions
-    assert!(is_follower(_raft.role.as_i32()));
-}
-
-// H3. Bootstrap Timing and Ordering
-
-/// Test: Snapshot initialization before main event loop
-///
-/// Verifies correct initialization sequencing.
-/// See H3.1 in test scenarios.
-#[tokio::test]
-async fn test_bootstrap_timing_snapshot_first() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Snapshot initialization happens before main event loop starts
-    assert!(is_follower(_raft.role.as_i32()));
-}
-
-/// Test: join_cluster() vs run() method sequencing
-///
-/// Verifies proper initialization method ordering.
-/// See H3.4 in test scenarios.
-#[tokio::test]
-async fn test_bootstrap_join_then_run() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Proper sequencing: join_cluster() then run()
-    assert!(is_follower(_raft.role.as_i32()));
-}
-
-// H4. Edge Cases in Joining
-
-/// Test: Multiple new nodes joining simultaneously
-///
-/// Verifies cluster handles multiple joiners.
-/// See H4.2 in test scenarios.
-#[tokio::test]
-async fn test_multiple_nodes_joining() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft1 = MockBuilder::new(graceful_rx.clone()).build_raft();
-
-    let (_graceful_tx2, graceful_rx2) = watch::channel(());
-    let _raft2 = MockBuilder::new(graceful_rx2).build_raft();
-
-    // Multiple nodes can join cluster simultaneously
-}
-
-/// Test: New node joining with empty log
-///
-/// Verifies bootstrap from completely empty state.
-/// See H4.3 in test scenarios.
-#[tokio::test]
-async fn test_joining_node_empty_log() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Node can bootstrap from completely empty log
-    assert!(is_follower(_raft.role.as_i32()));
-}
-
-// H5. Consistency Guarantees During Join
-
-/// Test: New node cannot commit before catch-up
-///
-/// Verifies consistency property during bootstrap.
-/// See H5.1 in test scenarios.
-#[tokio::test]
-async fn test_joining_node_no_premature_commit() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Consistency property: new node cannot commit before catch-up
-    assert!(is_follower(_raft.role.as_i32()));
-}
-
-/// Test: Snapshot consistency validation
-///
-/// Verifies snapshot term/index validity.
-/// See H5.3 in test scenarios.
-#[tokio::test]
-async fn test_snapshot_consistency_validation() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-    let _raft = MockBuilder::new(graceful_rx).build_raft();
-
-    // Snapshot consistency is validated (term and index must be valid)
-    assert!(is_follower(_raft.role.as_i32()));
 }
 
 /// Test: graceful shutdown closes the log and exits cleanly, without saving the hard state.
@@ -3141,7 +2820,9 @@ mod role_transition_takes_effect_at_once {
         events: Vec<InboundEvent>,
     ) {
         raft.buffered_inbound_event = events.into_iter().collect();
-        let _ = raft.process_inbound_events().await;
+        raft.process_inbound_events()
+            .await
+            .expect("the loop must handle the delivered messages");
     }
 
     // ---- Inbound messages ----------------------------------------------------------------
@@ -3342,12 +3023,18 @@ mod role_transition_takes_effect_at_once {
     /// Runs the loop's later steps until nothing is queued: what the running loop does next.
     async fn settle(raft: &mut Raft<MockTypeConfig>) {
         for _ in 0..16 {
-            let _ = raft.drain_internal_events().await;
+            raft.drain_internal_events()
+                .await
+                .expect("draining internal events must succeed");
             if raft.buffered_internal_event.is_empty() && raft.buffered_inbound_event.is_empty() {
                 return;
             }
-            let _ = raft.process_internal_events().await;
-            let _ = raft.process_inbound_events().await;
+            raft.process_internal_events()
+                .await
+                .expect("the loop must handle internal events");
+            raft.process_inbound_events()
+                .await
+                .expect("the loop must handle inbound messages");
         }
         panic!("the loop kept producing events; settle gave up");
     }
@@ -3439,7 +3126,7 @@ mod role_transition_takes_effect_at_once {
         raft.register_role_transition_listener(role_tx);
 
         let handle = tokio::spawn(async move {
-            let _ = raft.run().await;
+            raft.run().await.expect("the loop must stop cleanly on shutdown");
             raft
         });
         // The node steps down by itself once no quorum has answered for 2 x 50 ms.
@@ -3573,6 +3260,23 @@ mod role_transition_takes_effect_at_once {
         let_election_timer_expire().await;
         let _ = raft.handle_tick().await;
         assert_switched_to(&raft, "Follower", "a CheckQuorum step-down");
+    }
+
+    /// After a CheckQuorum step-down the loop re-arms its tick from the new role's deadline.
+    /// That deadline must be in the future: the loop polls the tick branch first, so a deadline
+    /// already passed would fire the tick again at once, forever, and no message or client
+    /// request would ever be handled.
+    #[tokio::test]
+    async fn test_leader_check_quorum_step_down_leaves_the_next_tick_in_the_future() {
+        let (mut raft, _shutdown) = raft_with_election(leader, 5, election_with(Ok(()), Ok(())));
+        let_election_timer_expire().await;
+        let _ = raft.handle_tick().await;
+        assert_switched_to(&raft, "Follower", "a CheckQuorum step-down");
+
+        assert!(
+            raft.role.next_deadline() > tokio::time::Instant::now(),
+            "the next tick must not be due already after the step-down"
+        );
     }
 
     // ---- Same-term step-downs right after an election ---------------------------------------
