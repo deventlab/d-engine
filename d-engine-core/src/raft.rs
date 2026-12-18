@@ -69,6 +69,9 @@ where
 
     #[cfg(test)]
     test_inbound_event_listener: Vec<mpsc::UnboundedSender<super::TestEvent>>,
+
+    #[cfg(feature = "dst")]
+    probe: Arc<crate::RaftProbe>,
 }
 
 pub struct SignalParams {
@@ -131,6 +134,11 @@ where
             node_config.clone(),
         );
 
+        #[cfg(feature = "dst")]
+        let commit_index = role.state().commit_index();
+        #[cfg(feature = "dst")]
+        let is_leader = matches!(role, RaftRole::Leader(_));
+
         Raft {
             node_id,
             ctx,
@@ -157,6 +165,13 @@ where
 
             #[cfg(test)]
             test_inbound_event_listener: Vec::new(),
+
+            #[cfg(feature = "dst")]
+            probe: {
+                let probe = crate::RaftProbe::default();
+                probe.publish(commit_index, is_leader);
+                Arc::new(probe)
+            },
         }
     }
 
@@ -315,6 +330,12 @@ where
             self.process_client_cmds().await?;
             self.process_inbound_events().await?;
             self.process_committed().await?;
+
+            #[cfg(feature = "dst")]
+            self.probe.publish(
+                self.role.state().commit_index(),
+                matches!(self.role, RaftRole::Leader(_)),
+            );
 
             let new_deadline = self.role.next_deadline();
             if new_deadline != tick.deadline() {
@@ -817,6 +838,13 @@ where
         Arc::clone(&self.role.state().shared_state().read_lease)
     }
 
+    /// Must be taken before [`Raft::run`]: the loop holds the node's lock until shutdown.
+    #[cfg(feature = "dst")]
+    #[doc(hidden)]
+    pub fn probe(&self) -> Arc<crate::RaftProbe> {
+        Arc::clone(&self.probe)
+    }
+
     pub fn current_term(&self) -> u64 {
         self.role.state().current_term()
     }
@@ -844,6 +872,9 @@ mod leader_discovered_tests;
 #[cfg(test)]
 #[path = "raft_test/merge_append_entries_tests.rs"]
 mod merge_append_entries_tests;
+#[cfg(all(test, feature = "dst"))]
+#[path = "raft_test/probe_tests.rs"]
+mod probe_tests;
 #[cfg(test)]
 #[path = "raft_test/process_inbound_events_tests.rs"]
 mod process_inbound_events_tests;

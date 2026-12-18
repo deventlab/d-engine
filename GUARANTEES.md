@@ -13,29 +13,33 @@ Applies to d-engine v0.3.0, tested on commit `b9d7acca`.
   the test could not have caught one. **Not yet verified**: promised, no evidence
   yet. **Known issue**: a limit we know about.
 - Evidence names a scenario from [jepsen/README.md](jepsen/README.md#scenarios).
+- **DST** says whether the deterministic simulation
+  ([d-engine-dst/README.md](d-engine-dst/README.md)) backs the promise yet, and which
+  ticket will make it. Today it checks Raft's own rules at every step, but runs no
+  client, so it backs no promise yet.
 - A negative control runs a deliberately broken build that the test must catch,
   which shows the test can fail. C-1 and C-6 have one; the others will get theirs
   once failpoints can break d-engine at chosen points (#492).
 
 ## Overview
 
-| ID | Promise | Status | Tickets |
-| --- | --- | --- | --- |
-| C-1 | Acknowledged writes are never lost | Verified | |
-| C-2 | Reads and writes are linearizable (the default read policy) | Verified | |
-| C-3 | Lease reads are linearizable | Known issue | [#405](https://github.com/deventlab/d-engine/issues/405) |
-| C-4 | Eventually consistent reads only return committed data | Not yet verified | [#501](https://github.com/deventlab/d-engine/issues/501) |
-| C-5 | The cluster serves again once a majority is back | Not yet verified | [#493](https://github.com/deventlab/d-engine/issues/493) |
-| C-6 | The cluster recovers after a restart | Verified | |
-| C-7 | A single node can grow into a cluster | Not yet verified | [#501](https://github.com/deventlab/d-engine/issues/501) |
-| C-8 | Learners never affect availability | Verified, for a stopped learner | [#501](https://github.com/deventlab/d-engine/issues/501) |
-| C-9 | Promotable learners become voters on their own | Verified | |
-| C-10 | Read-only learners never vote | Verified | |
-| C-11 | Promotion never creates two leaders | Verified, with a known gap | [#482](https://github.com/deventlab/d-engine/issues/482) |
-| C-12 | A learner that cannot be promoted is removed | Known issue | [#504](https://github.com/deventlab/d-engine/issues/504) |
-| C-13 | Watch events arrive in commit order | Verified, with a known gap | [#483](https://github.com/deventlab/d-engine/issues/483) |
-| C-14 | Scan then watch misses nothing and invents nothing | Verified | |
-| C-15 | A new node can join | Not yet verified | [#501](https://github.com/deventlab/d-engine/issues/501), [#500](https://github.com/deventlab/d-engine/issues/500) |
+| ID | Promise | Status | DST | Tickets |
+| --- | --- | --- | --- | --- |
+| C-1 | Acknowledged writes are never lost | Verified | Not yet, [#485](https://github.com/deventlab/d-engine/issues/485) | |
+| C-2 | Reads and writes are linearizable (the default read policy) | Verified | Not yet, [#485](https://github.com/deventlab/d-engine/issues/485) | |
+| C-3 | Lease reads are linearizable | Known issue | Not yet, [#485](https://github.com/deventlab/d-engine/issues/485), [#505](https://github.com/deventlab/d-engine/issues/505) | [#405](https://github.com/deventlab/d-engine/issues/405) |
+| C-4 | Eventually consistent reads only return committed data | Not yet verified | Not yet, [#485](https://github.com/deventlab/d-engine/issues/485) | [#501](https://github.com/deventlab/d-engine/issues/501) |
+| C-5 | The cluster serves again once a majority is back | Not yet verified | Not yet, [#485](https://github.com/deventlab/d-engine/issues/485) | [#493](https://github.com/deventlab/d-engine/issues/493) |
+| C-6 | The cluster recovers after a restart | Verified | Not yet, [#485](https://github.com/deventlab/d-engine/issues/485) | |
+| C-7 | A single node can grow into a cluster | Not yet verified | Not yet, [#502](https://github.com/deventlab/d-engine/issues/502) | [#501](https://github.com/deventlab/d-engine/issues/501) |
+| C-8 | Learners never affect availability | Verified, for a stopped learner | Not yet, [#502](https://github.com/deventlab/d-engine/issues/502) | [#501](https://github.com/deventlab/d-engine/issues/501) |
+| C-9 | Promotable learners become voters on their own | Verified | Not yet, [#502](https://github.com/deventlab/d-engine/issues/502) | |
+| C-10 | Read-only learners never vote | Verified | Not yet, [#502](https://github.com/deventlab/d-engine/issues/502) | |
+| C-11 | Promotion never creates two leaders | Verified, with a known gap | Not yet, [#502](https://github.com/deventlab/d-engine/issues/502) | [#482](https://github.com/deventlab/d-engine/issues/482) |
+| C-12 | A learner that cannot be promoted is removed | Known issue | Not yet, [#502](https://github.com/deventlab/d-engine/issues/502) | [#504](https://github.com/deventlab/d-engine/issues/504) |
+| C-13 | Watch events arrive in commit order | Verified, with a known gap | Not yet, [#507](https://github.com/deventlab/d-engine/issues/507) | [#483](https://github.com/deventlab/d-engine/issues/483) |
+| C-14 | Scan then watch misses nothing and invents nothing | Verified | Not yet, [#507](https://github.com/deventlab/d-engine/issues/507) | |
+| C-15 | A new node can join | Not yet verified | Not yet, [#502](https://github.com/deventlab/d-engine/issues/502) | [#501](https://github.com/deventlab/d-engine/issues/501), [#500](https://github.com/deventlab/d-engine/issues/500) |
 
 ## Safety
 

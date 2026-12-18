@@ -45,8 +45,11 @@ use tracing::error;
 
 use crate::client_manager::ClientManager;
 
+// Only the RocksDB-backed tests use it.
+#[cfg(feature = "rocksdb")]
 mod shared_state_machine;
 
+#[cfg(feature = "rocksdb")]
 pub use shared_state_machine::SharedStateMachine;
 
 // we are testing linearizable read from Leader directly, the latency should less than 1ms ideally

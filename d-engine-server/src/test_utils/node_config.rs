@@ -36,9 +36,11 @@ pub fn test_node_config() -> RaftNodeConfig {
 /// For tests that start a node through `EmbeddedEngine::start`, which takes no config argument and
 /// always builds its config from the environment. The variable is process-wide, so the tests that
 /// use it must not run in threads of one process at the same time: nextest runs every test in its
-/// own process.
+/// own process. Both of those start APIs exist only with the `rocksdb` feature.
+#[cfg(feature = "rocksdb")]
 pub struct ListenAddressEnv;
 
+#[cfg(feature = "rocksdb")]
 impl ListenAddressEnv {
     const VAR: &'static str = "RAFT__CLUSTER__LISTEN_ADDRESS";
 
@@ -48,6 +50,7 @@ impl ListenAddressEnv {
     }
 }
 
+#[cfg(feature = "rocksdb")]
 impl Drop for ListenAddressEnv {
     fn drop(&mut self) {
         unsafe { std::env::remove_var(Self::VAR) };

@@ -242,6 +242,7 @@ async fn test_restarted_candidate_stepping_down_to_its_leader_announces_it() {
         )),
         Some(restored),
         None,
+        None,
     );
 
     let mut replication_handler = MockReplicationCore::new();

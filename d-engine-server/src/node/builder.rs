@@ -106,6 +106,7 @@ where
     pub(super) storage_engine: Option<Arc<SE>>,
     pub(super) state_machine: Option<Arc<SM>>,
     pub(super) transport: Option<TR>,
+    pub(super) seed: Option<u64>,
 
     pub(super) node_config: RaftNodeConfig,
     pub(super) membership: Option<MOF<RaftTypeConfig<SE, SM, TR>>>,
@@ -118,7 +119,7 @@ where
     /// NodeBuilder ever runs — see `data_dir_lock()`'s doc comment.
     pub(super) data_dir_lock: Option<super::DataDirLock>,
 
-    pub(super) node: Option<Arc<Node<RaftTypeConfig<SE, SM, TR>>>>,
+    pub(crate) node: Option<Arc<Node<RaftTypeConfig<SE, SM, TR>>>>,
 }
 
 impl<SE, SM> NodeBuilder<SE, SM, GrpcTransport>
@@ -286,6 +287,7 @@ where
             storage_engine: None,
             state_machine: None,
             transport: None,
+            seed: None,
             membership: None,
             node_config,
             shutdown_signal,
@@ -315,13 +317,24 @@ where
         self
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "dst"))]
     /// Sets the transport the node uses to send messages to its peers.
     pub fn transport(
         mut self,
         transport: TR,
     ) -> Self {
         self.transport = Some(transport);
+        self
+    }
+
+    #[cfg(feature = "dst")]
+    /// Seeds the node's random number generator, so its election timeouts repeat from run to run.
+    /// Without it, the seed comes from the operating system.
+    pub fn seed(
+        mut self,
+        seed: u64,
+    ) -> Self {
+        self.seed = Some(seed);
         self
     }
 
@@ -578,6 +591,7 @@ where
             RaftRole::Learner(Box::new(LearnerState::new(
                 node_id,
                 node_config_arc.clone(),
+                self.seed,
             )))
         } else {
             RaftRole::Follower(Box::new(FollowerState::new(
@@ -585,6 +599,7 @@ where
                 node_config_arc.clone(),
                 raft_log.load_hard_state().expect("Failed to load hard state"),
                 last_applied_index,
+                self.seed,
             )))
         };
         let my_role_i32 = my_role.as_i32();

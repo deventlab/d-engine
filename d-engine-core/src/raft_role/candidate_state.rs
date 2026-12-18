@@ -128,7 +128,7 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
     }
 
     fn reset_timer(&mut self) {
-        self.timer.reset()
+        self.timer.reset(&mut self.shared_state.rng);
     }
 
     fn is_timer_expired(&self) -> bool {
@@ -149,7 +149,7 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
             return Ok(());
         }
         debug!("reset timer");
-        self.timer.reset();
+        self.timer.reset(&mut self.shared_state.rng);
 
         debug!("candidate::start_election...");
 
@@ -523,12 +523,17 @@ impl<T: TypeConfig> CandidateState<T> {
         node_id: u32,
         node_config: Arc<RaftNodeConfig>,
     ) -> Self {
-        Self {
-            shared_state: SharedState::new(node_id, None, None),
-            timer: ElectionTimer::new((
+        let mut shared_state = SharedState::new(node_id, None, None, None);
+        let timer = ElectionTimer::new(
+            (
                 node_config.raft.election.election_timeout_min,
                 node_config.raft.election.election_timeout_max,
-            )),
+            ),
+            &mut shared_state.rng,
+        );
+        Self {
+            shared_state,
+            timer,
             node_config,
             _marker: PhantomData,
             last_purged_index: None, //TODO

@@ -294,6 +294,7 @@ impl MockBuilder {
             arc_node_config.clone(),
             raft_log.load_hard_state().expect("Failed to load hard state"),
             Some(state_machine.last_applied().index),
+            None,
         ))));
 
         Raft::new(

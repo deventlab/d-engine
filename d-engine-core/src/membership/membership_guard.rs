@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::MembershipError;
@@ -17,7 +17,7 @@ pub struct MembershipGuard {
 
 #[derive(Clone)]
 pub struct InnerState {
-    pub nodes: HashMap<u32, NodeMeta>,
+    pub nodes: BTreeMap<u32, NodeMeta>,
     pub cluster_conf_version: u64,
 }
 

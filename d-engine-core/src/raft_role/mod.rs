@@ -33,6 +33,8 @@ use follower_state::FollowerState;
 pub use leader_state::ClusterMetadata;
 use leader_state::LeaderState;
 use learner_state::LearnerState;
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
 pub use read_lease::ReadLease;
 pub use read_lease::init_clock;
 pub use read_lease::now_ms;
@@ -106,6 +108,11 @@ pub struct SharedState {
     /// Only `LeaderState` writes it; followers never renew, so their LeaseRead is
     /// always invalid by design. Shared via clone() across role transitions.
     pub read_lease: Arc<ReadLease>,
+
+    /// Draws the election timeouts. Seeded by the test harness so a run can be
+    /// replayed; seeded from the OS otherwise. Kept here so it carries on across
+    /// role changes instead of starting over.
+    pub(super) rng: ChaCha8Rng,
 }
 
 impl Clone for SharedState {
@@ -117,6 +124,8 @@ impl Clone for SharedState {
             delivered_index: self.delivered_index,
             current_leader_id: AtomicU32::new(self.current_leader_id.load(Ordering::Acquire)),
             read_lease: Arc::clone(&self.read_lease),
+            // Only role changes clone this.
+            rng: self.rng.clone(),
         }
     }
 }
@@ -157,6 +166,7 @@ impl SharedState {
         node_id: u32,
         hard_state_from_db: Option<HardState>,
         last_applied_index_option: Option<u64>,
+        seed: Option<u64>,
     ) -> Self {
         let hard_state = if let Some(s) = hard_state_from_db {
             s
@@ -177,6 +187,7 @@ impl SharedState {
             delivered_index: last_applied_index_option.unwrap_or(0),
             current_leader_id: AtomicU32::new(0),
             read_lease: Arc::new(ReadLease::new()),
+            rng: Self::node_rng(seed, node_id),
         }
     }
 
@@ -269,6 +280,16 @@ impl SharedState {
         term: u64,
     ) {
         self.hard_state.current_term = term;
+    }
+
+    fn node_rng(
+        seed: Option<u64>,
+        node_id: u32,
+    ) -> ChaCha8Rng {
+        match seed {
+            Some(seed) => ChaCha8Rng::seed_from_u64(seed ^ u64::from(node_id)),
+            None => ChaCha8Rng::from_os_rng(),
+        }
     }
 }
 

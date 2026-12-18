@@ -1,4 +1,5 @@
 use rand::Rng;
+use rand_chacha::ChaCha8Rng;
 use tokio::time::Duration;
 use tokio::time::Instant;
 
@@ -10,10 +11,13 @@ pub struct ElectionTimer {
 
 impl ElectionTimer {
     /// @param: timeout_range: (ELECTION_TIMEOUT_MIN, ELECTION_TIMEOUT_MAX)
-    pub fn new(timeout_range: (u64, u64)) -> Self {
+    pub fn new(
+        timeout_range: (u64, u64),
+        rng: &mut ChaCha8Rng,
+    ) -> Self {
         let (min, max) = timeout_range;
         Self {
-            next_deadline: Instant::now() + Self::random_duration(min, max),
+            next_deadline: Instant::now() + Self::random_duration(min, max, rng),
             timeout_range,
         }
     }
@@ -28,18 +32,20 @@ impl ElectionTimer {
         }
     }
 
-    pub fn reset(&mut self) {
+    pub fn reset(
+        &mut self,
+        rng: &mut ChaCha8Rng,
+    ) {
         let (min, max) = self.timeout_range;
-        self.next_deadline = Instant::now() + Self::random_duration(min, max);
+        self.next_deadline = Instant::now() + Self::random_duration(min, max, rng);
     }
 
     pub fn random_duration(
         min: u64,
         max: u64,
+        rng: &mut ChaCha8Rng,
     ) -> Duration {
-        let mut rng = rand::rng();
-        let timeout = rng.random_range(min..max);
-        Duration::from_millis(timeout)
+        Duration::from_millis(rng.random_range(min..max))
     }
 
     pub fn next_deadline(&self) -> Instant {

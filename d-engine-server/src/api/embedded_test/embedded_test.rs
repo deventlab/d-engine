@@ -8,7 +8,6 @@ mod embedded_engine_tests {
     use crate::api::EmbeddedEngine;
     use crate::storage::FileStateMachine;
     use crate::storage::FileStorageEngine;
-    use crate::test_utils::ListenAddressEnv;
     use crate::test_utils::SharedStateMachine;
     use crate::test_utils::free_listen_address;
     use crate::test_utils::test_node_config;
@@ -343,6 +342,7 @@ mod embedded_engine_tests {
         use serial_test::serial;
 
         use super::*;
+        use crate::test_utils::ListenAddressEnv;
 
         // Tests for start() method with CONFIG_PATH have been moved to embedded_env_test.rs
         // to run sequentially and avoid environment variable race conditions

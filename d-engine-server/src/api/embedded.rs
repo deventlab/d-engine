@@ -115,6 +115,12 @@ use std::fmt::Debug;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(feature = "dst")]
+use d_engine_core::RaftProbe;
+#[cfg(feature = "dst")]
+use d_engine_core::Transport;
+
+use d_engine_core::TypeConfig;
 use tokio::sync::Mutex;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -122,6 +128,7 @@ use tracing::error;
 use tracing::info;
 
 use super::embedded_client::EmbeddedClient;
+use crate::Node;
 use crate::Result;
 use crate::StateMachine;
 use crate::StorageEngine;
@@ -371,7 +378,64 @@ impl EmbeddedEngine {
             );
         }
         let node = builder.start().await?;
+        Ok(Self::run_node(node, shutdown_tx))
+    }
 
+    /// Starts a node that talks to its peers through `transport` instead of gRPC.
+    ///
+    /// No port is bound and no RPC server runs. The caller delivers every message sent to
+    /// this node into the returned sender, the way the gRPC service does. The returned probe
+    /// shows the node's commit index and role, as of its last Raft loop iteration.
+    ///
+    /// Internal to the deterministic simulation tests (feature `dst`); not a public API.
+    #[cfg(feature = "dst")]
+    #[doc(hidden)]
+    pub async fn start_with_transport<SE, SM, TR>(
+        data_dir: impl AsRef<std::path::Path>,
+        storage_engine: Arc<SE>,
+        state_machine: SM,
+        transport: TR,
+        seed: u64,
+        node_config: d_engine_core::RaftNodeConfig,
+    ) -> Result<(
+        Self,
+        tokio::sync::mpsc::Sender<d_engine_core::InboundEvent>,
+        Arc<RaftProbe>,
+    )>
+    where
+        SE: StorageEngine + Debug + 'static,
+        SM: StateMachine + Debug + 'static,
+        TR: Transport + Debug + 'static,
+    {
+        info!("Starting embedded d-engine");
+        d_engine_core::init_clock();
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(());
+
+        let node = NodeBuilder::init(data_dir.as_ref(), node_config.validate()?, shutdown_rx)
+            .storage_engine(storage_engine)
+            .state_machine(state_machine)
+            .transport(transport)
+            .seed(seed)
+            .build()
+            .await?
+            .node
+            .ok_or_else(|| {
+                d_engine_core::SystemError::NodeStartFailed(
+                    "node build failed unexpectedly".to_string(),
+                )
+            })?;
+
+        let inbound = node.event_tx.clone();
+        let probe = node.raft_core.lock().await.probe();
+        Ok((Self::run_node(node, shutdown_tx), inbound, probe))
+    }
+
+    /// Spawns the built node's Raft loop and wraps the node in an engine handle.
+    fn run_node<T: TypeConfig>(
+        node: Arc<Node<T>>,
+        shutdown_tx: watch::Sender<()>,
+    ) -> Self {
         let leader_elected_rx = node.leader_change_notifier();
         let membership_rx = node.membership_change_notifier();
 
@@ -412,7 +476,7 @@ impl EmbeddedEngine {
 
         info!("Embedded d-engine started successfully");
 
-        Ok(Self {
+        Self {
             inner: Arc::new(Inner {
                 node_handle: Mutex::new(Some(node_handle)),
                 shutdown_tx,
@@ -422,7 +486,7 @@ impl EmbeddedEngine {
                 is_stopped: Mutex::new(false),
                 node_id,
             }),
-        })
+        }
     }
 }
 

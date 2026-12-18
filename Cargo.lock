@@ -519,6 +519,7 @@ dependencies = [
  "parking_lot",
  "prost",
  "rand",
+ "rand_chacha",
  "serde",
  "serial_test",
  "sha2",
@@ -533,6 +534,24 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tracing-test",
+]
+
+[[package]]
+name = "d-engine-dst"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "d-engine-core",
+ "d-engine-proto",
+ "d-engine-server",
+ "futures",
+ "rand",
+ "rand_chacha",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tonic",
 ]
 
 [[package]]
