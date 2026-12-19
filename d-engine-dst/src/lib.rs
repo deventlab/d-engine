@@ -4,6 +4,7 @@ pub mod acked_writes;
 pub mod all_checks;
 pub mod check;
 pub mod checks;
+pub mod client;
 pub mod driver;
 pub mod network;
 pub mod panics;
@@ -15,6 +16,8 @@ pub mod storage;
 mod acked_writes_test;
 #[cfg(test)]
 mod all_checks_test;
+#[cfg(test)]
+mod client_test;
 #[cfg(test)]
 mod driver_test;
 #[cfg(test)]
