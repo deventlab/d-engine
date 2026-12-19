@@ -34,7 +34,6 @@ use crate::PeerUpdate;
 use crate::RaftContext;
 use crate::RaftRequestWithSignal;
 use crate::client::ClientResponse;
-use crate::event::InternalEvent;
 use crate::raft_role::leader_state::LeaderState;
 use crate::role_state::PeerReplicationState;
 use crate::role_state::RaftRoleState;
@@ -377,7 +376,7 @@ async fn test_process_batch_higher_term() {
 
     let (tx1, rx1) = oneshot::channel();
     let batch = VecDeque::from(vec![mock_request(tx1)]);
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     // process_batch queues the write and returns Ok
     let result = context
@@ -401,13 +400,17 @@ async fn test_process_batch_higher_term() {
             &internal_event_tx,
         )
         .await;
-    assert!(ha_result.is_err());
+    let transition = &ha_result;
+    assert!(
+        matches!(ha_result, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "a higher term must make the leader ask to become Follower, got {ha_result:?}"
+    );
 
     assert_eq!(context.state.current_term(), 10);
-    assert!(matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::BecomeFollower(_))
-    ));
+    assert!(
+        matches!(transition, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "must ask the loop to become Follower, got {transition:?}"
+    );
 
     // Pending write receives TermOutdated error
     let response = rx1.await.unwrap().unwrap();
@@ -1285,7 +1288,7 @@ async fn test_verify_internal_quorum_higher_term() {
         wait_for_apply_event: false,
     };
 
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     state
         .execute_request_immediately(req, &raft_context, &internal_event_tx)
         .await
@@ -1300,12 +1303,12 @@ async fn test_verify_internal_quorum_higher_term() {
     let result = state
         .handle_append_result(2, Ok(higher_term_resp), &raft_context, &internal_event_tx)
         .await;
+    let transition = &result;
 
-    assert!(result.is_err());
-    assert!(matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::BecomeFollower(_))
-    ));
+    assert!(
+        matches!(transition, Ok(Some(crate::RoleTransition::Follower { .. }))),
+        "must ask the loop to become Follower, got {transition:?}"
+    );
 
     // Pending write receives TermOutdated error
     let response = resp_rx.await.unwrap().unwrap();

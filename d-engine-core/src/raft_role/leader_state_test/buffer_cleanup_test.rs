@@ -6,7 +6,6 @@ use prost::Message;
 use tokio::sync::watch;
 
 use crate::ClientCmd;
-use crate::InternalEvent;
 use crate::MockBuilder;
 use crate::RaftRole;
 use crate::client::ClientResponse;
@@ -73,10 +72,10 @@ async fn test_leader_stepdown_clears_pending_write_buffer() {
     raft.ctx.handlers.replication_handler = replication_handler;
 
     // Transition to Leader
-    raft.handle_internal_event(InternalEvent::BecomeCandidate)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Candidate)))
         .await
         .expect("Should become Candidate");
-    raft.handle_internal_event(InternalEvent::BecomeLeader)
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Leader)))
         .await
         .expect("Should become Leader");
 
@@ -112,9 +111,12 @@ async fn test_leader_stepdown_clears_pending_write_buffer() {
     }
 
     // Leader steps down to Follower (receives higher term)
-    raft.handle_internal_event(InternalEvent::BecomeFollower(Some(2)))
-        .await
-        .expect("Should become Follower");
+    raft.apply_transition(Ok(Some(crate::RoleTransition::Follower {
+        leader_id: Some(2),
+        replay: None,
+    })))
+    .await
+    .expect("Should become Follower");
 
     // Verify: Now in Follower state
     assert!(

@@ -99,11 +99,10 @@ async fn test_learner_tick_succeeds() {
 
     let mut state = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone());
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-    let (event_tx, _event_rx) = mpsc::channel(1);
 
     // Action: Tick
     assert!(
-        state.tick(&internal_event_tx, &event_tx, &context).await.is_ok(),
+        state.tick(&internal_event_tx, &context).await.is_ok(),
         "Learner tick should succeed"
     );
 }
@@ -1342,8 +1341,8 @@ async fn test_join_cluster_succeeds_large_cluster() {
 /// - Membership shows node has been promoted to Follower role
 ///
 /// Expected:
-/// - Sends BecomeFollower event
-/// - handle_inbound_event returns Ok()
+/// - Asks the loop to become Follower, with no message to replay
+/// - This learner knows no leader yet, so the promotion names none
 ///
 /// This validates learner promotion mechanism.
 ///
@@ -1371,25 +1370,60 @@ async fn test_learner_promotion_on_membership_applied() {
     context.membership = Arc::new(mock_membership);
 
     let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone());
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-
-    let result = state.handle_membership_applied(&context, &internal_event_tx).await;
+    let result = state.handle_membership_applied(&context).await;
     assert!(result.is_ok(), "MembershipApplied should succeed");
 
-    let internal_event = tokio::time::timeout(
-        std::time::Duration::from_millis(100),
-        internal_event_rx.recv(),
-    )
-    .await
-    .expect("Should receive event within timeout")
-    .expect("Channel should not be closed");
-
-    match internal_event {
-        crate::InternalEvent::BecomeFollower(leader_id) => {
-            assert_eq!(leader_id, None, "Should not specify leader on promotion");
+    match result {
+        Ok(Some(crate::RoleTransition::Follower { leader_id, replay })) => {
+            assert_eq!(
+                leader_id, None,
+                "a learner that knows no leader promotes without one"
+            );
+            assert!(replay.is_none(), "a promotion has no message to hand over");
         }
-        other => panic!("Expected BecomeFollower event, got: {other:?}"),
+        other => panic!("Expected the learner to ask to become Follower, got: {other:?}"),
     }
+}
+
+/// Learner 3 follows leader 1. A config change promotes it to voter.
+///
+/// Promotion does not change the term, so leader 1 still leads. The new follower must
+/// keep pointing at it: if it forgot, it would answer clients "no leader known" until
+/// the next AppendEntries, even though the cluster has a healthy leader.
+#[tokio::test]
+async fn test_learner_promotion_keeps_the_leader_it_follows() {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
+
+    let mut mock_membership = MockMembership::<MockTypeConfig>::new();
+    let promoted_node = NodeMeta {
+        id: 3,
+        address: "127.0.0.1:8003".to_string(),
+        role: NodeRole::Follower as i32,
+        status: NodeStatus::Active as i32,
+    };
+    mock_membership
+        .expect_retrieve_node_meta()
+        .with(eq(3))
+        .times(1)
+        .return_once(move |_| Some(promoted_node));
+    context.membership = Arc::new(mock_membership);
+
+    let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone());
+    state.shared_state().set_current_leader(1);
+
+    let result = state.handle_membership_applied(&context).await;
+
+    assert!(
+        matches!(
+            result,
+            Ok(Some(crate::RoleTransition::Follower {
+                leader_id: Some(1),
+                replay: None,
+            }))
+        ),
+        "the promoted follower must keep following leader 1, got {result:?}"
+    );
 }
 
 /// Test: LearnerState remains Learner on MembershipApplied
@@ -1426,20 +1460,13 @@ async fn test_learner_stays_learner_on_membership_applied() {
     context.membership = Arc::new(mock_membership);
 
     let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone());
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-
-    let result = state.handle_membership_applied(&context, &internal_event_tx).await;
+    let result = state.handle_membership_applied(&context).await;
     assert!(result.is_ok(), "MembershipApplied should succeed");
 
-    let timeout_result = tokio::time::timeout(
-        std::time::Duration::from_millis(100),
-        internal_event_rx.recv(),
-    )
-    .await;
-
-    if let Ok(Some(event)) = timeout_result {
-        panic!("Should not send role transition when still Learner, got: {event:?}");
-    }
+    assert!(
+        matches!(result, Ok(None)),
+        "Should not send role transition when still Learner, got: {result:?}"
+    );
 }
 
 /// Test: LearnerState handles node not found in membership
@@ -1469,23 +1496,16 @@ async fn test_learner_node_not_found_on_membership_applied() {
     context.membership = Arc::new(mock_membership);
 
     let mut state = LearnerState::<MockTypeConfig>::new(3, context.node_config.clone());
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-
-    let result = state.handle_membership_applied(&context, &internal_event_tx).await;
+    let result = state.handle_membership_applied(&context).await;
     assert!(
         result.is_ok(),
         "MembershipApplied should succeed even when node not found"
     );
 
-    let timeout_result = tokio::time::timeout(
-        std::time::Duration::from_millis(100),
-        internal_event_rx.recv(),
-    )
-    .await;
-
-    if let Ok(Some(event)) = timeout_result {
-        panic!("Should not send role transition when node not found, got: {event:?}");
-    }
+    assert!(
+        matches!(result, Ok(None)),
+        "Should not send role transition when node not found, got: {result:?}"
+    );
 }
 
 // ============================================================================
@@ -1526,7 +1546,7 @@ mod snapshot_tests {
             "Stale PromoteReadyLearners should be silently ignored"
         );
         assert!(
-            state.handle_self_removed(&internal_event_tx).is_ok(),
+            state.handle_self_removed().is_ok(),
             "Stale StepDownSelfRemoved should be silently ignored"
         );
     }

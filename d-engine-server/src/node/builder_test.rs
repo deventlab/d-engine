@@ -1,4 +1,7 @@
 use d_engine_core::storage_engine_test::EntryAt;
+use d_engine_proto::common::NodeRole;
+use d_engine_proto::common::NodeStatus;
+use d_engine_proto::server::cluster::NodeMeta;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -119,6 +122,50 @@ async fn test_build_creates_node() {
 
     // Verify that the node instance is generated
     assert!(builder.node.is_some());
+}
+
+/// Builds node 1 with the given role in `initial_cluster` and returns the role it starts in.
+async fn start_role_for(
+    role: NodeRole,
+    case: &str,
+) -> i32 {
+    let (_, shutdown_rx) = watch::channel(());
+    let temp_dir = tempdir().unwrap();
+    let file_sm = FileStateMachine::new(temp_dir.path().join("sm")).await.expect("create file sm");
+    let mut builder = NodeBuilder::<MockStorageEngine, FileStateMachine>::new_from_db_path(
+        temp_dir.path().to_str().unwrap(),
+        shutdown_rx,
+    )
+    .state_machine(file_sm)
+    .storage_engine(Arc::new(MockStorageEngine::with_id(format!(
+        "builder_test_start_role_{case}"
+    ))));
+    builder.node_config.cluster.initial_cluster = vec![NodeMeta {
+        id: 1,
+        address: "127.0.0.1:9081".to_string(),
+        role: role as i32,
+        status: NodeStatus::Promotable as i32,
+    }];
+    let builder = with_grpc_transport(builder).build().await.expect("build should succeed");
+    let node = builder.node.expect("build must produce a node");
+    node.raft_core.lock().await.role.as_i32()
+}
+
+/// A node listed as a learner in `initial_cluster` joins without a vote. It must start as
+/// Learner: started as Follower, it would run elections and vote before the cluster has
+/// promoted it. A node listed as a voter starts as Follower.
+#[tokio::test]
+async fn test_build_starts_a_learner_as_learner_and_a_voter_as_follower() {
+    assert_eq!(
+        start_role_for(NodeRole::Learner, "learner").await,
+        NodeRole::Learner as i32,
+        "a node configured as a learner must start as Learner"
+    );
+    assert_eq!(
+        start_role_for(NodeRole::Follower, "voter").await,
+        NodeRole::Follower as i32,
+        "a node configured as a voter must start as Follower"
+    );
 }
 
 /// A node that stopped between installing a snapshot and purging its log restarts with the state

@@ -10,7 +10,6 @@ use async_trait::async_trait;
 use d_engine_proto::common::LogId;
 use d_engine_proto::common::NodeRole::Candidate;
 use d_engine_proto::common::NodeRole::Follower;
-use d_engine_proto::common::NodeRole::Learner;
 use d_engine_proto::server::cluster::LeaderDiscoveryResponse;
 use d_engine_proto::server::election::VoteResponse;
 use d_engine_proto::server::storage::SnapshotMetadata;
@@ -43,6 +42,7 @@ use crate::RaftContext;
 use crate::RaftLog;
 use crate::RaftNodeConfig;
 use crate::Result;
+use crate::RoleTransition;
 use crate::StateTransitionError;
 use crate::TypeConfig;
 use crate::role_state::PendingAcks;
@@ -145,15 +145,6 @@ impl<T: TypeConfig> RaftRoleState for FollowerState<T> {
 
         Err(StateTransitionError::InvalidTransition.into())
     }
-    fn become_learner(&self) -> Result<RaftRole<T>> {
-        info!(
-            "Node {} term {} transitioning to Learner",
-            self.node_id(),
-            self.current_term(),
-        );
-        print_role_transition_line(Follower as i32, Learner as i32, self.current_term());
-        Ok(RaftRole::Learner(Box::new(self.into())))
-    }
 
     //--- Timer releated ---
     fn is_timer_expired(&self) -> bool {
@@ -174,12 +165,11 @@ impl<T: TypeConfig> RaftRoleState for FollowerState<T> {
     ///  step as Candidate
     async fn tick(
         &mut self,
-        internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-        _event_tx: &mpsc::Sender<InboundEvent>,
+        _internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
         ctx: &RaftContext<T>,
-    ) -> Result<()> {
+    ) -> Result<Option<RoleTransition>> {
         if Instant::now() < self.timer.next_deadline() {
-            return Ok(());
+            return Ok(None);
         }
 
         debug!("reset timer");
@@ -190,15 +180,10 @@ impl<T: TypeConfig> RaftRoleState for FollowerState<T> {
         // Re-armed above so a node that must not campaign does not spin on an expired timer.
         if !self.is_active_voter(ctx) {
             debug!("follower: not an active voter, skipping election");
-            return Ok(());
+            return Ok(None);
         }
 
-        internal_event_tx.send(InternalEvent::BecomeCandidate).map_err(|e| {
-            error!("Failed to send: {:?}", e);
-            NetworkError::SingalSendFailed(format!("{:?}", e))
-        })?;
-
-        Ok(())
+        Ok(Some(RoleTransition::Candidate))
     }
 
     async fn handle_inbound_event(
@@ -206,7 +191,7 @@ impl<T: TypeConfig> RaftRoleState for FollowerState<T> {
         inbound_event: InboundEvent,
         ctx: &RaftContext<T>,
         internal_event_tx: mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()> {
+    ) -> Result<Option<RoleTransition>> {
         let state_snapshot = self.state_snapshot();
         let my_term = self.current_term();
 
@@ -247,7 +232,7 @@ impl<T: TypeConfig> RaftRoleState for FollowerState<T> {
                         error!("Failed to send: {:?}", e);
                         NetworkError::SingalSendFailed(format!("{:?}", e))
                     })?;
-                    return Ok(());
+                    return Ok(None);
                 }
 
                 match ctx
@@ -375,7 +360,7 @@ impl<T: TypeConfig> RaftRoleState for FollowerState<T> {
                     NetworkError::SingalSendFailed(format!("{:?}", e))
                 })?;
 
-                return Ok(());
+                return Ok(None);
             }
 
             InboundEvent::FatalError { source, error } => {
@@ -386,7 +371,7 @@ impl<T: TypeConfig> RaftRoleState for FollowerState<T> {
             }
         }
 
-        Ok(())
+        Ok(None)
     }
 
     async fn handle_apply_completed(
@@ -463,9 +448,8 @@ impl<T: TypeConfig> RaftRoleState for FollowerState<T> {
     async fn handle_membership_applied(
         &mut self,
         _ctx: &RaftContext<Self::T>,
-        _internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()> {
-        Ok(())
+    ) -> Result<Option<RoleTransition>> {
+        Ok(None)
     }
 
     fn pending_purge_upto_mut(&mut self) -> Option<&mut Option<LogId>> {

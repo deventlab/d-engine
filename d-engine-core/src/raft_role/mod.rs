@@ -65,6 +65,19 @@ pub enum RaftRole<T: TypeConfig> {
     Learner(Box<LearnerState<T>>),
 }
 
+/// A role change a role asks for. The Raft loop applies it before it hands the role anything
+/// else, so no event, tick or client command runs in the old role (#517).
+#[must_use]
+#[derive(Debug)]
+pub(crate) enum RoleTransition {
+    Follower {
+        leader_id: Option<u32>,
+        replay: Option<InboundEvent>,
+    },
+    Candidate,
+    Leader,
+}
+
 #[derive(Clone, Debug, Copy)]
 pub struct HardState {
     /// Persistent state on all servers(Updated on stable storage before
@@ -223,12 +236,19 @@ impl SharedState {
         if let Some(t) = term
             && t != next.current_term
         {
+            // A node's term only moves forward. A lower term here means a caller passed a stale
+            // term; saving it would let this node vote or lead again in a term it already used.
+            // Stop before anything is written, in every build (#517).
+            assert!(
+                t > next.current_term,
+                "term must not go back: current {}, asked to save {}",
+                next.current_term,
+                t
+            );
             // Raft §5.1: a new term starts with `votedFor = null`. A vote cast in an older
             // term must not outlive the term change, or it blocks a legitimate vote request
             // in the new term. A vote supplied by the caller is applied below.
-            if t > next.current_term {
-                next.voted_for = None;
-            }
+            next.voted_for = None;
             next.current_term = t;
             changed = true;
         }
@@ -329,9 +349,6 @@ impl<T: TypeConfig> RaftRole<T> {
     pub(crate) fn become_follower(&self) -> Result<RaftRole<T>> {
         self.state().become_follower()
     }
-    pub(crate) fn become_learner(&self) -> Result<RaftRole<T>> {
-        self.state().become_learner()
-    }
     /// Move the withheld-ACK queue out of the current role before a transition.
     /// Only Follower and Learner keep one; every other role yields an empty map.
     ///
@@ -394,14 +411,13 @@ impl<T: TypeConfig> RaftRole<T> {
     pub(crate) async fn tick(
         &mut self,
         internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-        event_tx: &mpsc::Sender<InboundEvent>,
         ctx: &RaftContext<T>,
-    ) -> Result<()>
+    ) -> Result<Option<RoleTransition>>
     where
         T: TypeConfig,
     {
         trace!("raft_role:tick");
-        self.state_mut().tick(internal_event_tx, event_tx, ctx).await
+        self.state_mut().tick(internal_event_tx, ctx).await
     }
 
     pub(crate) async fn handle_inbound_event(
@@ -409,7 +425,7 @@ impl<T: TypeConfig> RaftRole<T> {
         inbound_event: InboundEvent,
         ctx: &RaftContext<T>,
         internal_event_tx: mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()>
+    ) -> Result<Option<RoleTransition>>
     where
         T: TypeConfig,
     {
@@ -506,7 +522,7 @@ impl<T: TypeConfig> RaftRole<T> {
         result: crate::Result<d_engine_proto::server::replication::AppendEntriesResponse>,
         ctx: &RaftContext<T>,
         internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-    ) -> crate::Result<()> {
+    ) -> crate::Result<Option<RoleTransition>> {
         self.state_mut()
             .handle_append_result(follower_id, result, ctx, internal_event_tx)
             .await
@@ -560,23 +576,19 @@ impl<T: TypeConfig> RaftRole<T> {
     /// Node was removed from cluster membership; step down immediately per Raft protocol.
     /// Leader: emits `BecomeFollower`. Non-leader: unreachable (only Leader proposes
     /// self-removal via config change).
-    pub(crate) fn handle_self_removed(
-        &mut self,
-        internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()> {
-        self.state_mut().handle_self_removed(internal_event_tx)
+    pub(crate) fn handle_self_removed(&mut self) -> Result<Option<RoleTransition>> {
+        self.state_mut().handle_self_removed()
     }
 
     /// Membership config change applied to state — refresh any role-local derived state.
     /// Leader: invalidates `cluster_metadata` cache for hot-path reads.
-    /// Learner: checks if it was promoted to Voter; emits `BecomeFollower` if so.
+    /// Learner: checks if it was promoted to Voter; asks to become Follower if so.
     /// Follower/Candidate: no-op.
     pub(crate) async fn handle_membership_applied(
         &mut self,
         ctx: &RaftContext<T>,
-        internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()> {
-        self.state_mut().handle_membership_applied(ctx, internal_event_tx).await
+    ) -> Result<Option<RoleTransition>> {
+        self.state_mut().handle_membership_applied(ctx).await
     }
 }
 

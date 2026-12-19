@@ -450,29 +450,23 @@ async fn test_new_leader_accepts_writes_for_one_window_then_needs_a_quorum_ack()
 // Writes are rejected much earlier (see above); this is the backstop that hands leadership over.
 // ============================================================================
 
-/// Runs one leader tick and returns the internal events it produced.
+/// Runs one leader tick and returns the role change it asks the Raft loop for.
 async fn tick_once(
     state: &mut LeaderState<MockTypeConfig>,
     ctx: &crate::RaftContext<MockTypeConfig>,
-) -> Vec<crate::InternalEvent> {
-    let (internal_event_tx, mut internal_event_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (raft_tx, _raft_rx) = tokio::sync::mpsc::channel(1);
-    state.tick(&internal_event_tx, &raft_tx, ctx).await.expect("tick");
-    let mut events = vec![];
-    while let Ok(event) = internal_event_rx.try_recv() {
-        events.push(event);
-    }
-    events
+) -> Option<crate::RoleTransition> {
+    let (internal_event_tx, _internal_event_rx) = tokio::sync::mpsc::unbounded_channel();
+    state.tick(&internal_event_tx, ctx).await.expect("tick")
 }
 
-fn became_follower(events: &[crate::InternalEvent]) -> bool {
-    events.iter().any(|e| matches!(e, crate::InternalEvent::BecomeFollower(_)))
+fn became_follower(transition: &Option<crate::RoleTransition>) -> bool {
+    matches!(transition, Some(crate::RoleTransition::Follower { .. }))
 }
 
 /// Test: no quorum ACK for longer than the limit makes the leader step down.
 ///
 /// Expected:
-/// - The tick emits `BecomeFollower`.
+/// - The tick asks the Raft loop to become Follower.
 #[tokio::test]
 async fn test_leader_steps_down_when_no_quorum_ack_beyond_the_limit() {
     let (mut state, ctx) = write_admission_leader().await;
@@ -543,35 +537,6 @@ async fn test_single_voter_leader_never_steps_down_for_lack_of_acks() {
     let events = tick_once(&mut state, &ctx).await;
 
     assert!(!became_follower(&events), "got: {events:?}");
-}
-
-/// Test: after a step-down tick the leader's next tick deadline is in the future.
-///
-/// The Raft loop is a `biased` select with the tick branch first. The step-down tick returns
-/// before the heartbeat code re-arms the replication timer, so if the deadline stays in the
-/// past the tick fires again at once, forever, and the branch that processes the
-/// `BecomeFollower` event (and every client request) is never polled: the leader never leaves.
-///
-/// Expected:
-/// - `BecomeFollower` is emitted AND `next_deadline()` is later than now.
-#[tokio::test]
-async fn test_step_down_tick_does_not_leave_the_tick_branch_ready() {
-    let (mut state, ctx) = write_admission_leader_with_heartbeat(5).await;
-    quorum_acks_now(&mut state);
-    // Silent past the step-down limit, and past the replication deadline that fires the tick.
-    sleep_ms(write_admission_test_window_ms() * 2);
-
-    let events = tick_once(&mut state, &ctx).await;
-
-    assert!(
-        became_follower(&events),
-        "precondition: the leader must step down, got: {events:?}"
-    );
-    assert!(
-        state.next_deadline() > tokio::time::Instant::now(),
-        "the tick branch must not stay ready after a step-down, or the biased Raft loop never \
-         processes BecomeFollower and never answers a client"
-    );
 }
 
 /// Test: a write accepted before the silence is answered `NotLeader` when the leader steps down.

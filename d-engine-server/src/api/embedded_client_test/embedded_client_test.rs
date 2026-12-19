@@ -117,11 +117,13 @@ mod integration_tests {
         let db_path = temp_dir.path().join("db");
 
         let config_path = temp_dir.path().join("d-engine.toml");
-        let port = 50000 + (std::process::id() % 10000);
+        // The operating system picks a free port; a port derived from the process id can fall
+        // on one that another test or connection already holds.
+        let listen_address = crate::test_utils::free_listen_address();
         let config_content = format!(
             r#"
 [cluster]
-listen_address = "127.0.0.1:{}"
+listen_address = "{}"
 data_dir = "{}"
 single_node = true
 
@@ -137,7 +139,7 @@ process_idle_flush_interval_ms = 1
 max_batch_size = 1
 
 "#,
-            port,
+            listen_address,
             db_path.display()
         );
         std::fs::write(&config_path, config_content).expect("Failed to write config");

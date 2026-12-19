@@ -321,7 +321,7 @@ impl Rig {
         ids: &[u32],
     ) {
         *self.peers.lock().unwrap() = ids.iter().map(|id| peer(*id)).collect();
-        self.leader.handle_membership_applied(&self.ctx, &self.events_tx).await.unwrap();
+        self.leader.handle_membership_applied(&self.ctx).await.unwrap();
     }
 
     /// Feeds every snapshot completion that arrives within `wait` to the leader, as the Raft

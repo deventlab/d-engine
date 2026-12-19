@@ -30,7 +30,6 @@ use crate::client::ClientWriteRequest;
 use crate::config::RaftNodeConfig;
 use crate::config::ReadConsistencyPolicy;
 use crate::event::InboundEvent;
-use crate::event::InternalEvent;
 use crate::raft_role::leader_state::LeaderState;
 use crate::role_state::RaftRoleState;
 use crate::test_utils::create_test_chunk;
@@ -157,21 +156,24 @@ async fn test_handle_vote_request_step_down_on_higher_term() {
 
     // Prepare function params
     let (resp_tx, resp_rx) = oneshot::channel();
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let inbound_event = setup_handle_inbound_event_case1_params(resp_tx, updated_term);
 
     let r = state.handle_inbound_event(inbound_event, &context, internal_event_tx).await;
+    let transition = &r;
     assert!(r.is_ok());
 
     // Step to Follower
-    assert!(matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::BecomeFollower(_))
-    ));
-    assert!(matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::ReprocessEvent(_))
-    ));
+    assert!(
+        matches!(
+            transition,
+            Ok(Some(crate::RoleTransition::Follower {
+                replay: Some(_),
+                ..
+            }))
+        ),
+        "must ask the loop to become Follower, got {transition:?}"
+    );
 
     // Term should be updated
     assert_eq!(state.current_term(), updated_term);
@@ -179,6 +181,8 @@ async fn test_handle_vote_request_step_down_on_higher_term() {
     // Make sure this assert is at the end of the test function.
     // Because we should wait handle_inbound_event fun finish running after the role
     // events been consumed above.
+    // The request, with its reply channel, now travels in the returned transition.
+    drop(r);
     assert!(resp_rx.await.is_err());
 }
 
@@ -255,13 +259,19 @@ async fn test_step_down_self_removed_revokes_lease_before_become_follower() {
         "precondition: lease must be valid"
     );
 
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-    leader_state.handle_self_removed(&internal_event_tx).unwrap();
+    let transition = leader_state.handle_self_removed();
+    assert!(transition.is_ok(), "{transition:?}");
 
-    assert!(matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::BecomeFollower(None))
-    ));
+    assert!(
+        matches!(
+            transition,
+            Ok(Some(crate::RoleTransition::Follower {
+                leader_id: None,
+                ..
+            }))
+        ),
+        "must ask the loop to become Follower, got {transition:?}"
+    );
     assert!(
         !lease.is_valid(crate::now_ms()),
         "lease must be revoked at the detection point, before the Raft loop handles BecomeFollower"
@@ -380,28 +390,87 @@ async fn test_handle_append_entries_step_down_on_higher_term() {
     let (resp_tx, resp_rx) = oneshot::channel();
     let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
 
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     // Test fun
-    assert!(
-        state
-            .handle_inbound_event(inbound_event, &context, internal_event_tx)
-            .await
-            .is_ok()
-    );
+    let transition = state.handle_inbound_event(inbound_event, &context, internal_event_tx).await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     // Validate criterias: step down as Follower
-    assert!(matches!(
-        internal_event_rx.try_recv(),
-        Ok(InternalEvent::BecomeFollower(_))
-    ));
-    assert!(matches!(
-        internal_event_rx.try_recv().unwrap(),
-        InternalEvent::ReprocessEvent(_)
-    ));
+    assert!(
+        matches!(
+            transition,
+            Ok(Some(crate::RoleTransition::Follower {
+                replay: Some(_),
+                ..
+            }))
+        ),
+        "must ask the loop to become Follower, got {transition:?}"
+    );
 
     // Validate no response received
+    // The request, with its reply channel, now travels in the returned transition.
+    drop(transition);
     assert!(resp_rx.await.is_err());
+}
+
+/// Leader A (term 10) hears AppendEntries from node 7 in term 11 and steps down.
+///
+/// The loop names node 7 as leader as soon as the call returns. If term 11 were saved
+/// only later, when the follower replays the request, A would for a while report
+/// "leader is 7" while its own term is still 10, and a crash in between would leave
+/// term 10 on disk. So term 11 must be on disk before the call returns, as on every
+/// other step-down on a higher term.
+#[tokio::test]
+async fn test_handle_append_entries_higher_term_saves_term_before_stepping_down() {
+    let my_term = 10;
+    let request_term = my_term + 1;
+    let new_leader_id = 7;
+
+    let mut raft_log = MockRaftLog::new();
+    raft_log
+        .expect_save_hard_state()
+        .withf(move |s| s.current_term == request_term && s.voted_for.is_none())
+        .times(1)
+        .returning(|_| Ok(()));
+
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let context = MockBuilder::new(graceful_rx)
+        .with_db_path("/tmp/test_handle_append_entries_higher_term_saves_term_before_stepping_down")
+        .with_raft_log(raft_log)
+        .build_context();
+    let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
+    state.shared_state_mut().update_current_term(my_term);
+
+    let append_entries_request = AppendEntriesRequest {
+        term: request_term,
+        leader_id: new_leader_id,
+        prev_log_index: 0,
+        prev_log_term: 1,
+        entries: vec![],
+        leader_commit_index: 0,
+    };
+    let (resp_tx, _resp_rx) = oneshot::channel();
+    let inbound_event = InboundEvent::AppendEntries(append_entries_request, vec![resp_tx]);
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+
+    let transition = state.handle_inbound_event(inbound_event, &context, internal_event_tx).await;
+
+    assert!(
+        matches!(
+            transition,
+            Ok(Some(crate::RoleTransition::Follower {
+                leader_id: Some(7),
+                replay: Some(_),
+            }))
+        ),
+        "must ask the loop to follow node 7, got {transition:?}"
+    );
+    assert_eq!(
+        state.current_term(),
+        request_term,
+        "term 11 must be adopted before the loop names node 7 as leader"
+    );
 }
 
 // ============================================================================
@@ -697,7 +766,7 @@ async fn test_handle_client_read_encounters_higher_term() {
     let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Read(client_read_request, resp_tx);
 
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     // Push to buffer and flush: read deferred to pending_reads[1]
     state.push_client_cmd(cmd, &context);
@@ -709,17 +778,22 @@ async fn test_handle_client_read_encounters_higher_term() {
         term: 10, // higher than leader_term=1
         result: None,
     };
-    state
+    let transition = state
         .handle_append_result(2, Ok(higher_term_resp), &context, &internal_event_tx)
-        .await
-        .unwrap_err(); // Expected to return Err(HigherTerm)
+        .await;
+    assert!(transition.is_ok(), "{transition:?}");
 
     // Validation criteria 1: Leader commit should remain unchanged
     assert_eq!(state.shared_state().commit_index, 1);
 
-    // Validation criteria 2: event "InternalEvent::BecomeFollower" should be received
-    let event = internal_event_rx.try_recv().unwrap();
-    assert!(matches!(event, InternalEvent::BecomeFollower(None)));
+    // Validation criteria 2: the leader asks the Raft loop to become Follower, no leader known
+    assert!(matches!(
+        transition,
+        Ok(Some(crate::RoleTransition::Follower {
+            leader_id: None,
+            ..
+        }))
+    ));
 
     // Drain pending reads (step-down cleanup) → sends Unavailable to clients
     state.drain_read_buffer().expect("drain should succeed");
@@ -886,8 +960,8 @@ async fn test_drain_read_buffer_clears_pending_reads_on_stepdown() {
 ///
 /// Per Raft protocol, after a leader commits its own removal from the cluster
 /// it must immediately step down to Follower. This test verifies:
-/// 1. handle_inbound_event returns Ok(())
-/// 2. A BecomeFollower(None) event is sent on internal_event_tx
+/// 1. handle_self_removed returns Ok
+/// 2. It asks the Raft loop to become Follower with no known leader
 #[tokio::test]
 async fn test_step_down_self_removed_sends_become_follower() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
@@ -896,15 +970,17 @@ async fn test_step_down_self_removed_sends_become_follower() {
     let node_config = raft_context.node_config();
     let mut leader_state = LeaderState::<MockTypeConfig>::new(1, node_config);
 
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
-    let result = leader_state.handle_self_removed(&internal_event_tx);
+    let transition = leader_state.handle_self_removed();
 
-    assert!(result.is_ok(), "StepDownSelfRemoved must return Ok");
-
-    let event = internal_event_rx.try_recv().expect("BecomeFollower event must be sent");
     assert!(
-        matches!(event, InternalEvent::BecomeFollower(None)),
-        "Expected BecomeFollower(None), got: {event:?}"
+        matches!(
+            transition,
+            Ok(Some(crate::RoleTransition::Follower {
+                leader_id: None,
+                replay: None,
+            }))
+        ),
+        "removal must ask the Raft loop to become Follower with no leader, got: {transition:?}"
     );
 }
 

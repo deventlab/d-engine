@@ -59,24 +59,15 @@ impl ClientCmd {
 
 #[derive(Debug)]
 pub enum InternalEvent {
-    BecomeFollower(Option<u32>), // BecomeFollower(Option<leader_id>)
-    BecomeCandidate,
-    BecomeLeader,
-    BecomeLearner,
-
     /// A follower or learner heard from a leader it did not know for the current term:
     /// a new leader, the same leader in a later term, or any leader after a restart
     /// No state transition - pure notification for watch channel
     LeaderDiscovered(u32, u64), // (leader_id, term)
 
-    ReprocessEvent(Box<InboundEvent>), //Replay the inbound event when step down as another role
-
     /// Notify Raft loop that log entries up to `durable_index` are crash-safe (fsync complete).
     /// Sent by batch_processor after flush completes.
     /// Follower/Learner: triggers pending ACK send. Leader: triggers commit re-calculation.
-    LogFlushed {
-        durable_index: u64,
-    },
+    LogFlushed { durable_index: u64 },
 
     /// Raw fsync-completion mark — NOT yet validated. Consumer must call
     /// `raft_log().try_advance_durable_index(mark)`, which re-checks the entry's
@@ -113,9 +104,7 @@ pub enum InternalEvent {
     /// Noop entry committed — leader has confirmed quorum leadership.
     /// Sent by LeaderState::drain_commit_actions when the noop log index is committed.
     /// Raft loop responds by calling on_noop_committed() + notify_leader_change().
-    NoopCommitted {
-        term: u64,
-    },
+    NoopCommitted { term: u64 },
 
     /// State machine apply completed — processed at P2 (unbounded internal_event_tx) to avoid
     /// priority inversion: AppendEntries RPCs at P4 (bounded event_tx) must not starve
@@ -156,16 +145,11 @@ pub enum InternalEvent {
     /// Emitted by the replication worker's recv task when it gets an Err from the stream.
     /// Raft loop resets `next_index[peer] = match_index[peer] + 1` so that the next
     /// heartbeat re-sends any unACKed entries.  Worker handles reconnection internally.
-    PeerStreamError {
-        peer_id: u32,
-    },
+    PeerStreamError { peer_id: u32 },
 
     /// Fatal error from SM worker — node must shutdown.
     /// Sent via internal_event_tx (P2) so it is not blocked behind external RPCs on event_tx (P4).
-    FatalError {
-        source: String,
-        error: String,
-    },
+    FatalError { source: String, error: String },
 }
 
 #[derive(Debug)]

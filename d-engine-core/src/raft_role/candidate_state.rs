@@ -7,7 +7,6 @@ use d_engine_proto::common::LogId;
 use d_engine_proto::common::NodeRole::Candidate;
 use d_engine_proto::common::NodeRole::Follower;
 use d_engine_proto::common::NodeRole::Leader;
-use d_engine_proto::common::NodeRole::Learner;
 use d_engine_proto::server::election::VoteResponse;
 use d_engine_proto::server::election::VotedFor;
 use tokio::sync::mpsc;
@@ -38,6 +37,7 @@ use crate::RaftContext;
 use crate::RaftLog;
 use crate::RaftNodeConfig;
 use crate::ReplicationCore;
+use crate::RoleTransition;
 use crate::StateTransitionError;
 use crate::TypeConfig;
 use crate::utils::cluster_printer::print_role_transition_line;
@@ -117,16 +117,6 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
         Ok(RaftRole::Follower(Box::new(self.into())))
     }
 
-    fn become_learner(&self) -> Result<RaftRole<T>> {
-        info!(
-            "Node {} term {} transitioning to Learner",
-            self.node_id(),
-            self.current_term(),
-        );
-        print_role_transition_line(Candidate as i32, Learner as i32, self.current_term());
-        Ok(RaftRole::Learner(Box::new(self.into())))
-    }
-
     fn reset_timer(&mut self) {
         self.timer.reset()
     }
@@ -141,12 +131,11 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
     /// Election Timeout: as candidate, it should send vote requests now
     async fn tick(
         &mut self,
-        internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-        _inbound_event_tx: &mpsc::Sender<InboundEvent>,
+        _internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
         ctx: &RaftContext<T>,
-    ) -> Result<()> {
+    ) -> Result<Option<RoleTransition>> {
         if Instant::now() < self.timer.next_deadline() {
-            return Ok(());
+            return Ok(None);
         }
         debug!("reset timer");
         self.timer.reset();
@@ -155,7 +144,7 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
 
         if !self.is_active_voter(ctx) {
             debug!("candidate: not an active voter, skipping election");
-            return Ok(());
+            return Ok(None);
         }
 
         // The timer is already re-armed above, so skipping here waits a full election timeout.
@@ -165,11 +154,11 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
                 debug!(
                     "candidate: a committed membership change is not applied yet, skipping election"
                 );
-                return Ok(());
+                return Ok(None);
             }
             Err(e) => {
                 warn!("candidate: cannot read the unapplied log range ({e:?}), skipping election");
-                return Ok(());
+                return Ok(None);
             }
         }
 
@@ -190,12 +179,15 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
                 higher_term,
             )))) => {
                 self.commit_hard_state(ctx, Some(higher_term), None)?;
-                self.send_become_follower_event(None, internal_event_tx)?;
-                return Ok(());
+
+                return Ok(Some(RoleTransition::Follower {
+                    leader_id: None,
+                    replay: None,
+                }));
             }
             Err(e) => {
                 info!("candidate broadcast_pre_vote_requests with error: {:?}", e);
-                return Ok(());
+                return Ok(None);
             }
         }
 
@@ -223,25 +215,22 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
         match r {
             Ok(_) => {
                 debug!("BecomeLeader");
-                if let Err(e) = internal_event_tx.send(InternalEvent::BecomeLeader) {
-                    error!(
-                        "self.my_role_change_event_sender.send(RaftRole::Leader) failed: {:?}",
-                        e
-                    );
-                }
+                return Ok(Some(RoleTransition::Leader));
             }
             Err(Error::Consensus(ConsensusError::Election(ElectionError::HigherTerm(
                 higher_term,
             )))) => {
                 self.commit_hard_state(ctx, Some(higher_term), None)?;
-
-                self.send_become_follower_event(None, internal_event_tx)?;
+                return Ok(Some(RoleTransition::Follower {
+                    leader_id: None,
+                    replay: None,
+                }));
             }
             Err(e) => {
                 info!("candidate broadcast_vote_requests with error: {:?}", e);
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Trigger an independent snapshot on this role (Raft §7 — each server snapshots
@@ -264,8 +253,8 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
         &mut self,
         inbound_event: InboundEvent,
         ctx: &RaftContext<T>,
-        internal_event_tx: mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()> {
+        _internal_event_tx: mpsc::UnboundedSender<InternalEvent>,
+    ) -> Result<Option<RoleTransition>> {
         let my_term = self.current_term();
         match inbound_event {
             InboundEvent::ReceivePreVoteRequest(vote_request, sender) => {
@@ -306,15 +295,14 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
                     )
                 {
                     self.commit_hard_state(ctx, Some(vote_request.term), None)?;
-                    self.send_become_follower_event(None, &internal_event_tx)?;
 
                     info!(
                         "Candidate will not process ReceiveVoteRequest, it should let Follower do it."
                     );
-                    self.send_replay_inbound_event(
-                        &internal_event_tx,
-                        InboundEvent::ReceiveVoteRequest(vote_request, sender),
-                    )?;
+                    return Ok(Some(RoleTransition::Follower {
+                        leader_id: None,
+                        replay: Some(InboundEvent::ReceiveVoteRequest(vote_request, sender)),
+                    }));
                 } else {
                     let response = VoteResponse {
                         term: my_term,
@@ -365,22 +353,15 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
                         self.commit_hard_state(ctx, Some(append_entries_request.term), None)?;
                     }
 
-                    // Keep syncing leader_id (hot-path: ~5ns atomic store)
-                    self.shared_state().set_current_leader(append_entries_request.leader_id);
-
-                    // Step down as Follower
-                    self.send_become_follower_event(
-                        Some(append_entries_request.leader_id),
-                        &internal_event_tx,
-                    )?;
-
                     info!(
                         "Candidate will not process AppendEntries request, it should let Follower do it."
                     );
-                    self.send_replay_inbound_event(
-                        &internal_event_tx,
-                        InboundEvent::AppendEntries(append_entries_request, senders),
-                    )?;
+
+                    // Step down as Follower
+                    return Ok(Some(RoleTransition::Follower {
+                        leader_id: Some(append_entries_request.leader_id),
+                        replay: Some(InboundEvent::AppendEntries(append_entries_request, senders)),
+                    }));
                 } else {
                     // request.term < my_term: stale leader, reject.
                     let response = ctx.replication_handler().check_append_entries_request_is_legal(
@@ -406,13 +387,12 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
                 // The leader's term is in the first chunk, and the stream must reach the
                 // Follower untouched. Step down and let the Follower check the term: it rejects
                 // a stale leader's snapshot without installing it or changing the term.
-                self.send_become_follower_event(None, &internal_event_tx)?;
-
                 info!("Candidate will not process a snapshot push, it should let Follower do it.");
-                self.send_replay_inbound_event(
-                    &internal_event_tx,
-                    InboundEvent::InstallSnapshotChunk(streaming, sender),
-                )?;
+                // Step down as Follower
+                return Ok(Some(RoleTransition::Follower {
+                    leader_id: None,
+                    replay: Some(InboundEvent::InstallSnapshotChunk(streaming, sender)),
+                }));
             }
 
             InboundEvent::JoinCluster(_join_request, sender) => {
@@ -447,7 +427,7 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
                         NetworkError::SingalSendFailed(format!("{:?}", e))
                     })?;
 
-                return Ok(());
+                return Ok(None);
             }
 
             InboundEvent::FatalError { source, error } => {
@@ -458,7 +438,7 @@ impl<T: TypeConfig> RaftRoleState for CandidateState<T> {
             }
         }
 
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -488,34 +468,6 @@ impl<T: TypeConfig> CandidateState<T> {
             commit_index: self.commit_index(),
             role: Candidate as i32,
         }
-    }
-
-    pub fn send_become_follower_event(
-        &self,
-        leader_id: Option<u32>,
-        internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()> {
-        internal_event_tx.send(InternalEvent::BecomeFollower(leader_id)).map_err(|e| {
-            error!("Failed to send: {:?}", e);
-            NetworkError::SingalSendFailed(format!("{:?}", e)).into()
-        })
-    }
-
-    pub fn send_replay_inbound_event(
-        &self,
-        internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-        inbound_event: InboundEvent,
-    ) -> Result<()> {
-        debug!(
-            "send_replay_inbound_event, inbound_event:{:?}",
-            &inbound_event
-        );
-        internal_event_tx
-            .send(InternalEvent::ReprocessEvent(Box::new(inbound_event)))
-            .map_err(|e| {
-                error!("Failed to send: {:?}", e);
-                NetworkError::SingalSendFailed(format!("{:?}", e)).into()
-            })
     }
 
     #[cfg(test)]

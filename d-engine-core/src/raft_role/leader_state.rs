@@ -52,7 +52,6 @@ use super::candidate_state::CandidateState;
 use super::read_lease::now_ms;
 use super::role_state::RaftRoleState;
 use super::role_state::check_and_trigger_snapshot;
-use super::role_state::send_replay_inbound_event;
 use crate::ConsensusError;
 use crate::ElectionCore;
 use crate::Error;
@@ -69,10 +68,10 @@ use crate::RaftRequestWithSignal;
 use crate::ReadConsistencyPolicy as ServerReadConsistencyPolicy;
 use crate::ReplicationConfig;
 use crate::ReplicationCore;
-use crate::ReplicationError;
 use crate::ReplicationTimer;
 use crate::Result;
 use crate::RetryPolicies;
+use crate::RoleTransition;
 use crate::SnapshotConfig;
 use crate::StateMachine;
 use crate::StateMachineHandler;
@@ -333,6 +332,15 @@ impl Drop for SnapshotPushReport {
     }
 }
 
+/// The term this node won as leader. Only built when a candidate becomes leader.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ElectedTerm(u64);
+impl ElectedTerm {
+    pub(super) fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// Leader node's state in Raft consensus algorithm.
 ///
 /// This structure maintains all state that should be persisted on leader crashes,
@@ -344,6 +352,9 @@ pub struct LeaderState<T: TypeConfig> {
     // -- Core Raft Leader State --
     /// Shared cluster state with lock protection
     pub shared_state: SharedState,
+
+    /// The term this node won as leader; never changes while this leader exists.
+    elected_term: ElectedTerm,
 
     /// === Volatile State ===
     /// For each server (node_id), index of the next log entry to send to that server
@@ -648,6 +659,16 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
         Ok(())
     }
 
+    #[cfg(test)]
+    fn update_current_term(
+        &mut self,
+        term: u64,
+    ) {
+        // Tests use this to say "this node leads term `term`".
+        self.shared_state_mut().update_current_term(term);
+        self.elected_term = ElectedTerm(term);
+    }
+
     fn match_index(
         &self,
         node_id: u32,
@@ -747,12 +768,6 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
         Ok(RaftRole::Follower(Box::new(self.into())))
     }
 
-    fn become_learner(&self) -> Result<RaftRole<T>> {
-        error!("Leader can not become Learner");
-
-        Err(StateTransitionError::InvalidTransition.into())
-    }
-
     fn is_timer_expired(&self) -> bool {
         self.timer.is_expired()
     }
@@ -770,12 +785,9 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
     async fn tick(
         &mut self,
         internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-        _raft_tx: &mpsc::Sender<InboundEvent>,
         ctx: &RaftContext<T>,
-    ) -> Result<()> {
+    ) -> Result<Option<RoleTransition>> {
         let now = Instant::now();
-        // Keep syncing leader_id (hot-path: ~5ns atomic store)
-        self.shared_state().set_current_leader(self.node_id());
 
         // 1. Stale learner O(1) deadline check — None short-circuits immediately
         if self.stale_check_deadline.is_some_and(|d| now >= d)
@@ -799,14 +811,8 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
                 "leader: no quorum ACK for an  election_timeout_max × multiple timeout, stepping down"
             );
 
-            // The loop is a biased select with the tick branch first: leaving the replication
-            // deadline in the past would make this tick fire again at once, forever, and the
-            // BecomeFollower event above would never be polled.
-            self.timer.reset_replication();
-
             self.drain_pending_writes_with_error(ErrorCode::NotLeader);
-            self.send_become_follower_event(None, internal_event_tx)?;
-            return Ok(());
+            return Ok(Some(self.step_down(None, None)));
         }
 
         // 3. Heartbeat trigger check
@@ -881,10 +887,11 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
         }
         if noop_timed_out {
             warn!("LeaderNoop commit timed out — stepping down");
-            self.send_become_follower_event(None, internal_event_tx)?;
+
+            return Ok(Some(self.step_down(None, None)));
         }
 
-        Ok(())
+        Ok(None)
     }
 
     /// Drains all buffered/pending client requests on role change (stepdown).
@@ -1160,7 +1167,7 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
         inbound_event: InboundEvent,
         ctx: &RaftContext<T>,
         internal_event_tx: mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()> {
+    ) -> Result<Option<RoleTransition>> {
         let my_id = self.shared_state.node_id;
         let my_term = self.current_term();
 
@@ -1196,16 +1203,14 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
 
                 let my_term = self.current_term();
                 if my_term < vote_request.term && !self.has_recent_quorum_ack() {
-                    self.commit_hard_state(ctx, Some(vote_request.term), None)?;
-
-                    // Step down as Follower
-                    self.send_become_follower_event(None, &internal_event_tx)?;
-
-                    info!("Leader will not process Vote request, it should let Follower do it.");
-                    send_replay_inbound_event(
-                        &internal_event_tx,
-                        InboundEvent::ReceiveVoteRequest(vote_request, sender),
-                    )?;
+                    let new_term = vote_request.term;
+                    // Stop lease reads first (step_down revokes the lease), then save the new term.
+                    let transition = self.step_down(
+                        None,
+                        Some(InboundEvent::ReceiveVoteRequest(vote_request, sender)),
+                    );
+                    self.commit_hard_state(ctx, Some(new_term), None)?;
+                    return Ok(Some(transition));
                 } else {
                     let last_log_id =
                         ctx.raft_log().last_log_id().unwrap_or(LogId { index: 0, term: 0 });
@@ -1261,20 +1266,19 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
                         "my({}) term < request one, now I will step down to Follower",
                         my_id
                     );
-
-                    // The new term is adopted when the Follower handles the replayed request.
-                    self.send_become_follower_event(
-                        Some(append_entries_request.leader_id),
-                        &internal_event_tx,
-                    )?;
-
                     info!(
                         "Leader will not process append_entries_request, it should let Follower do it."
                     );
-                    send_replay_inbound_event(
-                        &internal_event_tx,
-                        InboundEvent::AppendEntries(append_entries_request, senders),
-                    )?;
+                    // Like every step-down on a higher term: stop lease reads, save the new
+                    // term, then switch, so the follower names the new leader only once its
+                    // term is on disk.
+                    let new_term = append_entries_request.term;
+                    let transition = self.step_down(
+                        Some(append_entries_request.leader_id),
+                        Some(InboundEvent::AppendEntries(append_entries_request, senders)),
+                    );
+                    self.commit_hard_state(ctx, Some(new_term), None)?;
+                    return Ok(Some(transition));
                 }
             }
 
@@ -1315,7 +1319,7 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
                         error!("Failed to send: {e:?}");
                         NetworkError::SingalSendFailed(format!("{:?}", e))
                     })?;
-                    return Ok(());
+                    return Ok(None);
                 } else {
                     let msg = "Leader can not find its address? It must be a bug.";
                     error!("{}", msg);
@@ -1387,7 +1391,7 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
             }
         }
 
-        Ok(())
+        Ok(None)
     }
 
     async fn handle_apply_completed(
@@ -1519,8 +1523,8 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
         result: Result<AppendEntriesResponse>,
         ctx: &RaftContext<T>,
         internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()> {
-        let leader_term = self.current_term();
+    ) -> Result<Option<RoleTransition>> {
+        let elected_term = self.elected_term().get();
 
         let response = match result {
             Err(Error::System(SystemError::Network(NetworkError::ResponseChannelClosed))) => {
@@ -1538,7 +1542,7 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
                          waiting for higher-index ACK",
                     follower_id
                 );
-                return Ok(());
+                return Ok(None);
             }
             Err(e) => {
                 // Real network error — log and continue; worker handles retries per BackoffPolicy.
@@ -1546,18 +1550,18 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
                     "AppendEntries to peer {} network error: {:?}",
                     follower_id, e
                 );
-                return Ok(());
+                return Ok(None);
             }
             Ok(resp) => resp,
         };
 
         // Skip stale responses from earlier terms.
-        if response.term < leader_term {
+        if response.term < elected_term {
             debug!(
                 "Ignoring stale AppendResult from peer {} (term {} < {})",
-                follower_id, response.term, leader_term
+                follower_id, response.term, elected_term
             );
-            return Ok(());
+            return Ok(None);
         }
 
         // Any response in our term proves the peer is alive. Window slots are
@@ -1570,16 +1574,16 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
         );
 
         // Higher term: step down immediately.
-        if response.term > leader_term {
+        if response.term > elected_term {
             warn!(
                 "HigherTerm {} from peer {} — stepping down",
                 response.term, follower_id
             );
+            // Stop lease reads first (step_down revokes the lease), then save the new term.
+            let transition = self.step_down(None, None);
             self.commit_hard_state(ctx, Some(response.term), None)?;
-
             self.drain_pending_writes_with_error(ErrorCode::TermOutdated);
-            self.send_become_follower_event(None, internal_event_tx)?;
-            return Err(ReplicationError::HigherTerm(response.term).into());
+            return Ok(Some(transition));
         }
 
         // Determine if this peer is a voter (affects quorum calculation and learner checks).
@@ -1591,7 +1595,7 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
         let peer_update = match response.result {
             Some(append_entries_response::Result::Success(success)) => ctx
                 .replication_handler()
-                .handle_success_response(follower_id, response.term, success, leader_term)?,
+                .handle_success_response(follower_id, response.term, success, elected_term)?,
             Some(append_entries_response::Result::Conflict(conflict)) => {
                 let current_next_index = self.next_index.get(&follower_id).copied().unwrap_or(1);
                 let update = ctx.replication_handler().handle_conflict_response(
@@ -1609,16 +1613,16 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
                 update?
             }
             Some(append_entries_response::Result::HigherTerm(term)) => {
-                if term > leader_term {
+                if term > elected_term {
+                    // Stop lease reads first (step_down revokes the lease), then save the new term.
+                    let transition = self.step_down(None, None);
                     self.commit_hard_state(ctx, Some(term), None)?;
 
                     self.drain_pending_writes_with_error(ErrorCode::TermOutdated);
-
-                    self.send_become_follower_event(None, internal_event_tx)?;
-                    return Err(ReplicationError::HigherTerm(term).into());
+                    return Ok(Some(transition));
                 }
                 // Not actually higher: a late rejection of an earlier term's request.
-                return Ok(());
+                return Ok(None);
             }
             None => {
                 error!(
@@ -1627,7 +1631,7 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
                 );
                 // Carries no index to release by, so drop the window instead.
                 self.reset_in_flight(follower_id);
-                return Ok(());
+                return Ok(None);
             }
         };
 
@@ -1689,7 +1693,7 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
             }
         }
 
-        Ok(())
+        Ok(None)
     }
 
     /// Advance the purge boundary after log entries up to `purged_id` are removed.
@@ -1881,8 +1885,7 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
     async fn handle_membership_applied(
         &mut self,
         ctx: &RaftContext<Self::T>,
-        _internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()> {
+    ) -> Result<Option<RoleTransition>> {
         // Save old membership for comparison
         let old_replication_targets = self.cluster_metadata.replication_targets.clone();
 
@@ -1951,25 +1954,20 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
             self.in_flight.remove(removed_id);
         }
 
-        Ok(())
+        Ok(None)
     }
 
     /// Node was removed from cluster membership; step down immediately per Raft protocol.
     /// Leader: emits `BecomeFollower`. Non-leader: unreachable in practice.
     /// Default: warn + Ok(()) (defensive; only Leader should receive this).
-    fn handle_self_removed(
-        &mut self,
-        internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()> {
+    fn handle_self_removed(&mut self) -> Result<Option<RoleTransition>> {
         // Only Leader can propose configuration changes and remove itself
         // Per Raft protocol: Leader steps down immediately after self-removal
         warn!(
             "[Leader-{}] Removed from cluster membership, stepping down to Follower",
             self.node_id()
         );
-        self.send_become_follower_event(None, internal_event_tx)?;
-
-        Ok(())
+        Ok(Some(self.step_down(None, None)))
     }
 }
 
@@ -2036,6 +2034,23 @@ fn record_rtt_sample(
 }
 
 impl<T: TypeConfig> LeaderState<T> {
+    /// The term this leader may act in.
+    fn elected_term(&self) -> ElectedTerm {
+        let current = self.current_term();
+        let elected_term = self.elected_term.get();
+        assert!(
+            current >= elected_term,
+            "term went back from {} to {current}: the saved term is wrong",
+            elected_term
+        );
+        debug_assert_eq!(
+            current, elected_term,
+            "leader of term {} acting after the node moved on to term {}",
+            elected_term, current
+        );
+        self.elected_term
+    }
+
     // ---- Per-follower ReplicationWorker management ----------------------------------------
 
     /// Spawn a long-running replication worker task for the given peer.
@@ -2509,9 +2524,9 @@ impl<T: TypeConfig> LeaderState<T> {
     ///
     /// Writes a noop `EntryPayload::noop()` to the local log (no sender → no inline wait),
     /// then records the expected commit index in `pending_commit_actions` keyed by the
-    /// noop log index.  When that index commits, `drain_commit_actions` fires
-    /// `InternalEvent::NoopCommitted { term }` which the Raft loop handles by calling
-    /// `on_noop_committed()` and notifying watch listeners.
+    /// noop log index.  When that index commits, `drain_commit_actions` calls
+    /// `on_noop_committed()` and fires `InternalEvent::NoopCommitted { term }`, which the
+    /// Raft loop handles by notifying watch listeners.
     ///
     /// Returns `Err` only on storage failure (write to raft log).  All other paths are
     /// handled asynchronously via the post-commit action queue.
@@ -2520,7 +2535,7 @@ impl<T: TypeConfig> LeaderState<T> {
         ctx: &RaftContext<T>,
         internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
     ) -> Result<()> {
-        let term = self.current_term();
+        let term = self.elected_term().get();
         let deadline = Instant::now()
             + Duration::from_millis(
                 ctx.node_config.raft.membership.verify_leadership_persistent_timeout.as_millis()
@@ -2721,7 +2736,7 @@ impl<T: TypeConfig> LeaderState<T> {
     /// The fun will retrieve current state snapshot
     pub fn state_snapshot(&self) -> StateSnapshot {
         StateSnapshot {
-            current_term: self.current_term(),
+            current_term: self.elected_term().get(),
             voted_for: None,
             commit_index: self.commit_index(),
             role: Leader as i32,
@@ -3194,28 +3209,26 @@ impl<T: TypeConfig> LeaderState<T> {
         Ok(())
     }
 
-    fn send_become_follower_event(
+    /// Ends this leadership: revokes the read lease at once (a ReadActor on another task must
+    /// not serve a lease read from here on) and returns the switch for the Raft loop to apply.
+    fn step_down(
         &self,
         new_leader_id: Option<u32>,
-        internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
-    ) -> Result<()> {
+        replay: Option<InboundEvent>,
+    ) -> RoleTransition {
         info!(
             ?new_leader_id,
             "Leader is going to step down as Follower..."
         );
 
-        // Revoke lease immediately — before the Raft loop processes BecomeFollower,
-        // a concurrent ReadActor could still see the old valid lease (window-period bug).
+        // Revoke the lease first: once this leader knows it must step down, no other thread may
+        // answer a read from it. On a higher term, call this before saving the term, a disk write.
         self.shared_state.read_lease.revoke();
 
-        internal_event_tx
-            .send(InternalEvent::BecomeFollower(new_leader_id))
-            .map_err(|e| {
-                error!("Failed to send: {e:?}");
-                NetworkError::SingalSendFailed(format!("{:?}", e))
-            })?;
-
-        Ok(())
+        RoleTransition::Follower {
+            leader_id: new_leader_id,
+            replay,
+        }
     }
 
     pub async fn handle_join_cluster(
@@ -3373,13 +3386,16 @@ impl<T: TypeConfig> LeaderState<T> {
 
         let batch_size = node_config.raft.batching.max_batch_size;
 
+        let shared_state = SharedState::new(node_id, None, None);
+
         LeaderState {
             cluster_metadata: ClusterMetadata {
                 single_voter: false,
                 total_voters: 0,
                 replication_targets: vec![],
             },
-            shared_state: SharedState::new(node_id, None, None),
+            elected_term: ElectedTerm(shared_state.current_term()),
+            shared_state,
             quorum_ack_deadline_ms: 0,
             last_quorum_contact_ms: now_ms(),
             peer_ack_send_ts: HashMap::new(),
@@ -3713,7 +3729,7 @@ impl<T: TypeConfig> LeaderState<T> {
                     }
                     self.snapshot_push_seq += 1;
                     let push = SnapshotPushId {
-                        term: self.current_term(),
+                        term: self.elected_term().get(),
                         seq: self.snapshot_push_seq,
                     };
                     self.send_to_worker_or_spawn(
@@ -3866,6 +3882,9 @@ impl<T: TypeConfig> LeaderState<T> {
     /// Uses a monotonic `Instant` so NTP clock adjustments cannot extend the lease.
     /// Returns true iff this leader holds a valid quorum-backed lease.
     /// Uses a single atomic load (~4 ns) — no mutex, no lock contention.
+    ///
+    /// Checked against the node's current term, not the term this leader won: once the node
+    /// knows a newer term, the lease it renewed as leader must stop serving reads.
     pub fn is_lease_valid(&self) -> bool {
         self.shared_state.read_lease.is_valid_for_leader(self.current_term(), now_ms())
     }
@@ -4044,7 +4063,7 @@ impl<T: TypeConfig> LeaderState<T> {
             _ => return,
         }
 
-        self.shared_state.read_lease.renew(self.current_term(), deadline);
+        self.shared_state.read_lease.renew(self.elected_term().get(), deadline);
     }
 
     /// Unified write + linearizable read: single RPC for both (2*RTT → 1*RTT).
@@ -4419,9 +4438,9 @@ impl<T: TypeConfig> From<&CandidateState<T>> for LeaderState<T> {
 
         // Clone shared_state and set self as leader immediately
         let shared_state = candidate.shared_state.clone();
-        shared_state.set_current_leader(candidate.node_id());
 
         Self {
+            elected_term: ElectedTerm(shared_state.current_term()),
             shared_state,
             quorum_ack_deadline_ms: 0,
             last_quorum_contact_ms: now_ms(),

@@ -424,8 +424,6 @@ async fn test_handle_join_cluster_node_exists() {
 #[tokio::test(start_paused = true)]
 #[traced_test]
 async fn test_handle_join_cluster_quorum_failed() {
-    use crate::event::InboundEvent;
-
     let (_graceful_tx, graceful_rx) = watch::channel(());
 
     // Configure short timeout (100ms) so the deadline expires quickly
@@ -460,7 +458,6 @@ async fn test_handle_join_cluster_quorum_failed() {
 
     let (sender, receiver) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
-    let (raft_tx, _raft_rx) = mpsc::channel::<InboundEvent>(1);
 
     // Fire-and-forget: returns Ok immediately, entry stored in pending_commit_actions
     let result = state
@@ -491,7 +488,7 @@ async fn test_handle_join_cluster_quorum_failed() {
     tokio::time::advance(Duration::from_millis(200)).await;
 
     // tick() detects the expired NodeJoin and sends deadline_exceeded to the client
-    state.tick(&internal_event_tx, &raft_tx, &context).await.unwrap();
+    state.tick(&internal_event_tx, &context).await.unwrap();
 
     // Client receives deadline_exceeded: join never committed (no quorum)
     let status = receiver.await.unwrap().unwrap_err();
@@ -1495,29 +1492,25 @@ mod pending_promotion_tests {
         );
     }
 
-    /// Test: Term change does not block fire-and-forget promotion submission.
-    /// calculate_safe_batch_size(2, 2) = 1 → 1 submitted, 1 remains.
-    /// If the uncommitted entry is abandoned due to step-down, the new leader will
-    /// re-detect the caught-up learner via check_learner_progress and retry.
+    /// Test: a leader whose node has moved on to a newer term must not submit a promotion.
+    ///
+    /// A promotion writes a new log entry as leader. Once the node knows a newer term, this
+    /// leader no longer leads, so writing that entry would act in a term it did not win (#517).
+    /// The role switch makes this state unreachable; a debug build stops at once if it happens.
+    #[cfg(debug_assertions)]
     #[tokio::test]
+    #[should_panic(expected = "acting after the node moved on")]
     async fn test_leader_stepdown_during_promotion() {
         let mut fixture = TestFixture::new("test_leader_stepdown_during_promotion");
         fixture.leader_state.pending_promotions =
             (1..=2).map(|id| PendingPromotion::new(id, Instant::now())).collect();
 
+        // The node moves on to term 2 while this term-1 leader still exists.
         fixture.leader_state.shared_state_mut().update_current_term(2);
-        let result = fixture
+        let _ = fixture
             .leader_state
             .handle_promote_ready_learners(&fixture.raft_context, &fixture.internal_event_tx)
             .await;
-
-        // Fire-and-forget: term change does not prevent submission
-        assert!(result.is_ok(), "Fire-and-forget submission always Ok");
-        assert_eq!(
-            fixture.leader_state.pending_promotions.len(),
-            1,
-            "1 item remains after 1 was submitted"
-        );
     }
 
     /// Test: Concurrent queue access thread safety
