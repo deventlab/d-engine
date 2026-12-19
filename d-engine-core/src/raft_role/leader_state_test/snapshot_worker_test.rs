@@ -115,7 +115,6 @@ fn state_machine_with_snapshot() -> MockStateMachine {
 fn one_entry_batch() -> std::collections::VecDeque<RaftRequestWithSignal> {
     let (tx, _rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
-        id: "test".into(),
         payloads: vec![EntryPayload::command(bytes::Bytes::from_static(b"cmd"))],
         senders: vec![tx],
         wait_for_apply_event: false,

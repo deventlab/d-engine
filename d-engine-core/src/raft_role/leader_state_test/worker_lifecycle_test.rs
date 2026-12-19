@@ -93,7 +93,6 @@ fn stub_response() -> AppendEntriesResponse {
 fn one_entry_batch() -> std::collections::VecDeque<RaftRequestWithSignal> {
     let (tx, _rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
-        id: "test".into(),
         payloads: vec![EntryPayload::command(Bytes::from_static(b"cmd"))],
         senders: vec![tx],
         wait_for_apply_event: false,

@@ -31,7 +31,6 @@ use d_engine_proto::server::replication::append_entries_response;
 use d_engine_proto::server::storage::SnapshotMetadata;
 use futures::StreamExt;
 use parking_lot::Mutex;
-use rand::distr::SampleString;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -2560,7 +2559,6 @@ impl<T: TypeConfig> LeaderState<T> {
         if let Err(e) = self
             .execute_request_immediately(
                 RaftRequestWithSignal {
-                    id: { rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21) },
                     payloads: vec![EntryPayload::noop()],
                     senders: vec![],
                     wait_for_apply_event: false,
@@ -2764,10 +2762,7 @@ impl<T: TypeConfig> LeaderState<T> {
         ctx: &RaftContext<T>,
         internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
     ) -> Result<()> {
-        debug!(
-            "Leader::execute_request_immediately, request_id: {}",
-            raft_request_with_signal.id
-        );
+        debug!("Leader::execute_request_immediately");
 
         // Always bypass buffer for immediate execution (quorum verification)
         let batch = VecDeque::from([raft_request_with_signal]);
@@ -3279,7 +3274,6 @@ impl<T: TypeConfig> LeaderState<T> {
         if let Err(e) = self
             .execute_request_immediately(
                 RaftRequestWithSignal {
-                    id: { rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21) },
                     payloads: vec![EntryPayload::config(config_change)],
                     senders: vec![],
                     wait_for_apply_event: false,
@@ -3773,7 +3767,6 @@ impl<T: TypeConfig> LeaderState<T> {
         // Submit batch activation (fire-and-forget; next tick re-tries if not committed).
         self.execute_request_immediately(
             RaftRequestWithSignal {
-                id: { rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21) },
                 payloads: vec![EntryPayload::config(change)],
                 senders: vec![],
                 wait_for_apply_event: false,
@@ -3865,7 +3858,6 @@ impl<T: TypeConfig> LeaderState<T> {
         // Submit removal (fire-and-forget; maintenance re-tries next tick if not committed).
         self.execute_request_immediately(
             RaftRequestWithSignal {
-                id: { rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21) },
                 payloads: vec![EntryPayload::config(change)],
                 senders: vec![],
                 wait_for_apply_event: false,

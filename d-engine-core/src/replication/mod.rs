@@ -33,8 +33,6 @@ use tokio::sync::oneshot;
 /// Request with response channel that can handle all Raft payload types
 #[derive(Debug)]
 pub struct RaftRequestWithSignal {
-    #[allow(unused)]
-    pub id: String,
     pub payloads: Vec<EntryPayload>,
     /// Multiple senders for merged requests (1 sender per payload, matched by index)
     /// Invariant: senders.len() == payloads.len()

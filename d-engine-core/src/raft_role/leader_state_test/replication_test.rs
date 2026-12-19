@@ -20,7 +20,6 @@ use d_engine_proto::server::replication::AppendEntriesResponse;
 use d_engine_proto::server::replication::ConflictResult;
 use d_engine_proto::server::replication::SuccessResult;
 use d_engine_proto::server::replication::append_entries_response;
-use rand::distr::SampleString;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
 use tonic::Status;
@@ -121,7 +120,6 @@ type ClientResponseResult = std::result::Result<ClientResponse, Status>;
 
 fn mock_request(sender: oneshot::Sender<ClientResponseResult>) -> RaftRequestWithSignal {
     RaftRequestWithSignal {
-        id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads: vec![EntryPayload::command(Bytes::from_static(b"cmd"))],
         senders: vec![sender],
         wait_for_apply_event: false,
@@ -938,7 +936,6 @@ async fn test_verify_internal_quorum_success() {
 
     let (resp_tx, resp_rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
-        id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads,
         senders: vec![resp_tx],
         wait_for_apply_event: false,
@@ -1005,7 +1002,6 @@ async fn test_verify_internal_quorum_verifiable_failure() {
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
-        id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads,
         senders: vec![resp_tx],
         wait_for_apply_event: false,
@@ -1097,7 +1093,6 @@ async fn test_verify_internal_quorum_non_verifiable_failure() {
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
-        id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads,
         senders: vec![resp_tx],
         wait_for_apply_event: false,
@@ -1158,7 +1153,6 @@ async fn test_verify_internal_quorum_partial_timeouts() {
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
-        id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads,
         senders: vec![resp_tx],
         wait_for_apply_event: false,
@@ -1216,7 +1210,6 @@ async fn test_verify_internal_quorum_all_timeouts() {
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
-        id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads,
         senders: vec![resp_tx],
         wait_for_apply_event: false,
@@ -1282,7 +1275,6 @@ async fn test_verify_internal_quorum_higher_term() {
 
     let (resp_tx, resp_rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
-        id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads,
         senders: vec![resp_tx],
         wait_for_apply_event: false,
@@ -1357,7 +1349,6 @@ async fn test_verify_internal_quorum_critical_failure() {
 
     let (resp_tx, resp_rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
-        id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads,
         senders: vec![resp_tx],
         wait_for_apply_event: false,
@@ -1504,7 +1495,6 @@ async fn test_merge_batch_to_write_metadata_empty_payload_with_senders() {
 
     // Simulate verify_internal_quorum scenario: empty payload, non-empty sender
     let batch = vec![RaftRequestWithSignal {
-        id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads: vec![],  // ← Empty payload (quorum check doesn't write logs)
         senders: vec![tx], // ← Non-empty sender (Leader needs response)
         wait_for_apply_event: false,

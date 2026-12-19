@@ -121,21 +121,6 @@ fn flush_full_batch_produces_all_entries() {
     assert!(buf.is_empty());
 }
 
-/// Each flush produces a unique request id (nanoid! is called once per flush,
-/// not reused across batches).
-#[test]
-fn consecutive_flushes_produce_distinct_ids() {
-    let mut buf = ProposeBatchBuffer::new(10);
-
-    buf.push(make_payload(), make_sender());
-    let id1 = buf.flush().expect("first flush").id;
-
-    buf.push(make_payload(), make_sender());
-    let id2 = buf.flush().expect("second flush").id;
-
-    assert_ne!(id1, id2, "request ids must be unique across flushes");
-}
-
 /// wait_for_apply_event must always be true for propose batches —
 /// the state machine must confirm apply before the client is notified.
 #[test]
