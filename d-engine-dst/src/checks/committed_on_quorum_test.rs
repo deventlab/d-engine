@@ -6,7 +6,7 @@
 
 use crate::check::Check;
 use crate::checks::CommittedOnQuorum;
-use crate::test_utils::{NodeViewExt, log, node, snapshot};
+use crate::test_utils::{NodeViewExt, entry, log, log_then, node, snapshot};
 
 /// Healthy cluster: everything committed is fsynced everywhere.
 #[test]
@@ -50,6 +50,24 @@ fn test_committed_on_quorum_entry_fsynced_on_minority_fails() {
             node(1, log(6, 1)).durable(log(5, 1)).committed(6),
             node(2, log(11, 1)).durable(log(11, 1)).committed(11),
             node(3, log(5, 1)).durable(log(5, 1)).committed(5),
+        ],
+    );
+    let err = CommittedOnQuorum.check(&snap).unwrap_err();
+    assert!(err.contains("index 6"), "{err}");
+}
+
+/// Node 1 commits entry 6 from term 1. Nodes 2 and 3 have fsynced a different entry 6, from term
+/// 2. Only node 1 holds the committed entry, which is not a majority. A check that matches entries
+/// by index alone would count three copies and miss this.
+#[test]
+fn test_committed_on_quorum_other_entry_at_same_index_fails() {
+    let other = log_then(log(5, 1), &[entry(6, 2, 6002)]);
+    let snap = snapshot(
+        1,
+        vec![
+            node(1, log(6, 1)).durable(log(6, 1)).committed(6),
+            node(2, other.clone()).durable(other.clone()).committed(5),
+            node(3, other.clone()).durable(other).committed(5),
         ],
     );
     let err = CommittedOnQuorum.check(&snap).unwrap_err();

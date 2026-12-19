@@ -38,7 +38,7 @@ pub struct NodeView {
     pub log: Vec<LogEntryView>,
     /// The log that would survive a power loss right now: only what the storage has fsynced.
     /// It can differ from `log` in content, not only in length, because a truncate is not durable
-    /// until the next fsync. Check 1.
+    /// until the next fsync. Sorted by index. Check 1.
     pub durable_log: Vec<LogEntryView>,
     /// Highest index this node knows is committed. Read by checks 1, 2, 4, 9 and 11.
     pub commit_index: u64,

@@ -32,7 +32,15 @@ impl Check for CommittedOnQuorum {
         let quorum = nodes.len() / 2 + 1;
         for node in nodes {
             for entry in node.log.iter().filter(|e| e.index <= node.commit_index) {
-                let fsynced_on = nodes.iter().filter(|n| n.durable_log.contains(entry)).count();
+                // `durable_log` is sorted by index, so look the entry up instead of scanning.
+                let fsynced_on = nodes
+                    .iter()
+                    .filter(|n| {
+                        n.durable_log
+                            .binary_search_by_key(&entry.index, |e| e.index)
+                            .is_ok_and(|i| n.durable_log[i] == *entry)
+                    })
+                    .count();
                 if fsynced_on < quorum {
                     return Err(format!(
                         "step {}: node {} committed index {} (term {}), but it is fsynced on only {} of {} nodes (need {})",
