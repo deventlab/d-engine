@@ -964,3 +964,134 @@ async fn test_leader_stops_when_the_term_goes_back() {
 
     let _ = state.initiate_noop_commit(&context, &internal_event_tx).await;
 }
+
+// ---- The lease is revoked the moment a higher term is seen ----------------------------------
+//
+// Leader A (term 10) holds a valid read lease. A message shows that a term-11 leader exists.
+// A must stop serving lease reads at once, before it saves term 11: the save is a disk write
+// that can be slow, and while it runs another thread could still answer reads from the old
+// lease. If the save fails the node stops, but the lease must already be gone.
+// Each test makes the save fail, so it can only pass if the lease was revoked before the save.
+
+/// A leader whose save of the new term fails, with a valid read lease.
+fn leader_whose_term_save_fails(
+    db_path: &str
+) -> (
+    LeaderState<MockTypeConfig>,
+    crate::RaftContext<MockTypeConfig>,
+    Arc<crate::ReadLease>,
+) {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let mut raft_log = crate::MockRaftLog::new();
+    raft_log.expect_save_hard_state().returning(|_| {
+        Err(crate::StorageError::IoError(std::io::Error::other("disk full")).into())
+    });
+    let context = MockBuilder::new(graceful_rx)
+        .with_db_path(db_path)
+        .with_raft_log(raft_log)
+        .build_context();
+    let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config.clone());
+    state.update_current_term(10);
+    state.test_update_lease_timestamp();
+    let lease = Arc::clone(&state.shared_state.read_lease);
+    assert!(
+        lease.is_valid(now_ms()),
+        "precondition: lease must be valid"
+    );
+    (state, context, lease)
+}
+
+fn assert_save_failed_and_lease_revoked(
+    result: &crate::Result<Option<crate::RoleTransition>>,
+    lease: &crate::ReadLease,
+    path: &str,
+) {
+    assert!(
+        result.is_err(),
+        "precondition: saving the new term fails on {path}, got {result:?}"
+    );
+    assert!(
+        !lease.is_valid(now_ms()),
+        "the read lease must be revoked before the new term is saved ({path})"
+    );
+}
+
+#[tokio::test]
+async fn test_higher_term_vote_request_revokes_lease_even_when_saving_the_term_fails() {
+    let (mut state, context, lease) =
+        leader_whose_term_save_fails("/tmp/test_vote_request_revokes_lease_before_save");
+    let (resp_tx, _resp_rx) = oneshot::channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+    let event = InboundEvent::ReceiveVoteRequest(
+        VoteRequest {
+            term: 11,
+            candidate_id: 2,
+            last_log_index: 0,
+            last_log_term: 0,
+        },
+        resp_tx,
+    );
+
+    let result = state.handle_inbound_event(event, &context, internal_event_tx).await;
+
+    assert_save_failed_and_lease_revoked(&result, &lease, "a higher-term vote request");
+}
+
+#[tokio::test]
+async fn test_higher_term_append_entries_revokes_lease_even_when_saving_the_term_fails() {
+    let (mut state, context, lease) =
+        leader_whose_term_save_fails("/tmp/test_append_entries_revokes_lease_before_save");
+    let (resp_tx, _resp_rx) = oneshot::channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+    let event = InboundEvent::AppendEntries(
+        AppendEntriesRequest {
+            term: 11,
+            leader_id: 2,
+            prev_log_index: 0,
+            prev_log_term: 0,
+            entries: vec![],
+            leader_commit_index: 0,
+        },
+        vec![resp_tx],
+    );
+
+    let result = state.handle_inbound_event(event, &context, internal_event_tx).await;
+
+    assert_save_failed_and_lease_revoked(&result, &lease, "a higher-term AppendEntries");
+}
+
+#[tokio::test]
+async fn test_higher_term_reply_revokes_lease_even_when_saving_the_term_fails() {
+    let (mut state, context, lease) =
+        leader_whose_term_save_fails("/tmp/test_reply_revokes_lease_before_save");
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+    let reply = AppendEntriesResponse {
+        node_id: 2,
+        term: 11,
+        result: None,
+    };
+
+    let result = state.handle_append_result(2, Ok(reply), &context, &internal_event_tx).await;
+
+    assert_save_failed_and_lease_revoked(&result, &lease, "a reply with a higher term");
+}
+
+#[tokio::test]
+async fn test_higher_term_result_revokes_lease_even_when_saving_the_term_fails() {
+    let (mut state, context, lease) =
+        leader_whose_term_save_fails("/tmp/test_higher_term_result_revokes_lease_before_save");
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
+    // The reply is stamped with the leader's own term 10, but its result reports term 11, so it
+    // takes the HigherTerm branch rather than the higher-reply-term check before it.
+    let reply = AppendEntriesResponse {
+        node_id: 2,
+        term: 10,
+        result: Some(
+            d_engine_proto::server::replication::append_entries_response::Result::HigherTerm(11),
+        ),
+    };
+
+    let result = state.handle_append_result(2, Ok(reply), &context, &internal_event_tx).await;
+
+    assert_save_failed_and_lease_revoked(&result, &lease, "a HigherTerm result");
+}

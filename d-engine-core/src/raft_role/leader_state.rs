@@ -1203,13 +1203,14 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
 
                 let my_term = self.current_term();
                 if my_term < vote_request.term && !self.has_recent_quorum_ack() {
-                    self.commit_hard_state(ctx, Some(vote_request.term), None)?;
-
-                    // Step down as Follower
-                    return Ok(Some(self.step_down(
+                    let new_term = vote_request.term;
+                    // Stop lease reads first (step_down revokes the lease), then save the new term.
+                    let transition = self.step_down(
                         None,
                         Some(InboundEvent::ReceiveVoteRequest(vote_request, sender)),
-                    )));
+                    );
+                    self.commit_hard_state(ctx, Some(new_term), None)?;
+                    return Ok(Some(transition));
                 } else {
                     let last_log_id =
                         ctx.raft_log().last_log_id().unwrap_or(LogId { index: 0, term: 0 });
@@ -1268,13 +1269,16 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
                     info!(
                         "Leader will not process append_entries_request, it should let Follower do it."
                     );
-                    // Save the new term first, like every other step-down on a higher term:
-                    // the follower then names the new leader only once its term is on disk.
-                    self.commit_hard_state(ctx, Some(append_entries_request.term), None)?;
-                    return Ok(Some(self.step_down(
+                    // Like every step-down on a higher term: stop lease reads, save the new
+                    // term, then switch, so the follower names the new leader only once its
+                    // term is on disk.
+                    let new_term = append_entries_request.term;
+                    let transition = self.step_down(
                         Some(append_entries_request.leader_id),
                         Some(InboundEvent::AppendEntries(append_entries_request, senders)),
-                    )));
+                    );
+                    self.commit_hard_state(ctx, Some(new_term), None)?;
+                    return Ok(Some(transition));
                 }
             }
 
@@ -1575,10 +1579,11 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
                 "HigherTerm {} from peer {} — stepping down",
                 response.term, follower_id
             );
+            // Stop lease reads first (step_down revokes the lease), then save the new term.
+            let transition = self.step_down(None, None);
             self.commit_hard_state(ctx, Some(response.term), None)?;
-
             self.drain_pending_writes_with_error(ErrorCode::TermOutdated);
-            return Ok(Some(self.step_down(None, None)));
+            return Ok(Some(transition));
         }
 
         // Determine if this peer is a voter (affects quorum calculation and learner checks).
@@ -1609,10 +1614,12 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
             }
             Some(append_entries_response::Result::HigherTerm(term)) => {
                 if term > elected_term {
+                    // Stop lease reads first (step_down revokes the lease), then save the new term.
+                    let transition = self.step_down(None, None);
                     self.commit_hard_state(ctx, Some(term), None)?;
 
                     self.drain_pending_writes_with_error(ErrorCode::TermOutdated);
-                    return Ok(Some(self.step_down(None, None)));
+                    return Ok(Some(transition));
                 }
                 // Not actually higher: a late rejection of an earlier term's request.
                 return Ok(None);
@@ -3214,8 +3221,8 @@ impl<T: TypeConfig> LeaderState<T> {
             "Leader is going to step down as Follower..."
         );
 
-        // Revoke lease immediately — before the Raft loop processes BecomeFollower,
-        // a concurrent ReadActor could still see the old valid lease (window-period bug).
+        // Revoke the lease first: once this leader knows it must step down, no other thread may
+        // answer a read from it. On a higher term, call this before saving the term, a disk write.
         self.shared_state.read_lease.revoke();
 
         RoleTransition::Follower {

@@ -3270,6 +3270,10 @@ mod role_transition_takes_effect_at_once {
     async fn test_leader_check_quorum_step_down_leaves_the_next_tick_in_the_future() {
         let (mut raft, _shutdown) = raft_with_election(leader, 5, election_with(Ok(()), Ok(())));
         let_election_timer_expire().await;
+        // The new follower's timeout is 1-2 ms. Freeze the timer clock so a scheduling delay
+        // between the switch and the check cannot make a correct deadline look past due.
+        // CheckQuorum reads a separate clock, so the step-down still happens.
+        tokio::time::pause();
         let _ = raft.handle_tick().await;
         assert_switched_to(&raft, "Follower", "a CheckQuorum step-down");
 
