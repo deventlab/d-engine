@@ -164,10 +164,8 @@ where
         current_next_index: u64,
     ) -> Result<crate::PeerUpdate>;
 
-    /// Determines follower commit index advancement
-    ///
-    /// Applies Leader's commit index according to:
-    /// - min(leader_commit, last_verified_log_index)
+    /// The follower's new commit index, or `None` to keep it: min(leader commit, last verified
+    /// index), only when that is higher.
     fn if_update_commit_index_as_follower(
         my_commit_index: u64,
         last_verified_log_index: u64,

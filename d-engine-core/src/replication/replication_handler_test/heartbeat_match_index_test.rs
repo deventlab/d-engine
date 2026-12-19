@@ -213,3 +213,29 @@ async fn test_empty_request_commit_index_does_not_exceed_prev_log_index() {
         "commit must stop at the verified prev_log_index (10), not jump to the follower's own stale tail (50)"
     );
 }
+
+/// The follower has committed 30, but the leader still thinks it is at 20 and sends a heartbeat
+/// with commit 40. The follower must keep 30, not drop to min(40, 20) = 20 (#523).
+#[tokio::test(flavor = "multi_thread")]
+async fn test_late_request_does_not_lower_commit_index() {
+    let follower = follower_with_stale_tail("late_request_commit").await;
+    let state = StateSnapshot {
+        commit_index: 30,
+        ..follower_state()
+    };
+
+    let mut late = request(20, vec![]);
+    late.leader_commit_index = 40;
+
+    let handler = ReplicationHandler::<MockTypeConfig>::new(2);
+    let commit_index_update = handler
+        .handle_append_entries(late, &state, &log_backed_by(&follower))
+        .await
+        .expect("handle_append_entries")
+        .commit_index_update;
+
+    assert_eq!(
+        commit_index_update, None,
+        "the follower must keep commit index 30, not lower it to the request's 20"
+    );
+}
