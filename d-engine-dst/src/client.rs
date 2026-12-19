@@ -1,5 +1,14 @@
-//! A simulated client. It starts with every node's id, as a real client starts with every node's
-//! address, and does not know which node is leader.
+//! Simulated clients and the book they share. A client starts with every node's id, as a real
+//! client starts with every node's address, and does not know which node is leader.
+//!
+//! The book only records: the driver sends each write to a node and brings back its reply. Every
+//! write gets a number no other write has, so the end of the run can check that each write the
+//! client was told succeeded is still there.
+
+use std::collections::BTreeSet;
+
+use rand::seq::IteratorRandom;
+use rand_chacha::ChaCha8Rng;
 
 /// Picks the node each write goes to.
 pub struct SimClient {
@@ -8,6 +17,8 @@ pub struct SimClient {
     /// Where the next write goes, as a position in `nodes`: the node the client was told is
     /// leader, or else the next one in turn. A success leaves it where it is.
     next_position: usize,
+    /// The number of the write sent and not answered yet. A client sends one write at a time.
+    in_flight: Option<u64>,
 }
 
 impl SimClient {
@@ -24,6 +35,7 @@ impl SimClient {
         Self {
             nodes,
             next_position: start_position,
+            in_flight: None,
         }
     }
 
@@ -53,5 +65,105 @@ impl SimClient {
     /// back to the first after the last.
     pub fn try_next(&mut self) {
         self.next_position = (self.next_position + 1) % self.nodes.len();
+    }
+}
+
+/// How a write ended, as the client sees it.
+pub enum Reply {
+    /// The write committed.
+    Success,
+    /// Anything else, a timeout included: the write may or may not be in the log. `leader` is
+    /// the node the reply named as leader, if it named one.
+    Failed { leader: Option<u32> },
+}
+
+/// Every client in a run, and the book they share: the next write number and what became of
+/// each write.
+pub struct SimClients {
+    /// One to ten clients, as the seed picks; each has at most one write in flight.
+    clients: Vec<SimClient>,
+    /// The number the next write gets, whichever client sends it. It starts at 1 and only grows,
+    /// so no two writes share a number.
+    next_number: u64,
+    /// Writes the client was told succeeded.
+    acked: BTreeSet<u64>,
+    /// Writes that ended any other way: each may or may not be in the log.
+    unknown: BTreeSet<u64>,
+}
+
+impl SimClients {
+    /// Every client starts with no write in flight; the first write gets number 1.
+    pub fn new(clients: Vec<SimClient>) -> Self {
+        Self {
+            clients,
+            next_number: 1,
+            acked: BTreeSet::new(),
+            unknown: BTreeSet::new(),
+        }
+    }
+
+    /// Picks a client with no write in flight, gives its write the next number and returns the
+    /// number with the node to send it to. `None` if every client has a write in flight.
+    pub fn send(
+        &mut self,
+        rng: &mut ChaCha8Rng,
+    ) -> Option<(u64, u32)> {
+        let client = self
+            .clients
+            .iter_mut()
+            .filter(|client| client.in_flight.is_none())
+            .choose(rng)?;
+        let next = self.next_number;
+        client.in_flight = Some(next);
+        self.next_number += 1;
+        Some((next, client.next_node()))
+    }
+
+    /// Records how write `number` ended, frees the client that sent it, and picks the node its
+    /// next write goes to: the same node after a success, the named leader, or the next node in
+    /// turn.
+    ///
+    /// # Panics
+    /// If no client has write `number` in flight: the driver mixed up its replies, or handed
+    /// over one reply twice.
+    pub fn finish(
+        &mut self,
+        number: u64,
+        reply: Reply,
+    ) {
+        let client = self
+            .clients
+            .iter_mut()
+            .find(|client| client.in_flight == Some(number))
+            .unwrap_or_else(|| panic!("write {number} is not in flight on any client"));
+
+        client.in_flight = None;
+
+        match reply {
+            Reply::Success => {
+                self.acked.insert(number);
+            }
+            Reply::Failed {
+                leader: Some(leader_id),
+            } => {
+                client.set_leader(leader_id);
+                self.unknown.insert(number);
+            }
+            Reply::Failed { leader: None } => {
+                client.try_next();
+                self.unknown.insert(number);
+            }
+        }
+    }
+
+    /// The writes the client was told succeeded: what the receipt check needs.
+    pub fn acked(&self) -> &BTreeSet<u64> {
+        &self.acked
+    }
+
+    /// The writes that ended any other way. Runs should end with some, or the clients never
+    /// met a failure.
+    pub fn unknown(&self) -> &BTreeSet<u64> {
+        &self.unknown
     }
 }
