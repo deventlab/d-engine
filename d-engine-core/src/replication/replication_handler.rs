@@ -446,23 +446,19 @@ where
         })
     }
 
-    ///If leaderCommit > commitIndex, set commitIndex = min(leaderCommit, last_verified_log_index)
+    /// Commit up to what both the leader has committed and this request verified, but never go
+    /// back: the leader may still think this follower is behind and send an older index (#523).
     fn if_update_commit_index_as_follower(
         my_commit_index: u64,
         last_verified_log_index: u64,
         leader_commit_index: u64,
     ) -> Option<u64> {
         debug!(
-            "Should I update my commit index? leader_commit_index:{:?} > state.commit_index:{:?} = {:?}",
-            leader_commit_index,
-            my_commit_index,
-            leader_commit_index > my_commit_index
+            "follower commit index: mine {my_commit_index}, leader {leader_commit_index}, verified {last_verified_log_index}"
         );
 
-        if leader_commit_index > my_commit_index {
-            return Some(cmp::min(leader_commit_index, last_verified_log_index));
-        }
-        None
+        let new_commit_index = cmp::min(leader_commit_index, last_verified_log_index);
+        (new_commit_index > my_commit_index).then_some(new_commit_index)
     }
 
     fn check_append_entries_request_is_legal(
