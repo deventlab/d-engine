@@ -548,6 +548,163 @@ async fn test_install_snapshot_applied_forwards_result_via_response() {
     }
 }
 
+/// Business scenario: a follower installs a snapshot the leader sent. The unpacked copy sits in
+/// a temporary directory. Purpose: the directory is still there while the state machine reads
+/// it, and is deleted once the install is done, so snapshots do not pile up on disk.
+#[tokio::test]
+async fn test_install_snapshot_deletes_the_unpacked_directory_after_install() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    std::fs::write(temp_dir.path().join("data.sst"), b"snapshot bytes").unwrap();
+    let path = temp_dir.path().to_path_buf();
+
+    let mut mock_smw = MockStateMachineWriterOps::new();
+    mock_smw.expect_close().returning(|| Ok(()));
+    mock_smw.expect_install_prepared_snapshot().times(1).returning(|_, dir| {
+        assert!(
+            dir.join("data.sst").exists(),
+            "directory must outlive the install"
+        );
+        Ok(SnapshotApplyResult::Applied {
+            last_included: LogId { index: 10, term: 2 },
+        })
+    });
+
+    let (sm_apply_tx, sm_apply_rx) = mpsc::unbounded_channel();
+    let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel::<InternalEvent>();
+    let worker = StateMachineWorker::<MockTypeConfig>::new(
+        1,
+        Arc::new(mock_smw),
+        sm_apply_tx.clone(),
+        sm_apply_rx,
+        internal_event_tx,
+    );
+    tokio::spawn(async move {
+        let _ = worker.run().await;
+    });
+
+    let (response, response_rx) = oneshot::channel();
+    sm_apply_tx
+        .send(StateMachineCommand::InstallSnapshot {
+            snapshot: PreparedSnapshot {
+                metadata: SnapshotMetadata::default(),
+                temp_dir,
+            },
+            response,
+        })
+        .unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), response_rx)
+        .await
+        .expect("response must arrive")
+        .expect("response sender must not be dropped");
+    assert!(result.is_ok(), "install failed: {result:?}");
+
+    // The reply is sent before the directory is deleted, so wait for it.
+    wait_until_removed(&path).await;
+}
+
+/// Business scenario: the host shuts its runtime down while a snapshot install is still
+/// importing on the blocking pool, so the worker's install is dropped half way. Purpose: the
+/// unpacked directory stays on disk, so the import that keeps running can still read it.
+#[test]
+fn test_install_dir_dropped_before_the_install_ends_keeps_the_directory() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    std::fs::write(temp_dir.path().join("data.sst"), b"snapshot bytes").unwrap();
+    let path = temp_dir.path().to_path_buf();
+
+    drop(super::worker::InstallDir(Some(temp_dir)));
+
+    assert!(
+        path.join("data.sst").exists(),
+        "an interrupted install must not delete the files it imports from"
+    );
+    std::fs::remove_dir_all(&path).unwrap();
+}
+
+/// Business scenario: a local snapshot capture holds the install lock, a leader's snapshot
+/// install queues behind it, and the host shuts its runtime down before the install starts.
+/// Purpose: nothing reads the unpacked directory yet, so it is deleted rather than kept; only
+/// an install whose import has started keeps its directory.
+#[test]
+fn test_install_dropped_while_waiting_for_the_lock_deletes_the_directory() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Mutex::new(Some(release_rx));
+
+    let mut mock_smw = MockStateMachineWriterOps::new();
+    mock_smw.expect_close().returning(|| Ok(()));
+    // Holds the install lock until released; blocks one runtime thread on purpose.
+    mock_smw.expect_capture_local_snapshot().times(1).returning(move || {
+        let rx = release_rx.lock().unwrap().take().expect("called once");
+        let _ = rx.recv();
+        Err(SnapshotError::CaptureSkipped.into())
+    });
+    mock_smw.expect_install_prepared_snapshot().never();
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    std::fs::write(temp_dir.path().join("data.sst"), b"snapshot bytes").unwrap();
+    let path = temp_dir.path().to_path_buf();
+
+    runtime.block_on(async {
+        let (sm_apply_tx, sm_apply_rx) = mpsc::unbounded_channel();
+        let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel::<InternalEvent>();
+        let worker = StateMachineWorker::<MockTypeConfig>::new(
+            1,
+            Arc::new(mock_smw),
+            sm_apply_tx.clone(),
+            sm_apply_rx,
+            internal_event_tx,
+        );
+        tokio::spawn(async move {
+            let _ = worker.run().await;
+        });
+
+        let (capture_response, _capture_response_rx) = oneshot::channel();
+        sm_apply_tx
+            .send(StateMachineCommand::CaptureLocalSnapshot {
+                response: capture_response,
+            })
+            .unwrap();
+        // Let the capture task take the lock.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let (response, _response_rx) = oneshot::channel();
+        sm_apply_tx
+            .send(StateMachineCommand::InstallSnapshot {
+                snapshot: PreparedSnapshot {
+                    metadata: SnapshotMetadata::default(),
+                    temp_dir,
+                },
+                response,
+            })
+            .unwrap();
+        // Let the worker reach the lock and wait on it.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    });
+
+    // Drops the worker task while it waits for the lock.
+    runtime.shutdown_timeout(std::time::Duration::from_millis(100));
+    let _ = release_tx.send(());
+
+    for _ in 0..100 {
+        if !path.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let kept = path.exists();
+    if kept {
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+    assert!(
+        !kept,
+        "an install that never started must not leave its directory on disk"
+    );
+}
+
 /// A skipped install (stale/duplicate) is not an error — Worker must forward
 /// it as Ok, not translate it into a failure.
 ///

@@ -110,8 +110,8 @@ where
     #[cfg(feature = "watch")]
     pub(crate) _watch_dispatcher_handle: Option<tokio::task::JoinHandle<()>>,
 
-    /// State machine worker (dedicated OS thread). Started by `run()` and stopped there, so
-    /// its `Arc<SM>` is released before `run()` returns.
+    /// State machine worker (a task on the node's runtime). Started by `run()` and stopped there,
+    /// so its `Arc<SM>` is released before `run()` returns.
     pub(crate) sm_worker: SmWorkerHandle<T>,
 
     /// ReadActor task handle. Aborted in run() after sm_worker exits so that the
@@ -167,8 +167,7 @@ where
     /// Both paths converge to the inbound event processing loop.
     ///
     /// # Errors
-    /// Returns `Err` if the state machine worker cannot be started (no Tokio runtime, or the OS
-    /// refuses a thread), a bootstrap step fails, or Raft execution fails. The components `run()`
+    /// Returns `Err` if a bootstrap step fails or Raft execution fails. The components `run()`
     /// owns are stopped before it returns in every one of these cases.
     ///
     /// # Example
@@ -186,7 +185,7 @@ where
 
     /// Starts the state machine worker, bootstraps, then runs the Raft loop until it ends.
     async fn serve(&self) -> Result<()> {
-        self.sm_worker.start()?;
+        self.sm_worker.start();
         let mut shutdown_signal = self.shutdown_signal.clone();
         shutdown_signal.borrow_and_update();
 

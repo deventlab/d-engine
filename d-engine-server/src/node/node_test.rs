@@ -994,7 +994,10 @@ mod shutdown_apply_wait_tests {
     /// A state machine worker that never finishes (stuck apply) must not hang shutdown:
     /// `run()` gives up after the configured timeout and says so at ERROR level, because
     /// entries the node reported as committed may then be unapplied until the next start.
-    #[tokio::test]
+    ///
+    /// The stuck apply blocks the thread it runs on, so the runtime gets a second thread for the
+    /// shutdown timeout to fire on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[traced_test]
     async fn test_run_shutdown_with_stuck_state_machine_returns_after_timeout_and_logs_error() {
         let (shutdown_tx, shutdown_rx) = watch::channel(());
@@ -1067,9 +1070,9 @@ mod shutdown_apply_wait_tests {
     }
 }
 
-/// The state machine worker is a dedicated OS thread started by `run()`. Whatever ends
-/// `run()`, that thread must not outlive it: it holds the state machine
-/// (and with it the storage lock), so a leaked thread blocks restarting on the same data dir.
+/// The state machine worker is a task started by `run()`. Whatever ends
+/// `run()`, that task must not outlive it: it holds the state machine
+/// (and with it the storage lock), so a leaked worker blocks restarting on the same data dir.
 mod sm_worker_lifecycle_tests {
     use std::time::Instant;
 
@@ -1088,11 +1091,11 @@ mod sm_worker_lifecycle_tests {
     /// gives up at `startup_quorum_timeout` and `run()` returns an error, but the embedder still
     /// holds the engine (so the shutdown signal is NOT sent or dropped) and will retry.
     ///
-    /// Purpose: after `run()` fails during bootstrap, the sm-apply thread must have stopped.
+    /// Purpose: after `run()` fails during bootstrap, the state machine worker must have stopped.
     /// Before the fix nobody told it to stop, so it stayed blocked forever, holding the state
     /// machine.
     #[tokio::test]
-    async fn test_run_failing_during_bootstrap_stops_sm_apply_thread() {
+    async fn test_run_failing_during_bootstrap_stops_sm_worker() {
         let temp_dir = tempfile::tempdir().unwrap();
         let (_shutdown_tx, shutdown_rx) = watch::channel(());
 
@@ -1145,7 +1148,7 @@ mod sm_worker_lifecycle_tests {
         };
         assert!(
             stopped,
-            "the sm-apply thread is still running after run() failed during bootstrap"
+            "the state machine worker is still running after run() failed during bootstrap"
         );
     }
 
@@ -1154,9 +1157,9 @@ mod sm_worker_lifecycle_tests {
     ///
     /// Purpose: guard for the safety net that must survive any change to how the worker is
     /// stopped: a running node whose shutdown sender is dropped must still end `run()` and leave
-    /// no sm-apply thread behind.
+    /// no state machine worker behind.
     #[tokio::test]
-    async fn test_run_stops_sm_apply_thread_when_shutdown_sender_is_dropped() {
+    async fn test_run_stops_sm_worker_when_shutdown_sender_is_dropped() {
         let temp_dir = tempfile::tempdir().unwrap();
         let (shutdown_tx, shutdown_rx) = watch::channel(());
         let config = RaftNodeConfig::new().unwrap().validate().unwrap();
@@ -1196,18 +1199,18 @@ mod sm_worker_lifecycle_tests {
         );
         assert!(
             sm_worker_stopped(&node),
-            "the sm-apply thread is still running after run() ended"
+            "the state machine worker is still running after run() ended"
         );
     }
 
-    /// Business scenario: the worker thread cannot be started (here: `run()` is driven by an
-    /// executor that is not a Tokio runtime, so the worker has no runtime to run on). `run()`
-    /// fails at its first step, before anything else was started.
+    /// Business scenario: `run()` fails at its first bootstrap step (the cluster is not ready),
+    /// after the worker was started but before it applied anything.
     ///
     /// Purpose: the unconditional tail still runs and hands the state machine back closed even
-    /// though the worker never ran, because a handle the developer shares may keep it alive.
-    #[test]
-    fn test_run_failing_to_start_the_worker_still_closes_the_state_machine() {
+    /// though the worker never applied an entry, because a handle the developer shares may keep
+    /// it alive.
+    #[tokio::test]
+    async fn test_run_failing_before_anything_is_applied_still_closes_the_state_machine() {
         let closed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = closed.clone();
         let mut writer = d_engine_core::MockStateMachineWriterOps::new();
@@ -1217,19 +1220,31 @@ mod sm_worker_lifecycle_tests {
         });
         let (_shutdown_tx, shutdown_rx) = watch::channel(());
         let (sm_worker, queue) = crate::test_utils::sm_worker_with_writer(writer);
-        let node = MockBuilder::new(shutdown_rx).with_sm_worker(sm_worker, queue).build_node();
+        let mut membership = MockMembership::new();
+        membership.expect_voters().returning(Vec::new);
+        membership.expect_replication_peers().returning(Vec::new);
+        let mut transport = MockTransport::new();
+        transport
+            .expect_check_cluster_is_ready()
+            .returning(|_| Err(Error::Fatal("Cluster not ready".to_string())));
+        let node = MockBuilder::new(shutdown_rx)
+            .with_membership(membership)
+            .with_transport(transport)
+            .with_sm_worker(sm_worker, queue)
+            .build_node();
 
-        // No Tokio runtime on this thread: `SmWorkerHandle::start` has nowhere to run the worker.
-        let result = futures::executor::block_on(node.run());
+        let result = tokio::time::timeout(Duration::from_secs(5), node.run())
+            .await
+            .expect("run() must give up when the cluster is not ready");
 
         assert!(
             result.is_err(),
-            "starting the worker without a runtime must fail run()"
+            "a cluster that is not ready must fail run()"
         );
         assert_eq!(
             closed.load(std::sync::atomic::Ordering::SeqCst),
             1,
-            "the never-started worker's state machine must be closed by run()'s tail"
+            "the state machine must be closed by run()'s tail"
         );
     }
 }
