@@ -225,7 +225,13 @@ impl RocksDBStateMachine {
         last_included: LogId,
         snapshot_dir: &std::path::Path,
     ) -> io::Result<()> {
-        self.with_db(|db| Self::restore_from_cf_export(db, snapshot_dir))?;
+        // Dropping and importing column families is slow disk work; run it on the blocking
+        // pool so the runtime thread stays free.
+        let db = self.load_db()?;
+        let dir = snapshot_dir.to_path_buf();
+        tokio::task::spawn_blocking(move || Self::restore_from_cf_export(&db, &dir))
+            .await
+            .map_err(Self::map_snapshot_join_error)??;
 
         info!("Snapshot restore complete");
 
@@ -714,9 +720,15 @@ impl StateMachine for RocksDBStateMachine {
         }
 
         let _t0 = std::time::Instant::now();
-        SM_WRITE_OPTS
-            .with(|opts| db.write_wbwi_opt(&batch, opts))
-            .map_err(io::Error::other)?;
+        // A RocksDB write can stall for seconds; run it on the blocking pool so the runtime
+        // thread stays free.
+        let owned_db = self.load_db()?;
+        tokio::task::spawn_blocking(move || {
+            SM_WRITE_OPTS.with(|opts| owned_db.write_wbwi_opt(&batch, opts))
+        })
+        .await
+        .map_err(io::Error::other)? // the helper thread panicked
+        .map_err(io::Error::other)?; // the write failed
 
         if let Some(highest) = highest_index_entry {
             self.update_last_applied(highest);

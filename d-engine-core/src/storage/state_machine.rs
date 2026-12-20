@@ -192,6 +192,12 @@ pub trait StateMachine: Send + Sync + 'static {
     ///
     /// The returned `Vec` MUST have the same length as `chunk` and preserve order.
     /// Pre-allocate with `Vec::with_capacity(chunk.len())` on the hot path.
+    ///
+    /// Runs on the node's Tokio runtime threads. A call that can stall (a database write or
+    /// flush, `std::fs`, a sleep) holds a runtime thread, and on a single-threaded runtime it
+    /// stops the whole node: run it with `tokio::task::spawn_blocking`, as
+    /// `RocksDBStateMachine` does for its write. Cheap point reads, such as a CAS check, can
+    /// stay inline.
     async fn apply_chunk(
         &self,
         chunk: &[ApplyEntry],

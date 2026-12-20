@@ -1,8 +1,8 @@
-//! Tests for `SmWorkerHandle`: starting the worker thread, stopping it through its queue, and the
+//! Tests for `SmWorkerHandle`: starting the worker task, stopping it through its queue, and the
 //! cases where the stop does not go to plan (never started, stuck, panicked, owner dropped).
 //!
-//! The worker is real; only the state machine writer is mocked. The multi-thread runtime is
-//! deliberate: the worker thread drives its future on the runtime of the test.
+//! The worker is real; only the state machine writer is mocked. Most tests use a multi-thread
+//! runtime so a worker blocked inside the writer does not also block the test.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -93,12 +93,12 @@ fn state_of(handle: &SmWorkerHandle<MockTypeConfig>) -> String {
     format!("{handle:?}")
 }
 
-/// Business scenario: a node starts. Purpose: `start` brings the worker to life on its own
-/// thread, so entries the Raft loop queues are applied without anyone driving the worker.
+/// Business scenario: a node starts. Purpose: `start` brings the worker to life as a task on the
+/// caller's runtime, so entries the Raft loop queues are applied without anyone driving it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_started_worker_applies_entries_queued_by_the_raft_loop() {
     let rig = rig_with(recording);
-    rig.handle.start().expect("start");
+    rig.handle.start();
 
     rig.tx.send(apply(1)).unwrap();
     rig.tx.send(apply(2)).unwrap();
@@ -112,13 +112,41 @@ async fn test_started_worker_applies_entries_queued_by_the_raft_loop() {
     rig.handle.stop_and_join(Duration::from_secs(2)).await.expect("stop");
 }
 
+/// Business scenario: d-engine runs inside the developer's process (#524). Purpose: the worker
+/// runs on the developer's own runtime threads and never on a thread of its own, so it costs no
+/// hidden thread and a single-threaded simulated cluster controls when it runs.
+#[tokio::test(flavor = "current_thread")]
+async fn test_worker_runs_on_the_callers_runtime_thread() {
+    let apply_thread = Arc::new(Mutex::new(None));
+    let seen = apply_thread.clone();
+    let rig = rig_with(move |writer, _| {
+        writer.expect_apply_chunk().returning(move |entries| {
+            *seen.lock().unwrap() = Some(std::thread::current().id());
+            Ok(entries.iter().map(|e| ApplyResult::success(e.index)).collect())
+        });
+    });
+    rig.handle.start();
+    rig.tx.send(apply(1)).unwrap();
+
+    assert!(
+        eventually(|| apply_thread.lock().unwrap().is_some()).await,
+        "the worker never applied"
+    );
+    assert_eq!(
+        *apply_thread.lock().unwrap(),
+        Some(std::thread::current().id()),
+        "the worker ran on a thread other than the runtime's only thread"
+    );
+    rig.handle.stop_and_join(Duration::from_secs(2)).await.expect("stop");
+}
+
 /// Business scenario: the node shuts down right after the Raft loop queued its last committed
 /// batches. Purpose: stopping applies everything queued before the stop request, in order, and
-/// only then ends the thread.
+/// only then ends the task.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_stop_and_join_applies_everything_queued_before_it() {
     let rig = rig_with(recording);
-    rig.handle.start().expect("start");
+    rig.handle.start();
     for index in 1..=3 {
         rig.tx.send(apply(index)).unwrap();
     }
@@ -135,8 +163,8 @@ async fn test_stop_and_join_applies_everything_queued_before_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_start_and_stop_and_join_are_idempotent() {
     let rig = rig_with(recording);
-    rig.handle.start().expect("start");
-    rig.handle.start().expect("second start is a no-op");
+    rig.handle.start();
+    rig.handle.start();
     assert!(state_of(&rig.handle).contains("Running"));
 
     rig.handle.stop_and_join(Duration::from_secs(2)).await.expect("first stop");
@@ -146,7 +174,7 @@ async fn test_start_and_stop_and_join_are_idempotent() {
 
 /// Business scenario: the state machine is wedged in a slow storage call during shutdown.
 /// Purpose: `stop_and_join` gives up at the timeout instead of hanging the node, says so, keeps
-/// the thread's handle, and a later call succeeds once the worker is free again.
+/// the task's handle, and a later call succeeds once the worker is free again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_stop_and_join_times_out_on_a_stuck_worker_and_can_be_retried() {
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
@@ -156,11 +184,11 @@ async fn test_stop_and_join_times_out_on_a_stuck_worker_and_can_be_retried() {
     let rig = rig_with(|writer, _| {
         writer.expect_apply_chunk().returning(move |entries| {
             let _ = started_tx.lock().unwrap().send(());
-            let _ = release_rx.lock().unwrap().recv(); // blocks the worker thread
+            let _ = release_rx.lock().unwrap().recv(); // blocks the runtime thread the worker runs on
             Ok(entries.iter().map(|e| ApplyResult::success(e.index)).collect())
         });
     });
-    rig.handle.start().expect("start");
+    rig.handle.start();
     rig.tx.send(apply(1)).unwrap();
     started_rx.recv_timeout(Duration::from_secs(2)).expect("apply started");
 
@@ -171,7 +199,7 @@ async fn test_stop_and_join_times_out_on_a_stuck_worker_and_can_be_retried() {
     );
     assert!(
         state_of(&rig.handle).contains("Running"),
-        "thread handle must be kept"
+        "task handle must be kept"
     );
 
     release_tx.send(()).unwrap();
@@ -179,6 +207,44 @@ async fn test_stop_and_join_times_out_on_a_stuck_worker_and_can_be_retried() {
         .stop_and_join(Duration::from_secs(2))
         .await
         .expect("a free worker stops on the retry");
+}
+
+/// Business scenario: a node on a single-threaded runtime shuts down while its state machine
+/// takes seconds to close (flushing to disk). Purpose: the caller's shutdown timeout still fires
+/// on time. `close` is synchronous, so if it ran on the runtime thread nothing could notice the
+/// timeout until it returned.
+#[tokio::test(flavor = "current_thread")]
+async fn test_stop_and_join_times_out_on_time_while_close_is_slow_on_one_thread() {
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    let rig = rig_with(|writer, _| {
+        writer.expect_close().times(1).returning(move || {
+            let _ = release_rx.lock().unwrap().recv(); // a slow, blocking close
+            Ok(())
+        });
+    });
+    rig.handle.start();
+    // Frees the close later even if the timeout never fires, so a failing run cannot hang.
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        let _ = release_tx.send(());
+    });
+
+    let timeout = Duration::from_millis(100);
+    let began = Instant::now();
+    let result = rig.handle.stop_and_join(timeout).await;
+
+    assert_eq!(result, Err(StopError::TimedOut(timeout)));
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "timeout fired after {:?}, only once close returned",
+        began.elapsed()
+    );
+    releaser.join().unwrap();
+    rig.handle
+        .stop_and_join(Duration::from_secs(2))
+        .await
+        .expect("stops once close has returned");
 }
 
 /// Business scenario: start-up fails before the node ever starts its worker. Purpose: stopping
@@ -193,7 +259,7 @@ async fn test_stop_before_start_discards_the_worker() {
     rig.handle.stop_and_join(Duration::from_secs(1)).await.expect("stop");
     assert!(state_of(&rig.handle).contains("Stopped"));
 
-    rig.handle.start().expect("start after stop is a no-op");
+    rig.handle.start();
     assert!(state_of(&rig.handle).contains("Stopped"));
 }
 
@@ -203,7 +269,7 @@ async fn test_stop_before_start_discards_the_worker() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_dropping_the_handle_stops_the_worker_after_what_was_queued() {
     let rig = rig_with(recording);
-    rig.handle.start().expect("start");
+    rig.handle.start();
     rig.tx.send(apply(1)).unwrap();
     rig.tx.send(apply(2)).unwrap();
 
@@ -215,7 +281,7 @@ async fn test_dropping_the_handle_stops_the_worker_after_what_was_queued() {
     } = rig;
     drop(handle);
 
-    // The receiver is dropped when the worker thread ends.
+    // The receiver is dropped when the worker task ends.
     assert!(
         eventually(|| tx.is_closed()).await,
         "the worker did not stop after its handle was dropped"
@@ -230,12 +296,15 @@ async fn test_stop_and_join_reports_a_panicked_worker() {
     let rig = rig_with(|writer, _| {
         writer.expect_apply_chunk().returning(|_| panic!("state machine bug"));
     });
-    rig.handle.start().expect("start");
+    rig.handle.start();
     rig.tx.send(apply(1)).unwrap();
 
+    let result = rig.handle.stop_and_join(Duration::from_secs(2)).await;
+    assert_eq!(result, Err(StopError::Panicked));
+    // The node logs this text at shutdown: it must say what happened.
     assert_eq!(
-        rig.handle.stop_and_join(Duration::from_secs(2)).await,
-        Err(StopError::Panicked)
+        result.unwrap_err().to_string(),
+        "state machine worker panicked"
     );
 }
 
@@ -250,7 +319,7 @@ async fn test_stop_and_join_reports_a_failed_close() {
             .times(1)
             .returning(|| Err(crate::SnapshotError::OperationFailed("disk full".into()).into()));
     });
-    rig.handle.start().expect("start");
+    rig.handle.start();
 
     let result = rig.handle.stop_and_join(Duration::from_secs(2)).await;
 
@@ -266,7 +335,7 @@ async fn test_stop_and_join_reports_a_failed_close() {
 }
 
 /// Same as above for a worker that was never started: its state machine is still closed on stop,
-/// and a failure there must not be swallowed just because no thread ever ran.
+/// and a failure there must not be swallowed just because the worker never ran.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_stop_before_start_reports_a_failed_close() {
     let rig = rig_with(|writer, _| {

@@ -19,6 +19,20 @@ use crate::StateMachineWriterOps;
 use crate::TypeConfig;
 use crate::alias::SMWOF;
 
+/// Owns an installing snapshot's unpacked directory. If the install is dropped before it ends
+/// (the host shut the runtime down while the import still runs on the blocking pool), the
+/// directory is left on disk instead of being deleted under the import.
+pub(super) struct InstallDir(pub(super) Option<tempfile::TempDir>);
+
+impl Drop for InstallDir {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let path = dir.keep();
+            warn!("snapshot install interrupted; leaving {path:?} on disk");
+        }
+    }
+}
+
 /// Shared, read-only-after-construction context `handle_command` needs — split out
 /// from `sm_apply_rx` (which needs `&mut` exclusive access in the loop) purely to
 /// keep `handle_command`'s own argument count sane (was 9, clippy's cap is 8).
@@ -35,7 +49,8 @@ struct HandlerContext<T: TypeConfig> {
 /// State Machine Worker
 ///
 /// Decouples state machine apply operations from the Raft loop.
-/// Runs on its own thread, so apply_chunk I/O never blocks the Raft loop.
+/// Runs as its own task, so the Raft loop never waits for apply_chunk. Slow storage calls
+/// inside it must go to the blocking pool.
 ///
 /// Sole authority for ordering and outcome of state-machine mutations and snapshot
 /// lifecycle decisions (ApplyEntries, InstallSnapshot, CaptureLocalSnapshot — see
@@ -119,7 +134,13 @@ impl<T: TypeConfig> StateMachineWorker<T> {
         let result = Self::drain_until_shutdown(&ctx, &mut sm_apply_rx).await;
 
         // Last act, on every exit path: nothing is applied after this.
-        let closed = ctx.state_machine_writer.close();
+        // close() is synchronous and may wait on disk for seconds; run it on the blocking pool
+        // so the runtime thread stays free and the caller's shutdown timeout can still fire.
+        let writer = ctx.state_machine_writer.clone();
+        let closed = tokio::task::spawn_blocking(move || writer.close())
+            .await
+            .unwrap_or_else(|e| Err(e.into()));
+
         if let Err(e) = &closed {
             error!(
                 "[Node-{}] SM Worker failed to close the state machine: {:?}",
@@ -187,11 +208,13 @@ impl<T: TypeConfig> StateMachineWorker<T> {
                 .await
             }
             StateMachineCommand::InstallSnapshot { snapshot, response } => {
-                // temp_dir must outlive the install; cleaned up when this scope ends.
-                let PreparedSnapshot { metadata, temp_dir } = snapshot;
-                let dir = temp_dir.path().to_path_buf();
                 // Leader-authoritative: always waits for the lock, never skips.
                 let _guard = ctx.capture_install_lock.lock().await;
+
+                let PreparedSnapshot { metadata, temp_dir } = snapshot;
+                let dir = temp_dir.path().to_path_buf();
+                // Must outlive the install; deleted after the reply below.
+                let mut install_dir = InstallDir(Some(temp_dir));
                 let result = call_with_timing_guard(
                     "install_prepared_snapshot",
                     Duration::from_secs(5),
@@ -202,6 +225,9 @@ impl<T: TypeConfig> StateMachineWorker<T> {
                     ctx.install_epoch.fetch_add(1, Ordering::Release);
                 }
                 let _ = response.send(result);
+                let temp_dir = install_dir.0.take();
+                // Deleting the unpacked snapshot is disk work; do it on the blocking pool.
+                let _ = tokio::task::spawn_blocking(move || drop(temp_dir)).await;
                 Ok(())
             }
             StateMachineCommand::CaptureLocalSnapshot { response } => {
