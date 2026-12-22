@@ -396,6 +396,7 @@ dependencies = [
  "parking_lot",
  "prost",
  "rand",
+ "rand_chacha",
  "serde",
  "sha2",
  "tar",

@@ -519,6 +519,7 @@ dependencies = [
  "parking_lot",
  "prost",
  "rand 0.9.4",
+ "rand_chacha 0.9.0",
  "serde",
  "sha2",
  "tar",

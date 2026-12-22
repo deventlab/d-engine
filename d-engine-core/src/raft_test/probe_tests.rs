@@ -152,8 +152,7 @@ async fn test_probe_after_loop_iteration_reports_lost_leadership() {
     let probe = raft.probe();
     assert!(probe.is_leader());
 
-    let (shutdown_tx, handle) =
-        run_and_wake(raft, shutdown_tx, InternalEvent::BecomeFollower(None));
+    let (shutdown_tx, handle) = run_and_wake(raft, shutdown_tx, InternalEvent::StepDownSelfRemoved);
 
     assert!(
         wait_for(&probe, |p| !p.is_leader()).await,

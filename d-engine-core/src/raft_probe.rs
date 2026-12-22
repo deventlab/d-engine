@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 /// The Raft loop is the only writer and publishes once per iteration. The two fields are
 /// separate atomics, so a reader sees both from the same iteration only when it cannot run
 /// between the two stores: on a single-threaded runtime, where the loop does not yield
-/// inside [`RaftProbe::publish`]. Do not read it from another thread while the node runs.
+/// inside `RaftProbe::publish`. Do not read it from another thread while the node runs.
 #[derive(Debug, Default)]
 pub struct RaftProbe {
     commit_index: AtomicU64,
