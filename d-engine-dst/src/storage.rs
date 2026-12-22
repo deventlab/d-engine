@@ -11,11 +11,19 @@ use d_engine_core::StorageEngine;
 use d_engine_proto::common::Entry;
 use d_engine_proto::common::LogId;
 
+use crate::snapshot::LogEntryView;
+
+#[derive(Debug, Clone)]
+struct StoredEntry {
+    entry: Entry,
+    view: LogEntryView,
+}
+
 /// The log and its purge boundary. `flush` copies both at once, so the disk never holds entries
 /// removed by a purge without the boundary that replaces them.
 #[derive(Debug, Clone, Default)]
 struct LogInner {
-    entries: BTreeMap<u64, Entry>,
+    entries: BTreeMap<u64, StoredEntry>,
     purged: Option<LogId>,
 }
 
@@ -34,9 +42,9 @@ struct State {
 #[derive(Debug, Clone)]
 pub struct StorageView {
     /// As in [`MemStorageEngine::log`].
-    pub log: BTreeMap<u64, Entry>,
+    pub log: Vec<LogEntryView>,
     /// As in [`MemStorageEngine::durable_log`].
-    pub durable_log: BTreeMap<u64, Entry>,
+    pub durable_log: Vec<LogEntryView>,
     /// The term and vote as saved; `None` before the first save.
     pub hard_state: Option<HardState>,
 }
@@ -55,12 +63,12 @@ impl MemStorageEngine {
 
     /// The log as the node sees it, including entries not flushed yet.
     pub fn log(&self) -> BTreeMap<u64, Entry> {
-        self.state.lock().unwrap().live.entries.clone()
+        entries(&self.state.lock().unwrap().live)
     }
 
     /// The log a power loss would leave: what the last `flush` wrote.
     pub fn durable_log(&self) -> BTreeMap<u64, Entry> {
-        self.state.lock().unwrap().durable.entries.clone()
+        entries(&self.state.lock().unwrap().durable)
     }
 
     /// The log, the durable log and the hard state, read under one lock so they describe the
@@ -68,8 +76,8 @@ impl MemStorageEngine {
     pub fn view(&self) -> StorageView {
         let state = self.state.lock().unwrap();
         StorageView {
-            log: state.live.entries.clone(),
-            durable_log: state.durable.entries.clone(),
+            log: state.live.entries.values().map(|stored| stored.view.clone()).collect(),
+            durable_log: state.durable.entries.values().map(|stored| stored.view.clone()).collect(),
             hard_state: state.hard_state,
         }
     }
@@ -88,6 +96,14 @@ impl MemStorageEngine {
     }
 }
 
+/// The entries of `log` without their views.
+fn entries(log: &LogInner) -> BTreeMap<u64, Entry> {
+    log.entries
+        .iter()
+        .map(|(&index, stored)| (index, stored.entry.clone()))
+        .collect()
+}
+
 #[async_trait]
 impl StorageEngine for MemStorageEngine {
     async fn persist_entries(
@@ -95,7 +111,12 @@ impl StorageEngine for MemStorageEngine {
         entries: Vec<Entry>,
     ) -> std::io::Result<()> {
         let mut state = self.state.lock().unwrap();
-        state.live.entries.extend(entries.into_iter().map(|e| (e.index, e)));
+        let new_entries = entries.into_iter().map(|entry| {
+            // The view, digest included, is built once here instead of at every step.
+            let view = LogEntryView::from(&entry);
+            (view.index, StoredEntry { entry, view })
+        });
+        state.live.entries.extend(new_entries);
         Ok(())
     }
 
@@ -104,7 +125,12 @@ impl StorageEngine for MemStorageEngine {
         range: RangeInclusive<u64>,
     ) -> std::io::Result<Vec<Entry>> {
         let state = self.state.lock().unwrap();
-        Ok(state.live.entries.range(range).map(|(_, e)| e.clone()).collect())
+        Ok(state
+            .live
+            .entries
+            .range(range)
+            .map(|(_, stored)| stored.entry.clone())
+            .collect())
     }
 
     async fn purge(
