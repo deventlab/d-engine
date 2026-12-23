@@ -174,3 +174,59 @@ async fn test_zero_filled_tail_is_dropped() {
         "the zeros must be cut from the file, or later appends land behind them"
     );
 }
+
+/// A power loss in the middle of a batch can leave the last record's length written but its
+/// bytes not, and the file longer than its data, the extra bytes all zero. Only zeros follow the
+/// broken record, so nothing valid can: it is a torn tail, cut off like any other. Treating it as
+/// damage in the middle would stop the node from starting, on every restart.
+#[tokio::test]
+async fn test_torn_record_followed_by_zeros_is_cut() {
+    use d_engine_core::StorageEngine;
+    let dir = TempDir::new().unwrap();
+    let file = write_log(dir.path(), 4).await;
+    let end_of_4 = std::fs::metadata(&file).unwrap().len();
+    std::fs::remove_dir_all(dir.path()).unwrap();
+    let file = write_log(dir.path(), 5).await;
+
+    // Keep the length of entry 5, break its bytes, then add the zeros.
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[end_of_4 as usize + 8..].fill(0xFF);
+    bytes.extend([0u8; 64]);
+    std::fs::write(&file, bytes).unwrap();
+
+    let engine = FileStorageEngine::new(dir.path().to_path_buf())
+        .expect("a torn record followed by zeros must not stop the node from starting");
+    assert_eq!(
+        engine.last_index(),
+        4,
+        "the torn entry 5 is dropped, 1..=4 stay"
+    );
+    assert_eq!(engine.get_entries(1..=4).unwrap().len(), 4);
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().len(),
+        end_of_4,
+        "the torn record and the zeros must be cut, or later appends land behind them"
+    );
+}
+
+/// A damaged length in the middle of the log is damage, not a torn tail: entry 3 still follows
+/// it, so cutting the file there would drop a flushed entry without anyone knowing (#498). The
+/// length is set to zero, which still points inside the file; a damaged length that points past
+/// the end looks like a torn tail, a limit of records that carry no checksum.
+#[tokio::test]
+async fn test_damaged_length_in_the_middle_fails_to_open() {
+    let dir = TempDir::new().unwrap();
+    let file = write_log(dir.path(), 1).await;
+    let start_of_2 = std::fs::metadata(&file).unwrap().len() as usize;
+    std::fs::remove_dir_all(dir.path()).unwrap();
+    let file = write_log(dir.path(), 3).await;
+
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[start_of_2..start_of_2 + 8].fill(0);
+    std::fs::write(&file, bytes).unwrap();
+
+    let err = FileStorageEngine::new(dir.path().to_path_buf()).expect_err(
+        "a damaged length with entry 3 after it must fail to open, not drop entries 2..=3",
+    );
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
+}

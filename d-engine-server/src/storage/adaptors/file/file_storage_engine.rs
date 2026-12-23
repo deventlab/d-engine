@@ -252,7 +252,11 @@ impl FileStorageEngineInner {
                 });
                 // Cut short, last in the file, or running past its end: nothing valid follows.
                 let nothing_follows = declared_end.is_none_or(|end| end >= rest.len() as u64);
-                if nothing_follows || rest.iter().all(|&b| b == 0) {
+                // Only zeros after where the record ends: the file grew but its data never landed.
+                let zeros_follow = declared_end
+                    .and_then(|end| rest.get(usize::try_from(end).ok()?..))
+                    .is_some_and(|tail| tail.iter().all(|&b| b == 0));
+                if nothing_follows || zeros_follow {
                     self.file.set_len(pos as u64)?;
                     self.file.sync_all()?;
                     break;
