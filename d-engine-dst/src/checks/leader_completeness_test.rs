@@ -255,3 +255,22 @@ fn test_leader_completeness_commit_term_estimate_lowered_by_later_step_fails() {
     let err = r.expect_err("node 1 leads term 4 without index 2, committed in term 3");
     assert!(err.contains("index 2"), "{err}");
 }
+
+/// A leader of term 3 lacks twenty committed entries, indexes 2 to 21. The error names the lowest,
+/// index 2, on every run: the report is part of what a seed replays, so which missing entry it
+/// names must not depend on map iteration order. Expected: `Err` naming index 2.
+#[test]
+fn test_leader_completeness_reports_lowest_missing_index_fails() {
+    let mut checker = LeaderCompleteness::default();
+    let r = checker.check(&snapshot(
+        1,
+        vec![
+            node(1, log(1, 1)).committed(1).term(3).leader(),
+            node(2, log(21, 1)).committed(21).term(2),
+            node(3, log(21, 1)).committed(21).term(2),
+        ],
+    ));
+
+    let err = r.unwrap_err();
+    assert!(err.contains("index 2 "), "{err}");
+}

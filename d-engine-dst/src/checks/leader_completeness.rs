@@ -18,7 +18,7 @@
 //! Note "higher-numbered terms": a leader of an older term, cut off from the cluster and still
 //! believing it leads, is not required to hold entries committed after its term.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::check::Check;
 use crate::snapshot::{ClusterSnapshot, LogEntryView};
@@ -43,7 +43,7 @@ pub struct LeaderCompleteness {
     /// The estimate can be too high, but never too low. Too high is safe: a leader must hold
     /// the entry only if leader.term > commit term, so a higher estimate just checks fewer
     /// leaders (we may miss a bug, but never raise a false alarm).
-    committed_entries: HashMap<u64, (u64, LogEntryView)>,
+    committed_entries: BTreeMap<u64, (u64, LogEntryView)>,
 }
 
 impl Check for LeaderCompleteness {
