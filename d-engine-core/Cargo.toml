@@ -32,6 +32,11 @@ test-suite = []
 # It may only add code; it must never change how production code behaves.
 __test_support = ["test-suite", "mockall", "tonic-health", "tracing-subscriber"]
 
+# Internal: hooks for the deterministic simulation tests in `d-engine-dst`.
+# This is not a public API and may change without notice.
+# It may only add code; it must never change how production code behaves.
+dst = []
+
 # Experimental: Watch API for key change notifications
 # WARNING: This feature is under active development and not production-ready
 watch = []
@@ -59,7 +64,8 @@ config = { version = "0.14.0", default-features = false, features = ["toml"] }
 tokio-stream = "0.1.16"
 # Packing/unpacking TAR archives
 tar = "0.4"
-rand = "0.9"
+rand = { workspace = true }
+rand_chacha = { workspace = true }
 lru = "0.18"
 memmap2 = "0.9.5"
 crc32fast = "1.4.2"
@@ -97,3 +103,8 @@ mockall = "0.12.1"
 tonic-health = { workspace = true }
 criterion = { version = "0.5", features = ["html_reports", "async_tokio"] }
 tracing-subscriber = { version = "0.3", features = ["registry"] }
+
+[[bench]]
+name = "leader_state_bench"
+harness = false
+required-features = ["__test_support"]

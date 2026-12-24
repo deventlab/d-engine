@@ -1810,7 +1810,7 @@ async fn test_candidate_rejects_join_cluster() {
 #[test]
 fn test_candidate_from_follower_preserves_last_purged_index() {
     let cfg = Arc::new(node_config("/tmp/test_candidate_from_follower_purge"));
-    let mut follower = FollowerState::<MockTypeConfig>::new(1, cfg, None, None);
+    let mut follower = FollowerState::<MockTypeConfig>::new(1, cfg, None, None, None);
     follower.last_purged_index = Some(LogId { term: 1, index: 9 });
 
     let candidate = CandidateState::from(&follower);
@@ -2324,6 +2324,7 @@ async fn test_candidate_from_follower_is_due_to_campaign_immediately() {
     let follower = FollowerState::<MockTypeConfig>::new(
         1,
         Arc::new(node_config("/tmp/test_candidate_from_follower_is_due")),
+        None,
         None,
         None,
     );

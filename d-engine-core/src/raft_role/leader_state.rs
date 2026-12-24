@@ -521,7 +521,7 @@ pub struct LeaderState<T: TypeConfig> {
     /// Every client write lands here (`ProposeBatchBuffer::flush` sets
     /// `wait_for_apply_event = true`), so a client sees success only after apply.
     /// Drained by `handle_apply_completed`; cleared with error on step-down / fatal error.
-    pub(super) pending_write_apply: HashMap<u64, PendingApply>,
+    pub(super) pending_write_apply: BTreeMap<u64, PendingApply>,
 
     /// Pending linearizable reads waiting for SM to apply up to read_index.
     /// Key: read_index (SM must reach this index before reads can be served)
@@ -1331,7 +1331,8 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
                 error!("[Leader] Fatal error from {}: {}", source, error);
                 let fatal_status = || tonic::Status::internal(format!("Node fatal error: {error}"));
                 // Notify all pending write requests
-                let pending: Vec<_> = self.pending_write_apply.drain().collect();
+                let pending: Vec<_> =
+                    std::mem::take(&mut self.pending_write_apply).into_iter().collect();
                 if !pending.is_empty() {
                     warn!(
                         "[Leader] FatalError: notifying {} pending write requests",
@@ -1643,7 +1644,7 @@ impl<T: TypeConfig> RaftRoleState for LeaderState<T> {
         // Check learner promotion progress.
         if !is_voter {
             // Collect the current progress of all learners
-            let learner_progress: HashMap<u32, Option<u64>> = self
+            let learner_progress: BTreeMap<u32, Option<u64>> = self
                 .match_index
                 .iter()
                 .filter_map(|(&peer_id, &match_idx)| {
@@ -2923,7 +2924,7 @@ impl<T: TypeConfig> LeaderState<T> {
 
     pub async fn check_learner_progress(
         &mut self,
-        learner_progress: &HashMap<u32, Option<u64>>,
+        learner_progress: &BTreeMap<u32, Option<u64>>,
         ctx: &RaftContext<T>,
         internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
     ) -> Result<()> {
@@ -2995,7 +2996,7 @@ impl<T: TypeConfig> LeaderState<T> {
     /// Find learners that are caught up and eligible for promotion
     async fn find_promotable_learners(
         &self,
-        learner_progress: &HashMap<u32, Option<u64>>,
+        learner_progress: &BTreeMap<u32, Option<u64>>,
         ctx: &RaftContext<T>,
     ) -> Vec<u32> {
         let leader_commit = self.commit_index();
@@ -3386,7 +3387,7 @@ impl<T: TypeConfig> LeaderState<T> {
 
         let batch_size = node_config.raft.batching.max_batch_size;
 
-        let shared_state = SharedState::new(node_id, None, None);
+        let shared_state = SharedState::new(node_id, None, None, None);
 
         LeaderState {
             cluster_metadata: ClusterMetadata {
@@ -3422,7 +3423,7 @@ impl<T: TypeConfig> LeaderState<T> {
             ),
             lease_read_queue: VecDeque::new(),
             eventual_read_queue: VecDeque::new(),
-            pending_write_apply: HashMap::new(),
+            pending_write_apply: BTreeMap::new(),
             pending_reads: BTreeMap::new(),
             pending_lease_reads: VecDeque::new(),
             replication_workers: HashMap::new(),
@@ -4476,7 +4477,7 @@ impl<T: TypeConfig> From<&CandidateState<T>> for LeaderState<T> {
             ),
             lease_read_queue: VecDeque::new(),
             eventual_read_queue: VecDeque::new(),
-            pending_write_apply: HashMap::new(),
+            pending_write_apply: BTreeMap::new(),
             pending_reads: BTreeMap::new(),
             pending_lease_reads: VecDeque::new(),
             replication_workers: HashMap::new(),

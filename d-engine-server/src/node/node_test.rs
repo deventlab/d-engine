@@ -230,6 +230,7 @@ async fn run_success_with_joining() {
             .with_role(RaftRole::Learner(Box::new(LearnerState::new(
                 node_id,
                 Arc::new(config),
+                None,
             ))))
             .with_transport(transport)
             .with_membership(membership)
@@ -651,6 +652,7 @@ mod bootstrap_strategy_tests {
                 .with_role(RaftRole::Learner(Box::new(LearnerState::new(
                     node_id,
                     Arc::new(config),
+                    None,
                 ))))
                 .with_transport(transport)
                 .with_membership(membership)
@@ -908,6 +910,7 @@ mod bootstrap_strategy_tests {
                 .with_role(RaftRole::Learner(Box::new(LearnerState::new(
                     node_id,
                     Arc::new(config),
+                    None,
                 ))))
                 .with_transport(transport)
                 .with_membership(membership)

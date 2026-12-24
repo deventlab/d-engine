@@ -151,7 +151,7 @@ impl<T: TypeConfig> RaftRoleState for FollowerState<T> {
         self.timer.is_expired()
     }
     fn reset_timer(&mut self) {
-        self.timer.reset()
+        self.timer.reset(&mut self.shared_state.rng);
     }
     fn record_leader_contact(&mut self) {
         self.last_leader_contact = Some(Instant::now());
@@ -173,7 +173,7 @@ impl<T: TypeConfig> RaftRoleState for FollowerState<T> {
         }
 
         debug!("reset timer");
-        self.timer.reset();
+        self.timer.reset(&mut self.shared_state.rng);
 
         debug!("follower::start_election...");
 
@@ -467,18 +467,24 @@ impl<T: TypeConfig> FollowerState<T> {
         node_config: Arc<RaftNodeConfig>,
         hard_state_from_db: Option<HardState>,
         last_applied_index_option: Option<u64>,
+        seed: Option<u64>,
     ) -> Self {
         trace!(
             node_config.raft.election.election_timeout_min,
             "FollowerState::new"
         );
-
-        Self {
-            shared_state: SharedState::new(node_id, hard_state_from_db, last_applied_index_option),
-            timer: ElectionTimer::new((
+        let mut shared_state =
+            SharedState::new(node_id, hard_state_from_db, last_applied_index_option, seed);
+        let timer = ElectionTimer::new(
+            (
                 node_config.raft.election.election_timeout_min,
                 node_config.raft.election.election_timeout_max,
-            )),
+            ),
+            &mut shared_state.rng,
+        );
+        Self {
+            shared_state,
+            timer,
             node_config,
             pending_append_acks: BTreeMap::new(),
             snapshot_in_progress: AtomicBool::new(false),
@@ -519,12 +525,17 @@ impl<T: TypeConfig> FollowerState<T> {
 }
 impl<T: TypeConfig> From<&CandidateState<T>> for FollowerState<T> {
     fn from(candidate_state: &CandidateState<T>) -> Self {
-        Self {
-            shared_state: candidate_state.shared_state.clone(),
-            timer: ElectionTimer::new((
+        let mut shared_state = candidate_state.shared_state.clone();
+        let timer = ElectionTimer::new(
+            (
                 candidate_state.node_config.raft.election.election_timeout_min,
                 candidate_state.node_config.raft.election.election_timeout_max,
-            )),
+            ),
+            &mut shared_state.rng,
+        );
+        Self {
+            shared_state,
+            timer,
             node_config: candidate_state.node_config.clone(),
             snapshot_in_progress: AtomicBool::new(false),
             pending_append_acks: BTreeMap::new(),
@@ -538,12 +549,17 @@ impl<T: TypeConfig> From<&CandidateState<T>> for FollowerState<T> {
 }
 impl<T: TypeConfig> From<&LeaderState<T>> for FollowerState<T> {
     fn from(leader_state: &LeaderState<T>) -> Self {
-        Self {
-            shared_state: leader_state.shared_state.clone(),
-            timer: ElectionTimer::new((
+        let mut shared_state = leader_state.shared_state.clone();
+        let timer = ElectionTimer::new(
+            (
                 leader_state.node_config.raft.election.election_timeout_min,
                 leader_state.node_config.raft.election.election_timeout_max,
-            )),
+            ),
+            &mut shared_state.rng,
+        );
+        Self {
+            shared_state,
+            timer,
             node_config: leader_state.node_config.clone(),
             pending_append_acks: BTreeMap::new(),
             snapshot_in_progress: AtomicBool::new(
@@ -559,12 +575,17 @@ impl<T: TypeConfig> From<&LeaderState<T>> for FollowerState<T> {
 }
 impl<T: TypeConfig> From<&LearnerState<T>> for FollowerState<T> {
     fn from(learner_state: &LearnerState<T>) -> Self {
-        Self {
-            shared_state: learner_state.shared_state.clone(),
-            timer: ElectionTimer::new((
+        let mut shared_state = learner_state.shared_state.clone();
+        let timer = ElectionTimer::new(
+            (
                 learner_state.node_config.raft.election.election_timeout_min,
                 learner_state.node_config.raft.election.election_timeout_max,
-            )),
+            ),
+            &mut shared_state.rng,
+        );
+        Self {
+            shared_state,
+            timer,
             node_config: learner_state.node_config.clone(),
             snapshot_in_progress: AtomicBool::new(false),
             pending_append_acks: BTreeMap::new(),

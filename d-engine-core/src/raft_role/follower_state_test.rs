@@ -129,6 +129,7 @@ async fn test_follower_drain_read_buffer_returns_error() {
         Arc::new(node_config("/tmp/test_follower_drain")),
         None,
         None,
+        None,
     );
 
     // Action: Call drain_read_buffer()
@@ -179,6 +180,7 @@ async fn test_new_initializes_fresh_state_correctly() {
         context.node_config.clone(),
         hard_state_from_db,
         last_applied_index_option,
+        None,
     );
 
     assert_eq!(
@@ -245,6 +247,7 @@ async fn test_new_restores_persisted_state_on_restart() {
         context.node_config.clone(),
         hard_state_from_db,
         last_applied_index_option,
+        None,
     );
 
     assert_eq!(
@@ -296,7 +299,7 @@ async fn test_handle_vote_request_rejects_when_handler_returns_none() {
     context.handlers.election_handler = election_handler;
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     let term_before = state.current_term();
 
     let (resp_tx, resp_rx) = oneshot::channel();
@@ -352,7 +355,7 @@ async fn test_handle_vote_request_grants_and_updates_term() {
     context.handlers.election_handler = election_handler;
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
@@ -444,7 +447,7 @@ async fn test_handle_vote_request_grants_vote_persists_hard_state_before_respond
     context.storage.raft_log = Arc::new(raft_log);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
     let inbound_event = create_vote_request_event(1, 1, resp_tx);
@@ -507,7 +510,7 @@ async fn test_handle_vote_request_grants_vote_resets_election_timer() {
     context.handlers.election_handler = election_handler;
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     // Force the timer into an already-expired state before the request arrives.
     state.timer.next_deadline = tokio::time::Instant::now() - tokio::time::Duration::from_millis(1);
@@ -562,7 +565,7 @@ async fn test_handle_vote_request_rejected_does_not_reset_timer() {
     context.handlers.election_handler = election_handler;
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let deadline_before = state.timer.next_deadline;
 
@@ -648,7 +651,7 @@ async fn test_handle_append_entries_persists_before_leader_discovered_notificati
     // Fresh state: never seen a leader, so this AppendEntries is a genuine
     // first discovery and must fire LeaderDiscovered.
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(follower_term);
 
     let append_entries_request = AppendEntriesRequest {
@@ -704,7 +707,7 @@ async fn test_handle_vote_request_returns_error_on_handler_failure() {
     context.handlers.election_handler = election_handler;
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     let term_before = state.current_term();
 
     let (resp_tx, resp_rx) = oneshot::channel();
@@ -748,7 +751,7 @@ async fn test_handle_cluster_conf_metadata_request() {
     context.membership = Arc::new(membership);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (resp_tx, resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -784,7 +787,7 @@ async fn test_tick_triggers_election_on_timeout() {
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
     let election_timeout_max = context.node_config.raft.election.election_timeout_max;
@@ -849,7 +852,7 @@ async fn test_handle_append_entries_success_from_new_leader() {
     context.handlers.replication_handler = replication_handler;
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(follower_term);
 
     // Prepare AppendEntries request from leader
@@ -953,7 +956,7 @@ async fn test_handle_append_entries_response_reports_updated_term_not_stale_snap
     context.handlers.replication_handler = replication_handler;
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(follower_term);
 
     let append_entries_request = AppendEntriesRequest {
@@ -1021,7 +1024,7 @@ async fn test_handle_append_entries_rejects_stale_term() {
     context.handlers.replication_handler = replication_handler;
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(follower_term);
 
     // Prepare AppendEntries request with stale term
@@ -1094,7 +1097,7 @@ async fn test_handle_append_entries_rejects_stale_term_does_not_reset_timer() {
     context.membership = Arc::new(membership);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(follower_term);
 
     let deadline_before = state.timer.next_deadline;
@@ -1162,7 +1165,7 @@ async fn test_handle_append_entries_with_handler_error() {
     context.handlers.replication_handler = replication_handler;
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(follower_term);
 
     // Prepare AppendEntries request
@@ -1244,7 +1247,7 @@ async fn test_handle_client_write_request_redirects_to_leader() {
     let (context, _temp_dir) = mock_context_with_leader_address(graceful_rx, 2, "127.0.0.1:9082");
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state().set_current_leader(2);
 
     let (resp_tx, resp_rx) = oneshot::channel();
@@ -1293,7 +1296,8 @@ async fn test_create_not_leader_response_returns_hint_when_leader_address_known(
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (context, _temp_dir) = mock_context_with_leader_address(graceful_rx, 2, "127.0.0.1:9082");
 
-    let state = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    let state =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state().set_current_leader(2);
 
     let response = state.create_not_leader_response(&context);
@@ -1316,7 +1320,8 @@ async fn test_create_not_leader_response_returns_no_hint_when_leader_address_unk
     // Membership only knows about node 2 — id 99 (set as leader below) resolves to None.
     let (context, _temp_dir) = mock_context_with_leader_address(graceful_rx, 2, "127.0.0.1:9082");
 
-    let state = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    let state =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state().set_current_leader(99); // no membership entry for id 99
 
     let response = state.create_not_leader_response(&context);
@@ -1334,7 +1339,8 @@ async fn test_create_not_leader_response_returns_no_hint_when_leader_unknown() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
-    let state = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    let state =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     // current_leader() defaults to None; not set here.
 
     let response = state.create_not_leader_response(&context);
@@ -1356,7 +1362,7 @@ async fn test_scan_cmd_follower_rejects_with_not_leader() {
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (resp_tx, resp_rx) = oneshot::channel();
     let cmd = ClientCmd::Scan(Bytes::from("/services/"), resp_tx);
@@ -1394,7 +1400,7 @@ async fn test_handle_client_read_request_linearizable_redirects_to_leader() {
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let client_read_request = ClientReadRequest {
         client_id: 1,
@@ -1451,7 +1457,7 @@ async fn test_handle_client_read_request_eventual_consistency_succeeds() {
     context.handlers.state_machine_handler = Arc::new(state_machine_handler);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let client_read_request = ClientReadRequest {
         client_id: 1,
@@ -1494,7 +1500,7 @@ async fn test_follower_eventual_read_reports_state_machine_failure_as_error() {
         context.handlers.state_machine_handler = Arc::new(state_machine_handler);
 
         let mut state =
-            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
         let (resp_tx, resp_rx) = oneshot::channel();
         let cmd = ClientCmd::Read(
             ClientReadRequest {
@@ -1522,7 +1528,7 @@ async fn test_handle_join_cluster_rejects_on_follower() {
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let request = JoinRequest {
         status: d_engine_proto::common::NodeStatus::Promotable as i32,
@@ -1571,7 +1577,7 @@ async fn test_discover_leader_returns_unavailable_when_leader_unknown() {
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     // No set_current_leader call — follower has no leader info.
 
     let request = LeaderDiscoveryRequest {
@@ -1632,7 +1638,7 @@ async fn test_discover_leader_returns_known_leader_address() {
     context.membership = Arc::new(membership);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state.set_current_leader(3);
     state.shared_state_mut().update_current_term(5);
 
@@ -1679,7 +1685,7 @@ async fn test_discover_leader_returns_not_found_when_metadata_missing() {
     context.membership = Arc::new(membership);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state.set_current_leader(3);
 
     let request = LeaderDiscoveryRequest {
@@ -1729,7 +1735,7 @@ mod snapshot_tests {
         let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
         let mut state =
-            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
         let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
         // LogPurgeCompleted: leader-only, but stale events after step-down must not error.
@@ -1778,7 +1784,7 @@ mod snapshot_tests {
         let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
         let mut state =
-            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
         let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
         // First trigger — starts background snapshot
@@ -1836,7 +1842,7 @@ mod snapshot_tests {
             .build_context();
 
         let mut state =
-            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
         state.snapshot_in_progress.store(true, Ordering::SeqCst);
         state.update_commit_index(100).unwrap();
@@ -1887,7 +1893,7 @@ mod snapshot_tests {
         let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
         let mut state =
-            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
         state.snapshot_in_progress.store(true, Ordering::SeqCst);
 
         let snapshot_result = Err(Error::Fatal("Snapshot creation failed".to_string()));
@@ -1930,7 +1936,7 @@ mod snapshot_tests {
             .build_context();
 
         let mut state =
-            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
         let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
 
         // Phase 1: trigger snapshot
@@ -2003,7 +2009,7 @@ mod handle_client_read_request {
         let context = MockBuilder::new(graceful_rx).with_node_config(node_config).build_context();
 
         let mut state =
-            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
         let client_read_request = ClientReadRequest {
             client_id: 1,
@@ -2057,7 +2063,7 @@ mod handle_client_read_request {
         let context = MockBuilder::new(graceful_rx).with_node_config(node_config).build_context();
 
         let mut state =
-            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
         let client_read_request = ClientReadRequest {
             client_id: 1,
@@ -2112,7 +2118,7 @@ mod handle_client_read_request {
         let context = MockBuilder::new(graceful_rx).with_node_config(node_config).build_context();
 
         let mut state =
-            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
         let client_read_request = ClientReadRequest {
             client_id: 1,
@@ -2161,7 +2167,7 @@ mod handle_client_read_request {
         let context = MockBuilder::new(graceful_rx).with_node_config(node_config).build_context();
 
         let mut state =
-            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
         // Client requests LinearizableRead but server will ignore it
         let client_read_request = ClientReadRequest {
@@ -2212,7 +2218,7 @@ mod handle_client_read_request {
         let context = MockBuilder::new(graceful_rx).with_node_config(node_config).build_context();
 
         let mut state =
-            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
         // Client requests EventualConsistency but server will ignore it
         let client_read_request = ClientReadRequest {
@@ -2273,8 +2279,13 @@ async fn test_follower_handles_fatal_error_returns_error() {
     );
 
     let hard_state = context.storage.raft_log.load_hard_state().expect("Failed to load hard state");
-    let mut follower =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), hard_state, Some(0));
+    let mut follower = FollowerState::<MockTypeConfig>::new(
+        1,
+        context.node_config.clone(),
+        hard_state,
+        Some(0),
+        None,
+    );
 
     // Create FatalError event
     let fatal_error = InboundEvent::FatalError {
@@ -2348,8 +2359,13 @@ async fn test_apply_completed_triggers_snapshot_when_condition_met() {
         .build_context();
 
     let hard_state = context.storage.raft_log.load_hard_state().expect("Failed to load hard state");
-    let mut follower =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), hard_state, Some(0));
+    let mut follower = FollowerState::<MockTypeConfig>::new(
+        1,
+        context.node_config.clone(),
+        hard_state,
+        Some(0),
+        None,
+    );
 
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel::<InternalEvent>();
 
@@ -2413,8 +2429,13 @@ async fn test_apply_completed_does_not_trigger_snapshot_when_condition_not_met()
         .build_context();
 
     let hard_state = context.storage.raft_log.load_hard_state().expect("Failed to load hard state");
-    let mut follower =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), hard_state, Some(0));
+    let mut follower = FollowerState::<MockTypeConfig>::new(
+        1,
+        context.node_config.clone(),
+        hard_state,
+        Some(0),
+        None,
+    );
 
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel::<InternalEvent>();
 
@@ -2463,8 +2484,13 @@ async fn test_apply_completed_respects_snapshot_disabled_config() {
         .build_context();
 
     let hard_state = context.storage.raft_log.load_hard_state().expect("Failed to load hard state");
-    let mut follower =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), hard_state, Some(0));
+    let mut follower = FollowerState::<MockTypeConfig>::new(
+        1,
+        context.node_config.clone(),
+        hard_state,
+        Some(0),
+        None,
+    );
 
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel::<InternalEvent>();
 
@@ -2508,7 +2534,7 @@ async fn test_follower_rejects_strong_consistency_reads() {
     let (context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     // Test 1: Lease read should be rejected
     {
@@ -2621,7 +2647,7 @@ async fn test_follower_withholds_ack_until_durable() {
     context.membership = Arc::new(MockMembership::new());
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(leader_term);
 
     let append_request = AppendEntriesRequest {
@@ -2689,7 +2715,7 @@ async fn test_multiple_requests_at_same_threshold_all_receive_response() {
     context.membership = Arc::new(MockMembership::new());
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(leader_term);
 
     let append_request = AppendEntriesRequest {
@@ -2790,7 +2816,7 @@ async fn test_newer_term_request_on_same_index_is_not_failed_by_stale_pending_ac
     context.membership = Arc::new(MockMembership::new());
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(2);
 
     let request = |term: u64| AppendEntriesRequest {
@@ -2860,7 +2886,7 @@ async fn test_follower_acks_immediately_for_heartbeat() {
     context.membership = Arc::new(MockMembership::new());
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(leader_term);
 
     let append_request = AppendEntriesRequest {
@@ -2914,7 +2940,7 @@ async fn test_follower_commit_index_and_ack_both_sent_immediately() {
     context.membership = Arc::new(MockMembership::new());
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(leader_term);
 
     let append_request = AppendEntriesRequest {
@@ -3010,7 +3036,7 @@ async fn test_follower_install_snapshot_reports_success_when_apply_succeeds() {
         }));
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -3078,8 +3104,13 @@ async fn test_follower_install_snapshot_announces_the_leader_it_learns_from_the_
             voted_for_term: 3,
         }),
     };
-    let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), Some(restored), None);
+    let mut state = FollowerState::<MockTypeConfig>::new(
+        1,
+        context.node_config.clone(),
+        Some(restored),
+        None,
+        None,
+    );
 
     let (resp_tx, _resp_rx) = oneshot::channel();
     let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
@@ -3159,7 +3190,7 @@ async fn test_follower_install_snapshot_saves_term_without_vote_before_leader_di
     context.storage.raft_log = Arc::new(raft_log);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(1);
 
     let (resp_tx, _resp_rx) = oneshot::channel();
@@ -3252,7 +3283,7 @@ async fn test_follower_install_snapshot_rearms_timer_and_guard_after_a_long_tran
     });
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (resp_tx, _resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -3311,7 +3342,7 @@ async fn test_follower_rejects_install_snapshot_from_stale_leader_term() {
     context.handlers.state_machine_handler = Arc::new(sm_handler);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     let higher_term = 5;
     state.shared_state_mut().update_current_term(higher_term);
 
@@ -3400,7 +3431,7 @@ async fn test_follower_install_snapshot_purges_to_snapshot_boundary_on_success()
     context.handlers.purge_executor = Arc::new(purge_executor);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -3473,7 +3504,7 @@ async fn test_follower_install_snapshot_advances_commit_index_to_boundary() {
         }));
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.update_commit_index(10).unwrap();
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
@@ -3553,7 +3584,7 @@ async fn test_follower_install_snapshot_reports_failure_when_apply_fails_after_t
     ));
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -3622,7 +3653,7 @@ async fn test_follower_install_snapshot_fatal_error_propagates() {
         .into()));
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -3697,7 +3728,7 @@ async fn test_follower_install_snapshot_does_not_reply_before_worker_responds() 
     context.handlers.state_machine_commands = StateMachineCommandSender::new(tx);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -3773,7 +3804,7 @@ async fn test_follower_install_snapshot_channel_closed_does_not_panic() {
     context.handlers.state_machine_commands = StateMachineCommandSender::new(tx);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -3839,7 +3870,7 @@ async fn test_follower_install_snapshot_does_not_purge_on_apply_failure() {
     context.handlers.purge_executor = Arc::new(purge_executor);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -3886,7 +3917,7 @@ async fn test_follower_install_snapshot_replies_before_returning_when_stream_clo
     context.handlers.state_machine_handler = Arc::new(sm_handler);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -3951,7 +3982,7 @@ async fn test_follower_install_snapshot_non_fatal_apply_error_does_not_propagate
     ));
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -4002,7 +4033,7 @@ async fn test_follower_install_snapshot_stream_prepare_failure_does_not_propagat
     context.handlers.state_machine_handler = Arc::new(sm_handler);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (resp_tx, mut resp_rx) = oneshot::channel();
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
@@ -4079,7 +4110,7 @@ async fn test_follower_cluster_conf_always_exposes_current_leader() {
     context.membership = Arc::new(membership);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     // Simulate: follower learned about leader 3 via AppendEntries (leader already past noop)
     state.shared_state.set_current_leader(3);
 
@@ -4153,7 +4184,7 @@ fn test_follower_from_leader_preserves_both_purge_fields() {
 #[test]
 fn test_follower_from_learner_preserves_both_purge_fields() {
     let cfg = Arc::new(node_config("/tmp/test_follower_from_learner_purge"));
-    let mut learner = LearnerState::<MockTypeConfig>::new(1, cfg);
+    let mut learner = LearnerState::<MockTypeConfig>::new(1, cfg, None);
     learner.last_purged_index = Some(LogId { term: 1, index: 7 });
     learner.pending_purge_upto = Some(LogId { term: 1, index: 5 });
 
@@ -4294,7 +4325,7 @@ async fn test_follower_rejects_vote_request_while_leader_contact_is_recent() {
     let hard_state_writes = install_guard_test_mocks(&mut context, election_handler);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(1);
     let _keep_alive = follower_hears_leader(&mut state, &context).await;
     let writes_before = hard_state_writes.load(std::sync::atomic::Ordering::SeqCst);
@@ -4334,7 +4365,7 @@ async fn test_follower_handles_vote_request_after_leader_contact_window_expires(
     install_guard_test_mocks(&mut context, election_handler);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(1);
     let _keep_alive = follower_hears_leader(&mut state, &context).await;
 
@@ -4365,7 +4396,7 @@ async fn test_follower_without_leader_contact_handles_vote_request() {
     install_guard_test_mocks(&mut context, election_handler);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let response = send_vote_request(&mut state, &context, GUARD_TEST_INFLATED_TERM, 7).await;
 
@@ -4396,7 +4427,7 @@ async fn test_follower_granting_vote_does_not_refresh_leader_contact_guard() {
     install_guard_test_mocks(&mut context, election_handler);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(1);
     let _keep_alive = follower_hears_leader(&mut state, &context).await;
 
@@ -4478,7 +4509,7 @@ async fn test_follower_pre_vote_without_leader_contact_reports_no_active_leader(
     let seen = Arc::new(std::sync::atomic::AtomicBool::new(true));
     install_guard_test_mocks(&mut context, pre_vote_election_mock(Arc::clone(&seen)));
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let response = send_pre_vote_request(&mut state, &context, 2, 7).await;
 
@@ -4499,7 +4530,7 @@ async fn test_follower_pre_vote_within_leader_contact_window_reports_active_lead
     let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
     install_guard_test_mocks(&mut context, pre_vote_election_mock(Arc::clone(&seen)));
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(1);
     let _keep_alive = follower_hears_leader(&mut state, &context).await;
 
@@ -4522,7 +4553,7 @@ async fn test_follower_pre_vote_after_leader_contact_window_reports_no_active_le
     let seen = Arc::new(std::sync::atomic::AtomicBool::new(true));
     install_guard_test_mocks(&mut context, pre_vote_election_mock(Arc::clone(&seen)));
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state_mut().update_current_term(1);
     let _keep_alive = follower_hears_leader(&mut state, &context).await;
 
@@ -4549,7 +4580,7 @@ async fn test_follower_pre_vote_changes_no_state() {
         let hard_state_writes =
             install_guard_test_mocks(&mut context, pre_vote_election_mock(Arc::clone(&seen)));
         let mut state =
-            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+            FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
         state.shared_state_mut().update_current_term(1);
         let _keep_alive = if contact_leader_first {
             Some(follower_hears_leader(&mut state, &context).await)
@@ -4608,7 +4639,7 @@ async fn follower_tick_requests_candidacy(
     let (mut context, _temp_dir) = mock_raft_context_with_temp(graceful_rx, None);
     context.membership = membership_with_own_status(own_status);
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     let (internal_event_tx, _internal_event_rx) = mpsc::unbounded_channel();
     let max = context.node_config.raft.election.election_timeout_max;
     tokio::time::advance(tokio::time::Duration::from_millis(max + 1)).await;
@@ -4664,7 +4695,7 @@ async fn test_handle_client_propose_redirects_to_leader() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (context, _temp_dir) = mock_context_with_leader_address(graceful_rx, 2, "127.0.0.1:9082");
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.shared_state().set_current_leader(2);
 
     let (resp_tx, resp_rx) = oneshot::channel();
@@ -4815,7 +4846,7 @@ async fn test_install_snapshot_drops_entries_after_a_conflicting_boundary_first(
     let (context, _temp_dir, steps) =
         snapshot_conflict_context(graceful_rx, boundary, Some(2), Some(10));
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (result, response) = push_snapshot(&mut state, &context).await;
 
@@ -4837,7 +4868,7 @@ async fn test_install_snapshot_keeps_entries_after_a_matching_boundary() {
     let (context, _temp_dir, steps) =
         snapshot_conflict_context(graceful_rx, boundary, Some(4), None);
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (result, response) = push_snapshot(&mut state, &context).await;
 
@@ -4853,7 +4884,7 @@ async fn test_install_snapshot_truncates_nothing_when_the_log_is_shorter() {
     let boundary = LogId { index: 9, term: 4 };
     let (context, _temp_dir, steps) = snapshot_conflict_context(graceful_rx, boundary, None, None);
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
 
     let (result, response) = push_snapshot(&mut state, &context).await;
 
@@ -4875,7 +4906,7 @@ async fn test_install_snapshot_conflicting_with_a_committed_entry_is_fatal() {
     let (context, _temp_dir, steps) =
         snapshot_conflict_context(graceful_rx, boundary, Some(2), None);
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     state.update_commit_index(9).unwrap();
 
     let (result, response) = push_snapshot(&mut state, &context).await;
@@ -4924,7 +4955,7 @@ async fn test_handle_vote_request_repeated_after_failed_save_is_not_granted() {
     context.storage.raft_log = Arc::new(raft_log);
 
     let mut state =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     let term_before = state.current_term();
     let vote_before = state.voted_for().unwrap();
 
@@ -5047,7 +5078,8 @@ async fn deliver_heartbeat(
 async fn test_follower_heartbeat_from_a_new_leader_in_a_later_term_is_announced() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (context, _temp_dir, _saved) = leader_tracking_context(graceful_rx);
-    let mut node = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    let mut node =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     node.shared_state_mut().update_current_term(5);
     node.shared_state().set_current_leader(3);
 
@@ -5065,7 +5097,8 @@ async fn test_follower_heartbeat_from_a_new_leader_in_a_later_term_is_announced(
 async fn test_follower_heartbeat_from_the_same_leader_in_a_later_term_is_announced() {
     let (_graceful_tx, graceful_rx) = watch::channel(());
     let (context, _temp_dir, _saved) = leader_tracking_context(graceful_rx);
-    let mut node = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    let mut node =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     node.shared_state_mut().update_current_term(5);
     node.shared_state().set_current_leader(3);
 
@@ -5090,8 +5123,13 @@ async fn test_follower_after_restart_announces_the_leader_once_without_saving() 
             voted_for_term: 4,
         }),
     };
-    let mut node =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), Some(on_disk), None);
+    let mut node = FollowerState::<MockTypeConfig>::new(
+        1,
+        context.node_config.clone(),
+        Some(on_disk),
+        None,
+        None,
+    );
     assert_eq!(
         node.shared_state().current_leader(),
         None,
@@ -5131,8 +5169,13 @@ async fn test_follower_heartbeat_in_the_same_term_keeps_its_own_vote() {
         current_term: 2,
         voted_for: Some(own_vote),
     };
-    let mut node =
-        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), Some(on_disk), None);
+    let mut node = FollowerState::<MockTypeConfig>::new(
+        1,
+        context.node_config.clone(),
+        Some(on_disk),
+        None,
+        None,
+    );
 
     let announced = deliver_heartbeat(&mut node, &context, 2, 2).await;
 
@@ -5166,7 +5209,8 @@ async fn test_follower_granting_a_vote_in_a_later_term_forgets_the_leader_and_an
         })
     });
     context.handlers.election_handler = election_handler;
-    let mut node = FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None);
+    let mut node =
+        FollowerState::<MockTypeConfig>::new(1, context.node_config.clone(), None, None, None);
     node.shared_state_mut().update_current_term(5);
     node.shared_state().set_current_leader(3);
 
@@ -5195,4 +5239,42 @@ async fn test_follower_granting_a_vote_in_a_later_term_forgets_the_leader_and_an
             "a vote for a candidate is not a leader, got {event:?}"
         );
     }
+}
+
+/// Follower -> Candidate -> Follower: each role draws its election timeout from where the
+/// previous role stopped. If a role change started the generator over, a node would replay
+/// the same timeouts after every failed election. Time is paused, so a deadline is
+/// exactly `now + draw`.
+#[tokio::test(start_paused = true)]
+async fn test_follower_candidate_follower_round_trip_carries_on_the_rng_sequence() {
+    let cfg = Arc::new(node_config(
+        "/tmp/test_round_trip_carries_on_the_rng_sequence",
+    ));
+    let range = (
+        cfg.raft.election.election_timeout_min,
+        cfg.raft.election.election_timeout_max,
+    );
+    let mut reference = crate::raft_role::SharedState::new(1, None, None, Some(7)).rng;
+    let draws: Vec<_> = (0..3)
+        .map(|_| crate::ElectionTimer::random_duration(range.0, range.1, &mut reference))
+        .collect();
+    assert_ne!(
+        draws[0], draws[2],
+        "seed must give distinct first and third draws"
+    );
+
+    let follower = FollowerState::<MockTypeConfig>::new(1, cfg, None, None, Some(7));
+    assert_eq!(
+        follower.timer.next_deadline(),
+        tokio::time::Instant::now() + draws[0]
+    );
+
+    let mut candidate = CandidateState::from(&follower);
+    candidate.reset_timer();
+    let follower = FollowerState::from(&candidate);
+
+    assert_eq!(
+        follower.timer.next_deadline(),
+        tokio::time::Instant::now() + draws[2]
+    );
 }

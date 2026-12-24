@@ -92,7 +92,10 @@
 // Current test modules - combined functions will be split in phase 2
 mod leader_failover_embedded;
 mod leader_failover_standalone;
+// Both crash the state machine with `close_db_for_crash_simulation`, a `__test_support` hook.
+#[cfg(feature = "__test_support")]
 mod sm_metadata_atomicity_embedded;
+#[cfg(feature = "__test_support")]
 mod sm_wal_disabled_crash_recovery_embedded;
 // mod minority_failure_blocks_writes_embedded;
 // mod minority_failure_blocks_writes_standalone;

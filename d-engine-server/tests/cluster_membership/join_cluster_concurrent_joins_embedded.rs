@@ -1,7 +1,8 @@
 //! Two nodes join a running cluster at the same time and catch up from the leader's snapshot,
 //! while the leader keeps serving reads and writes (Embedded mode).
 
-#![cfg(feature = "rocksdb")]
+// Holds a snapshot transfer open with `install_snapshot_transfer_gate`, a `__test_support` hook.
+#![cfg(all(feature = "rocksdb", feature = "__test_support"))]
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

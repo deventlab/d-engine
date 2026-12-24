@@ -37,13 +37,13 @@ fn config() -> Arc<RaftNodeConfig> {
 }
 
 fn follower(term: u64) -> RaftRole<MockTypeConfig> {
-    let mut s = FollowerState::new(1, config(), None, None);
+    let mut s = FollowerState::new(1, config(), None, None, None);
     s.shared_state_mut().update_current_term(term);
     RaftRole::Follower(Box::new(s))
 }
 
 fn learner(term: u64) -> RaftRole<MockTypeConfig> {
-    let mut s = LearnerState::new(1, config());
+    let mut s = LearnerState::new(1, config(), None);
     s.shared_state_mut().update_current_term(term);
     RaftRole::Learner(Box::new(s))
 }

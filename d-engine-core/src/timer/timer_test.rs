@@ -8,6 +8,8 @@
 
 use std::time::Duration;
 
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
 use tokio::time::Instant;
 use tokio::time::sleep;
 
@@ -16,6 +18,11 @@ use super::*;
 // ============================================================================
 // ElectionTimer Tests
 // ============================================================================
+
+/// A fixed seed, so a failing run can be replayed.
+fn rng() -> ChaCha8Rng {
+    ChaCha8Rng::seed_from_u64(42)
+}
 
 /// Test: ElectionTimer initializes with random deadline in valid range
 ///
@@ -26,7 +33,7 @@ use super::*;
 #[tokio::test]
 async fn test_election_timer_init_within_range() {
     let (min, max) = (100u64, 200u64);
-    let timer = ElectionTimer::new((min, max));
+    let timer = ElectionTimer::new((min, max), &mut rng());
 
     let now = Instant::now();
     let next_deadline = timer.next_deadline();
@@ -60,7 +67,8 @@ async fn test_election_timer_shows_randomness() {
     let (min, max) = (100u64, 200u64);
     let range = (min, max);
 
-    let timers: Vec<_> = (0..5).map(|_| ElectionTimer::new(range)).collect();
+    let mut rng = rng();
+    let timers: Vec<_> = (0..5).map(|_| ElectionTimer::new(range, &mut rng)).collect();
 
     let deadlines: Vec<_> = timers.iter().map(|t| t.next_deadline()).collect();
 
@@ -84,7 +92,7 @@ async fn test_election_timer_shows_randomness() {
 /// - Should not be expired
 #[tokio::test]
 async fn test_election_timer_not_expired_initially() {
-    let timer = ElectionTimer::new((100u64, 200u64));
+    let timer = ElectionTimer::new((100u64, 200u64), &mut rng());
 
     assert!(
         !timer.is_expired(),
@@ -100,7 +108,7 @@ async fn test_election_timer_not_expired_initially() {
 /// - Check expiration
 #[tokio::test]
 async fn test_election_timer_expired_after_timeout() {
-    let timer = ElectionTimer::new((10u64, 20u64));
+    let timer = ElectionTimer::new((10u64, 20u64), &mut rng());
 
     // Sleep longer than maximum possible timeout
     sleep(Duration::from_millis(50)).await;
@@ -121,14 +129,15 @@ async fn test_election_timer_expired_after_timeout() {
 /// - New deadline should be later than old deadline
 #[tokio::test]
 async fn test_election_timer_reset() {
-    let mut timer = ElectionTimer::new((100u64, 200u64));
+    let mut rng = rng();
+    let mut timer = ElectionTimer::new((100u64, 200u64), &mut rng);
 
     // Wait until timer is about to expire
     sleep(Duration::from_millis(150)).await;
 
     // Reset timer - should get a fresh deadline from now
     let before_reset = Instant::now();
-    timer.reset();
+    timer.reset(&mut rng);
     let new_deadline = timer.next_deadline();
 
     // New deadline should be at least 100ms from now (min timeout)
@@ -149,9 +158,10 @@ async fn test_election_timer_random_duration_bounds() {
     let (min, max) = (50u64, 150u64);
     let min_duration = Duration::from_millis(min);
     let max_duration = Duration::from_millis(max);
+    let mut rng = rng();
 
     for _ in 0..100 {
-        let duration = ElectionTimer::random_duration(min, max);
+        let duration = ElectionTimer::random_duration(min, max, &mut rng);
 
         assert!(
             duration >= min_duration,
@@ -173,9 +183,10 @@ async fn test_election_timer_random_duration_bounds() {
 async fn test_election_timer_random_duration_distribution() {
     let (min, max) = (100u64, 200u64);
     let mut durations = Vec::new();
+    let mut rng = rng();
 
     for _ in 0..100 {
-        let duration = ElectionTimer::random_duration(min, max);
+        let duration = ElectionTimer::random_duration(min, max, &mut rng);
         durations.push(duration.as_millis() as u64);
     }
 
@@ -297,7 +308,7 @@ async fn test_election_timer_expired_is_due_now_and_reset_rearms_it() {
         "an expired timer must be due immediately"
     );
 
-    timer.reset();
+    timer.reset(&mut rng());
 
     assert!(!timer.is_expired(), "reset must re-arm the timer");
     let remaining = timer.next_deadline() - Instant::now();
@@ -305,4 +316,22 @@ async fn test_election_timer_expired_is_due_now_and_reset_rearms_it() {
         remaining >= Duration::from_millis(100) && remaining < Duration::from_millis(200),
         "re-armed deadline must lie in [min, max), got {remaining:?}"
     );
+}
+
+/// `reset` draws the next number from the generator it is given; it does not start the
+/// sequence over. Time is paused, so each deadline is exactly `now + draw`.
+#[tokio::test(start_paused = true)]
+async fn test_election_timer_reset_draws_the_next_number_in_the_sequence() {
+    let (min, max) = (100u64, 200u64);
+    let mut reference = rng();
+    let first = ElectionTimer::random_duration(min, max, &mut reference);
+    let second = ElectionTimer::random_duration(min, max, &mut reference);
+    assert_ne!(first, second, "seed must give two different draws");
+
+    let mut rng = rng();
+    let mut timer = ElectionTimer::new((min, max), &mut rng);
+    assert_eq!(timer.next_deadline(), Instant::now() + first);
+
+    timer.reset(&mut rng);
+    assert_eq!(timer.next_deadline(), Instant::now() + second);
 }

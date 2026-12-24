@@ -32,6 +32,9 @@ test-suite = ["d-engine-core/test-suite"]
 # Internal: mocks and test hooks shared inside this workspace. Not a public API.
 # It may only add code; it must never change how production code behaves.
 __test_support = ["test-suite", "d-engine-core/__test_support"]
+# Internal: hooks for the deterministic simulation tests in `d-engine-dst`. Not a public API.
+# It may only add code; it must never change how production code behaves.
+dst = ["d-engine-core/dst"]
 
 [dependencies]
 d-engine-proto = { workspace = true }

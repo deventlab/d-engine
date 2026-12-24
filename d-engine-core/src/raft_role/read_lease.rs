@@ -19,7 +19,7 @@ pub fn init_clock() {
     let _ = now_ms();
 }
 
-/// Lock-free Raft read lease shared between the Raft loop (writer) and EmbeddedClient (reader).
+/// Lock-free Raft read lease shared between the Raft loop (writer) and the ReadActor (reader).
 ///
 /// Packs term (16 bits) and deadline_ms (48 bits) into a single AtomicU64 so
 /// that readers always observe a consistent (term, deadline) pair from one atomic
@@ -33,10 +33,11 @@ pub fn init_clock() {
 ///
 /// # Writers (Raft loop only)
 /// - `renew(term, deadline_ms)` — called on every quorum ACK
-/// - `invalidate(new_term)` — called when leader steps down
+/// - `revoke()` — called when leader steps down
 ///
-/// # Readers (EmbeddedClient hot path)
-/// - `is_valid_for_leader(term, now_ms)` — validates term + deadline (~4 ns on L1 hit)
+/// # Readers
+/// - `is_valid(now_ms)` — ReadActor hot path, deadline only
+/// - `is_valid_for_leader(term, now_ms)` — `LeaderState`, validates term + deadline (~4 ns on L1 hit)
 #[derive(Debug)]
 pub struct ReadLease {
     packed: AtomicU64,
@@ -118,7 +119,7 @@ impl ReadLease {
 
     /// Check both term and deadline in one atomic load (~4 ns on L1 hit).
     ///
-    /// Used by both `LeaderState` (internal) and `EmbeddedClient` (fast path).
+    /// Used by `LeaderState`; the ReadActor uses [`Self::is_valid`].
     /// `current_term` is masked to 16 bits before comparison, matching the storage layout.
     #[must_use]
     #[inline]
