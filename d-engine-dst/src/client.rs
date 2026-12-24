@@ -166,4 +166,9 @@ impl SimClients {
     pub fn unknown(&self) -> &BTreeSet<u64> {
         &self.unknown
     }
+
+    /// True when no client has a write in flight: every write sent so far has its result.
+    pub fn all_done(&self) -> bool {
+        self.clients.iter().all(|client| client.in_flight.is_none())
+    }
 }

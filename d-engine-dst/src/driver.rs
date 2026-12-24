@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use d_engine_core::ClientApiError;
 use d_engine_core::ClientApiResult;
 use d_engine_core::RaftNodeConfig;
@@ -33,6 +34,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use tokio::sync::mpsc;
 
+use crate::acked_writes::check_acked_writes;
 use crate::all_checks::AllChecks;
 use crate::client::Reply;
 use crate::client::SimClient;
@@ -67,6 +69,8 @@ const WRITE_CHANCE: std::ops::RangeInclusive<f64> = 0.01..=0.5;
 /// The range each seed draws its number of clients from. Each client has at most one write in
 /// flight, so this is also the most writes in flight at once.
 const CLIENTS: std::ops::RangeInclusive<u32> = 1..=10;
+
+const STEPS_HEAL: usize = 5_000;
 
 /// What one step did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -347,6 +351,69 @@ impl SimCluster {
             Err(errors.join("\n"))
         }
     }
+
+    /// Stops the faults: from now on no message is lost and no client sends a new write. Writes
+    /// already sent still finish, so their results reach the clients.
+    pub async fn heal(&mut self) {
+        self.net.set_loss_rate(0.0);
+        self.write_chance = 0.0;
+    }
+
+    pub async fn settle(&mut self) -> Result<(), String> {
+        for _ in 0..STEPS_HEAL {
+            self.step().await?;
+            if !self.clients.all_done() {
+                continue;
+            }
+            let snapshot = self.snapshot();
+            let leaders: Vec<_> = snapshot.nodes.iter().filter(|n| n.is_leader).collect();
+            if leaders.len() != 1 {
+                continue;
+            }
+            let commit_index = leaders[0].commit_index;
+
+            if snapshot.nodes.iter().filter(|n| n.applied_index == commit_index).count()
+                == snapshot.nodes.len()
+            {
+                return Ok(());
+            }
+        }
+        let snapshot = self.snapshot();
+        Err(format!(
+            "not caught up after {STEPS_HEAL} steps: all writes done {}, leaders {:?}, \
+                     (node, commit, applied) {:?}",
+            self.clients.all_done(),
+            snapshot
+                .nodes
+                .iter()
+                .filter(|n| n.is_leader)
+                .map(|n| n.node_id)
+                .collect::<Vec<_>>(),
+            snapshot
+                .nodes
+                .iter()
+                .map(|n| (n.node_id, n.commit_index, n.applied_index))
+                .collect::<Vec<_>>(),
+        ))
+    }
+
+    /// # Errors
+    /// Every acknowledged write that is missing, duplicated or misplaced on some node.
+    pub async fn check_acked(&self) -> Result<(), String> {
+        let applied = (1..)
+            .zip(&self.nodes)
+            .map(|(id, node)| {
+                let writes = node
+                    .state_machine
+                    .positions()
+                    .iter()
+                    .map(|(&i, k)| (i, write_number(k)))
+                    .collect();
+                (id, writes)
+            })
+            .collect();
+        check_acked_writes(self.clients.acked(), &applied)
+    }
 }
 
 fn node_config(
@@ -368,4 +435,14 @@ fn node_config(
     config.raft.snapshot.enable = false;
     config.raft.general_raft_timeout_duration_in_ms = client_timeout.as_millis() as u64;
     config
+}
+
+/// The write number the driver puts in every key: 8 bytes, big-endian.
+///
+/// # Panics
+/// If the key is not 8 bytes: only the driver writes to this state machine, and it never sends
+/// such a key.
+fn write_number(key: &Bytes) -> u64 {
+    let bytes: [u8; 8] = key[..].try_into().expect("the driver writes 8-byte keys");
+    u64::from_be_bytes(bytes)
 }

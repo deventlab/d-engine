@@ -21,7 +21,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Returns `Err` listing every acknowledged write that is missing, duplicated or misplaced.
+/// Checks that every acknowledged write is on every node, exactly once, at the same log index.
+///
+/// - `acked`: the numbers of the writes the client was told succeeded.
+/// - `applied`: node id -> (log index -> write number), what each node's state machine applied.
+///   Only client writes are listed, not entries the engine writes itself.
+///
+/// # Errors
+/// One line for every acknowledged write that is missing, duplicated or at different indexes on
+/// different nodes.
 pub fn check_acked_writes(
     acked: &BTreeSet<u64>,
     applied: &BTreeMap<u32, BTreeMap<u64, u64>>,

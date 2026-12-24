@@ -218,6 +218,15 @@ async fn test_driver_lossy_seeds_break_no_rule() {
                 break;
             }
         }
+
+        if failure.is_none() {
+            cluster.heal().await;
+            failure = cluster.settle().await.err();
+        }
+        if failure.is_none() {
+            failure = cluster.check_acked().await.err();
+        }
+
         // A node that panicked also fails to stop: report the step that saw the panic, once.
         let stopped = cluster.stop().await;
         if let Some(e) = failure.or(stopped.err()) {

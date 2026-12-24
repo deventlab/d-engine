@@ -34,6 +34,9 @@ const SNAPSHOT_FILE: &str = "snapshot";
 #[derive(Debug, Clone, Default)]
 struct SmInner {
     data: BTreeMap<Bytes, Bytes>,
+    /// Log index -> Key. Only `Insert` is recorded: the driver sends nothing else.
+    positions: BTreeMap<u64, Bytes>,
+
     last_applied: LogId,
 }
 
@@ -85,6 +88,11 @@ impl MemStateMachine {
     /// values are hashed with their lengths, so ("ab", "c") and ("a", "bc") differ.
     pub fn digest(&self) -> u64 {
         digest_of(&self.state.lock().unwrap().live.data)
+    }
+
+    /// Log index -> key of every `Insert` this node has applied.
+    pub fn positions(&self) -> BTreeMap<u64, Bytes> {
+        self.state.lock().unwrap().live.positions.clone()
     }
 
     /// The applied index and the [`Self::digest`] of the data, read under one lock. The engine
@@ -189,6 +197,7 @@ impl StateMachine for MemStateMachine {
                 Command::Noop => true,
                 Command::Insert { key, value } => {
                     live.data.insert(key.clone(), value.clone());
+                    live.positions.insert(entry.index, key.clone());
                     true
                 }
                 Command::Delete { key } => {
@@ -250,6 +259,7 @@ impl StateMachine for MemStateMachine {
         let data = decode(Bytes::from(std::fs::read(snapshot_file(&snapshot_path))?))?;
         let installed = SmInner {
             data,
+            positions: BTreeMap::new(),
             last_applied: position,
         };
 
