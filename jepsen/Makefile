@@ -14,6 +14,9 @@ NO_FSYNC         ?=
 # with run-workload LAZYFS=1 FAULTS=kill the reads after the restart are checked.
 ALL_NODES        ?=
 LIVENESS_CONTROL ?=
+# Node log level, e.g. LOG=debug. Takes effect when the stack starts.
+LOG              ?= info
+export D_ENGINE_LOG := $(LOG)
 NODE1            ?= node1
 NODE2            ?= node2
 NODE3            ?= node3
