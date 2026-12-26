@@ -1,3 +1,4 @@
+pub(crate) mod atomic_file;
 pub mod cluster;
 pub mod cluster_printer;
 pub mod convert;

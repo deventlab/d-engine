@@ -167,6 +167,18 @@ where
         }
     }
 
+    fn last_purge_id(&self) -> Option<LogId> {
+        let last_purge_index = self.last_purged_index.load(Ordering::Acquire);
+        if last_purge_index < 1 {
+            None
+        } else {
+            Some(LogId {
+                term: self.last_purged_term.load(Ordering::Acquire),
+                index: last_purge_index,
+            })
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.entries.read().is_empty()
     }
@@ -1076,6 +1088,7 @@ where
                     applied.index, applied.term
                 )));
             }
+            // Return Ok, when purged index and term is the same as applied one.
             return Ok(());
         }
 

@@ -567,3 +567,98 @@ fn test_file_that_is_not_gzip_fails_to_unpack() {
 
     assert!(unpack(&archive, &target, &generous()).is_err());
 }
+
+/// The names of the files in `dir`, sorted.
+fn file_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A source directory holding one file that cannot be read, so packing it fails part way.
+#[cfg(unix)]
+fn source_that_fails_to_pack(root: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let source = root.join("source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("readable.txt"), "fine").unwrap();
+    let unreadable = source.join("unreadable.bin");
+    fs::write(&unreadable, vec![0u8; 16]).unwrap();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    source
+}
+
+/// A snapshot that was already packed sits at the destination, and packing again fails part way.
+///
+/// Purpose: the earlier archive is left exactly as it was. A pack that writes into the
+/// destination directly truncates it first, so a failure leaves a cut-short archive in place of
+/// a good one.
+#[test]
+#[cfg(unix)]
+fn test_pack_failure_leaves_an_existing_archive_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let source = source_that_fails_to_pack(root.path());
+    let out = root.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    let dest = out.join("snapshot-10-2.tar.gz");
+    fs::write(&dest, b"the earlier, complete archive").unwrap();
+
+    assert!(
+        pack(&source, &dest).is_err(),
+        "packing an unreadable file must fail"
+    );
+
+    assert_eq!(fs::read(&dest).unwrap(), b"the earlier, complete archive");
+    assert_eq!(
+        file_names(&out),
+        ["snapshot-10-2.tar.gz"],
+        "no temporary file is left behind"
+    );
+}
+
+/// Purpose: a pack that fails with nothing at the destination leaves no file at all, neither at
+/// the destination nor under a temporary name.
+#[test]
+#[cfg(unix)]
+fn test_pack_failure_leaves_no_file_behind() {
+    let root = tempfile::tempdir().unwrap();
+    let source = source_that_fails_to_pack(root.path());
+    let out = root.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+
+    assert!(pack(&source, &out.join("snapshot-10-2.tar.gz")).is_err());
+
+    assert!(
+        file_names(&out).is_empty(),
+        "left behind: {:?}",
+        file_names(&out)
+    );
+}
+
+/// Purpose: a successful pack leaves only the archive in the destination directory, and it
+/// replaces an earlier archive at the same path with a complete new one.
+#[test]
+fn test_pack_replaces_an_existing_archive_and_leaves_only_it() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("data.txt"), "new state").unwrap();
+    let out = root.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    let dest = out.join("snapshot-10-2.tar.gz");
+    fs::write(&dest, b"the earlier archive").unwrap();
+
+    pack(&source, &dest).unwrap();
+
+    assert_eq!(file_names(&out), ["snapshot-10-2.tar.gz"]);
+    let unpacked = root.path().join("unpacked");
+    fs::create_dir_all(&unpacked).unwrap();
+    unpack(&dest, &unpacked, &generous()).unwrap();
+    assert_eq!(
+        fs::read_to_string(unpacked.join("data.txt")).unwrap(),
+        "new state"
+    );
+}

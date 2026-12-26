@@ -35,6 +35,7 @@ use tar::EntryType;
 
 use crate::Result;
 use crate::SnapshotError;
+use crate::atomic_file::AtomicFile;
 
 /// Bytes the archive may hold beyond the data of the entries accepted so far: the next header and
 /// the long-name or extended-attribute entries that `tar` reads into memory before it hands the
@@ -72,16 +73,16 @@ fn pack_inner(
     source_dir: &Path,
     dest: &Path,
 ) -> io::Result<()> {
-    let file = File::create(dest)?;
-    let encoder = GzEncoder::new(BufWriter::new(file), Compression::default());
+    let mut out = AtomicFile::create_in(dest.parent().unwrap_or(Path::new(".")))?;
+    let encoder = GzEncoder::new(BufWriter::new(out.file_mut()), Compression::default());
     let mut builder = Builder::new(encoder);
     builder.follow_symlinks(false);
     append_tree(&mut builder, source_dir, source_dir)?;
 
     // `into_inner` writes the end of the tar archive; `finish` writes the gzip trailer.
     let writer = builder.into_inner()?.finish()?;
-    let file = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
-    file.sync_all()
+    writer.into_inner().map_err(io::IntoInnerError::into_error)?;
+    out.publish(dest)
 }
 
 fn append_tree<W: io::Write>(

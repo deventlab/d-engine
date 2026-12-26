@@ -33,11 +33,6 @@ impl SnapshotPathManager {
         }
     }
 
-    /// Unified temporary file path for snapshot assembly
-    pub(crate) fn temp_assembly_file(&self) -> PathBuf {
-        self.base_dir.join(format!("{}snapshot.part.tar.gz", self.temp_prefix))
-    }
-
     /// Creates a new path manager with custom prefixes
     #[allow(unused)]
     pub(crate) fn with_prefixes(

@@ -21,6 +21,7 @@ use crate::Result;
 use crate::SnapshotError;
 use crate::SnapshotPathManager;
 use crate::StorageError;
+use crate::atomic_file::AtomicFile;
 
 const RECORD_EXTENSION: &str = "meta";
 
@@ -74,17 +75,10 @@ impl SnapshotCatalog {
         Ok(())
     }
 
-    /// Deletes the snapshots this node no longer needs.
+    /// Deletes snapshots this node no longer needs.
     ///
-    /// Keeps the newest `retain` recorded snapshots and deletes older recorded ones together with
-    /// their records. Also deletes an archive that has no record and is not newer than the newest
-    /// recorded snapshot: a snapshot is installed only if it is newer than the node's position,
-    /// which is at least that of the newest recorded snapshot, so such an archive can never be
-    /// installed or served. An archive newer than that may be a snapshot that is being installed
-    /// right now, so it is left alone. With no recorded snapshot nothing is deleted.
-    ///
-    /// The newest recorded snapshot is never deleted (`retain` is at least 1), so
-    /// [`latest`](Self::latest) stays valid.
+    /// Keeps the newest `retain` recorded snapshots (at least 1). Also deletes unrecorded archives
+    /// that are not newer than the newest recorded one; a newer one may still be installing.
     pub(crate) async fn prune(
         &self,
         retain: u64,
@@ -96,8 +90,24 @@ impl SnapshotCatalog {
             .map_err(|e| StorageError::IoError(e).into())
     }
 
+    /// Deletes everything in the snapshot directory except the recorded snapshots. Startup only:
+    /// nothing may be installing or sending a snapshot.
+    pub(crate) async fn remove_leftovers(&self) -> Result<()> {
+        let path_mgr = self.path_mgr.clone();
+        tokio::task::spawn_blocking(move || remove_leftovers_blocking(&path_mgr))
+            .await
+            .map_err(|e| StorageError::IoError(std::io::Error::other(e.to_string())))?
+            .map_err(|e| StorageError::IoError(e).into())
+    }
+
     fn scan(path_mgr: &SnapshotPathManager) -> Option<SnapshotMetadata> {
-        recorded(path_mgr).pop().map(|snapshot| snapshot.metadata)
+        match recorded(path_mgr) {
+            Ok(mut recorded) => recorded.pop().map(|snapshot| snapshot.metadata),
+            Err(e) => {
+                error!(%e, "cannot list the snapshot directory; starting with no snapshot");
+                None
+            }
+        }
     }
 }
 
@@ -109,13 +119,13 @@ struct RecordedSnapshot {
 }
 
 /// Every snapshot with a valid record and an archive, oldest first.
-fn recorded(path_mgr: &SnapshotPathManager) -> Vec<RecordedSnapshot> {
+fn recorded(path_mgr: &SnapshotPathManager) -> std::io::Result<Vec<RecordedSnapshot>> {
     // A directory that does not exist yet holds no snapshots.
     let Ok(entries) = std::fs::read_dir(&path_mgr.base_dir) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut snapshots = Vec::new();
-    for entry in entries.flatten() {
+    for entry in entries.collect::<std::io::Result<Vec<_>>>()? {
         let path = entry.path();
         if path.extension().is_none_or(|e| e != RECORD_EXTENSION) {
             continue;
@@ -157,14 +167,14 @@ fn recorded(path_mgr: &SnapshotPathManager) -> Vec<RecordedSnapshot> {
         });
     }
     snapshots.sort_by_key(|snapshot| snapshot.boundary);
-    snapshots
+    Ok(snapshots)
 }
 
 fn prune_blocking(
     path_mgr: &SnapshotPathManager,
     retain: u64,
 ) -> std::io::Result<()> {
-    let recorded = recorded(path_mgr);
+    let recorded = recorded(path_mgr)?;
     let Some(newest) = recorded.last().map(|snapshot| snapshot.boundary) else {
         return Ok(());
     };
@@ -186,6 +196,29 @@ fn prune_blocking(
             continue;
         };
         if boundary <= newest {
+            remove_if_present(&path)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_leftovers_blocking(path_mgr: &SnapshotPathManager) -> std::io::Result<()> {
+    let Ok(entries) = std::fs::read_dir(&path_mgr.base_dir) else {
+        return Ok(());
+    };
+    let entries = entries.collect::<std::io::Result<Vec<_>>>()?;
+    let paths: Vec<PathBuf> = entries.iter().map(|e| e.path()).collect();
+    for entry in entries {
+        let path = entry.path();
+        // A record, readable or not, and the archive it names are kept.
+        let is_record = path.extension().is_some_and(|e| e == RECORD_EXTENSION);
+        if is_record || paths.contains(&record_path(&path)) {
+            continue;
+        }
+        warn!(?path, "removing a leftover snapshot file at startup");
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(&path)?;
+        } else {
             remove_if_present(&path)?;
         }
     }
@@ -220,17 +253,9 @@ fn write_record(
     record: &Path,
     bytes: &[u8],
 ) -> std::io::Result<()> {
-    let temp = record.with_extension(format!("{RECORD_EXTENSION}.tmp"));
-    {
-        let mut file = std::fs::File::create(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&temp, record)?;
-    if let Some(dir) = record.parent() {
-        std::fs::File::open(dir)?.sync_all()?;
-    }
-    Ok(())
+    let mut file = AtomicFile::create_in(record.parent().unwrap_or(Path::new(".")))?;
+    file.file_mut().write_all(bytes)?;
+    file.publish(record)
 }
 
 #[cfg(test)]

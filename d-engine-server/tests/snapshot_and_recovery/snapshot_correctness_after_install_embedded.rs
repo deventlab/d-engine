@@ -493,6 +493,44 @@ retained_log_entries = {RETAINED_LOGS}
         assertion by accident."
     );
 
+    // Phase 8: after catching up through a snapshot, the follower must go back to ordinary log
+    // replication. A few more writes stay well below the snapshot threshold, so they can only
+    // reach the follower as log entries: it must apply them without installing another snapshot.
+    let installs = |logs: &std::sync::Arc<std::sync::Mutex<Vec<String>>>| {
+        logs.lock().unwrap()[since..]
+            .iter()
+            .filter(|l| l.contains("Snapshot stream successfully received and applied"))
+            .count()
+    };
+    let installs_before = installs(&logs);
+    const AFTER_CATCHUP_ENTRIES: u64 = 3;
+    for i in total_entries..total_entries + AFTER_CATCHUP_ENTRIES {
+        leader_client
+            .put(
+                format!("key_{i}").into_bytes(),
+                format!("value_{i}").into_bytes(),
+            )
+            .await?;
+    }
+    let newest_key = format!("key_{}", total_entries + AFTER_CATCHUP_ENTRIES - 1).into_bytes();
+    let mut replicated = false;
+    for _ in 0..50 {
+        if follower_engine.client().get_eventual(newest_key.clone()).await?.is_some() {
+            replicated = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(
+        replicated,
+        "writes made after the follower caught up must reach it through log replication"
+    );
+    assert_eq!(
+        installs(&logs),
+        installs_before,
+        "the follower must not install another snapshot to receive entries the leader still holds"
+    );
+
     for engine in engines.into_iter().flatten() {
         let _ = engine.stop().await;
     }

@@ -29,14 +29,6 @@ fn test_temp_work_path() {
 }
 
 #[test]
-fn test_temp_assembly_file() {
-    let manager = SnapshotPathManager::new(PathBuf::from("/data"), "snapshot-".to_string());
-
-    let path = manager.temp_assembly_file();
-    assert_eq!(path, PathBuf::from("/data/temp-snapshot.part.tar.gz"));
-}
-
-#[test]
 fn test_parse_final_snapshot_filename() {
     let manager = SnapshotPathManager::new(PathBuf::from("/data"), "snapshot-".to_string());
 

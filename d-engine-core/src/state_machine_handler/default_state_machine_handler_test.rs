@@ -855,6 +855,58 @@ async fn test_prepare_snapshot_stream_persists_file_in_snapshots_dir() {
     );
 }
 
+/// The leader announces two chunks, sends the first, and the stream ends: the leader died or the
+/// connection dropped. The node already holds a snapshot at the same boundary from an earlier
+/// transfer.
+///
+/// Purpose: the transfer fails, the earlier snapshot is untouched, and nothing else is left in
+/// the snapshot directory: a snapshot that is cut short is never published.
+#[tokio::test]
+async fn test_prepare_snapshot_stream_that_ends_early_publishes_nothing() {
+    let temp_dir = tempdir().unwrap();
+    let snapshots = temp_dir.path().join("snapshots");
+    create_dir_all(&snapshots).await.unwrap();
+    let handler = create_test_handler(&snapshots, None);
+
+    let (compressed_data, metadata) = create_test_compressed_snapshot().await;
+    let last_included = metadata.last_included.expect("test fixture always sets this");
+    let final_path = snapshots.join(format!(
+        "snapshot-{}-{}.tar.gz",
+        last_included.index, last_included.term
+    ));
+    std::fs::write(&final_path, b"received earlier").unwrap();
+
+    let first_half = Bytes::from(compressed_data[..compressed_data.len() / 2].to_vec());
+    let first_chunk = SnapshotChunk {
+        leader_term: TEST_TERM,
+        leader_id: TEST_LEADER_ID,
+        metadata: Some(metadata),
+        seq: 0,
+        total_chunks: 2,
+        chunk_checksum: Bytes::from(crc32fast::hash(&first_half).to_be_bytes().to_vec()),
+        data: first_half,
+    };
+    let (ack_tx, _ack_rx) = mpsc::channel::<SnapshotAck>(4);
+    let (tx, rx) = mpsc::channel(4);
+    drop(tx);
+
+    let config = snapshot_config(snapshots.clone());
+    let result = handler.prepare_snapshot_stream(first_chunk, rx, ack_tx, &config).await;
+
+    assert!(result.is_err(), "a transfer missing a chunk must fail");
+    assert_eq!(std::fs::read(&final_path).unwrap(), b"received earlier");
+    let mut names: Vec<String> = std::fs::read_dir(&snapshots)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [final_path.file_name().unwrap().to_string_lossy().into_owned()],
+        "nothing but the earlier snapshot may be left"
+    );
+}
+
 /// The unpack limits come from the `SnapshotConfig` the receiver is configured with, not from a
 /// constant inside the archive code: an application whose snapshots are larger (or smaller) than
 /// the defaults sets them. The archive in this test holds two files, the limit allows one, so the
@@ -2181,6 +2233,62 @@ async fn test_build_local_snapshot_removes_partial_archive_on_compression_failur
 
     // Restore permissions so tempfile's Drop can actually remove the directory.
     let unreadable = captured_temp_dir.join("unreadable.bin");
+    if unreadable.exists() {
+        let _ = fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644));
+    }
+}
+
+/// A snapshot at (10, 2) was already built and sits at its final path; building it again fails
+/// part way through compression.
+///
+/// Purpose: the earlier archive survives untouched. Removing "the partial archive" at the final
+/// path after a failure would delete this good archive, which the catalog may still name.
+#[tokio::test]
+#[cfg(unix)]
+async fn test_build_local_snapshot_failure_keeps_an_existing_archive() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let snapshot_dir = temp_dir.path().join("snapshots");
+    let mut sm = MockStateMachine::new();
+    sm.expect_last_applied().returning(|| LogId { index: 10, term: 2 });
+    let (handler, _writer) = new_reader_writer_pair::<MockTypeConfig>(
+        1,
+        0,
+        Arc::new(sm),
+        snapshot_dir.clone(),
+        snapshot_config(snapshot_dir.clone()),
+        MockSnapshotPolicy::new(),
+        None,
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let final_path = snapshot_dir.join("snapshot-10-2.tar.gz");
+    fs::create_dir_all(&snapshot_dir).unwrap();
+    fs::write(&final_path, b"the earlier, complete archive").unwrap();
+
+    let staging = snapshot_dir.join("staging");
+    fs::create_dir_all(&staging).unwrap();
+    let unreadable = staging.join("unreadable.bin");
+    fs::write(&unreadable, vec![0u8; 16]).unwrap();
+    fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let captured = crate::CapturedLocalSnapshot {
+        metadata: SnapshotMetadata {
+            last_included: Some(LogId { index: 10, term: 2 }),
+            checksum: Bytes::new(),
+        },
+        temp_dir: crate::OwnedSnapshotDir::from_existing(staging.clone()).unwrap(),
+    };
+
+    handler.try_begin_local_snapshot_capture().unwrap();
+    let result = handler.build_local_snapshot(captured).await;
+    handler.end_local_snapshot_capture();
+
+    assert!(result.is_err(), "compression must fail");
+    assert_eq!(
+        fs::read(&final_path).unwrap(),
+        b"the earlier, complete archive",
+        "the archive built before must survive the failed build"
+    );
     if unreadable.exists() {
         let _ = fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644));
     }

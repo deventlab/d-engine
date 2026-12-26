@@ -913,3 +913,38 @@ async fn test_snapshot_push_still_dispatched_to_disconnected_peer() {
     }
     panic!("snapshot push to a disconnected-then-reconnected peer never completed");
 }
+
+/// A follower that already holds the snapshot's entries ignores the snapshot and answers success
+/// at once, before those entries need be on its disk. The leader must not count that answer as
+/// the follower holding them durably: only an AppendEntries response, sent after the follower's
+/// own sync, may move match_index and so count toward a commit quorum.
+///
+/// # Scenario
+/// - Peer 2 is in a snapshot push; its match_index is 0.
+/// - The push completes with success at boundary 10.
+/// - Expected: next_index moves to 11 so replication resumes after the boundary, and match_index
+///   stays 0.
+#[tokio::test]
+async fn test_snapshot_success_moves_next_index_but_never_match_index() {
+    let (mut state, ctx) =
+        new_leader_and_ctx("/tmp/test_snapshot_success_moves_next_index_but_never_match_index");
+    state.init_cluster_metadata(&ctx.membership).await.unwrap();
+    let push = any_push();
+    state.set_peer_replication_state(2, PeerReplicationState::Snapshot(push));
+
+    state.handle_snapshot_push_completed(
+        2,
+        push,
+        true,
+        Some(SNAPSHOT_BOUNDARY),
+        &ctx.node_config.retry.install_snapshot,
+        1,
+    );
+
+    assert_eq!(state.next_index(2), Some(SNAPSHOT_BOUNDARY + 1));
+    assert_eq!(
+        state.match_index_for_test(2),
+        0,
+        "a snapshot reply must not count as the follower holding the entries durably"
+    );
+}

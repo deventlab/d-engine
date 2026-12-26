@@ -18,7 +18,6 @@ use d_engine_proto::server::storage::snapshot_ack::ChunkStatus;
 use futures::stream::BoxStream;
 use memmap2::Mmap;
 use memmap2::MmapOptions;
-use tokio::fs::remove_file;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio::time::timeout;
@@ -357,7 +356,6 @@ where
         let final_path = self.path_mgr.final_snapshot_path(&last_included);
         if let Err(e) = self.compress_directory(temp_dir.path(), &final_path).await {
             let _ = temp_dir.remove().await;
-            let _ = remove_file(&final_path).await;
             return Err(e);
         }
 
@@ -705,6 +703,11 @@ where
             .map_err(|e| SnapshotError::OperationFailed(format!("Failed to send ACK: {e}")))?;
 
         Ok(())
+    }
+
+    /// Deletes everything in the snapshot directory except the recorded snapshots. Startup only.
+    pub async fn remove_leftover_snapshots(&self) -> Result<()> {
+        self.catalog.remove_leftovers().await
     }
 
     #[cfg(test)]
