@@ -3,11 +3,12 @@
 //! | Test | Setup                              | Expect                                              |
 //! |------|------------------------------------|-----------------------------------------------------|
 //! | 1    | 3 voters, no loss, seed 42         | all three agree on one leader; messages went through |
-//! | 2    | 3 voters, loss drawn per seed, seeds 1 to 5, twice | both runs take the same 20,000 steps to the same leaders |
+//! | 2    | 3 voters, loss drawn per seed, seeds 1 to 5, twice | both runs take the same steps, heal and settle included, to the same leaders |
 //! | 3    | 3 voters, no loss, seed 42         | the driver's handles show the leader's term and no-op |
 //! | 4    | 3 voters, loss drawn per seed, [`seeds`] | no seed breaks a rule or panics in 20,000 steps |
 //! | 5    | a task panics between two steps    | the next step reports the panic, once               |
 //! | 6    | seeds 1 to 20, each started twice  | each seed draws one client timeout in 10 to 2000 ms, not tied to its loss rate |
+//! | 7    | seed 42, no loss, then node 1 applies its writes again | `check_acked` reports writes applied twice |
 //!
 //! Every step in these tests also runs every check (see `SimCluster::step`); a broken rule fails
 //! the test.
@@ -109,8 +110,9 @@ async fn test_driver_three_voters_without_loss_elect_one_leader() {
 /// Seeds [`test_driver_same_seed_twice_takes_the_same_steps`] runs twice each.
 const REPLAY_SEEDS: std::ops::RangeInclusive<u64> = 1..=5;
 
-/// Runs `seed` with its own loss rate for [`STEPS_PER_SEED`] steps; returns the steps taken and
-/// the leader each node sees at the end.
+/// Runs `seed` as [`test_driver_lossy_seeds_break_no_rule`] does: its own loss rate for
+/// [`STEPS_PER_SEED`] steps, then heal and settle; returns the steps taken and the leader each
+/// node sees at the end.
 async fn run_lossy(
     seed: u64,
     name: &str,
@@ -119,6 +121,9 @@ async fn run_lossy(
     for _ in 0..STEPS_PER_SEED {
         step(&mut cluster).await;
     }
+    cluster.heal().await;
+    cluster.settle().await.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+    cluster.check_acked().await.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
     let trace = cluster.trace().to_vec();
     let leaders = cluster.leaders();
     stop(cluster).await;
@@ -207,6 +212,7 @@ async fn test_driver_lossy_seeds_break_no_rule() {
     let seeds = seeds();
     println!("seeds {seeds:?}");
     let mut failures = Vec::new();
+    let mut acked = 0;
     for seed in seeds.clone() {
         let loss = loss_rate(seed);
         let mut cluster =
@@ -227,6 +233,7 @@ async fn test_driver_lossy_seeds_break_no_rule() {
             failure = cluster.check_acked().await.err();
         }
 
+        acked += cluster.acked_count();
         // A node that panicked also fails to stop: report the step that saw the panic, once.
         let stopped = cluster.stop().await;
         if let Some(e) = failure.or(stopped.err()) {
@@ -241,6 +248,8 @@ async fn test_driver_lossy_seeds_break_no_rule() {
             failures.join("\n")
         );
     }
+    // With no acknowledged write, `check_acked` has nothing to check and passes on any run.
+    assert!(acked > 0, "no write was acknowledged on seeds {seeds:?}");
 }
 
 /// Catches: a panic in a task that the run does not notice. A node's Raft loop runs in a spawned
@@ -292,4 +301,44 @@ async fn test_driver_client_timeout_from_seed_is_independent_of_loss_rate() {
         by_loss.windows(2).any(|w| w[1].1 < w[0].1),
         "the timeout rises with the loss rate on every seed: {by_loss:?}"
     );
+}
+
+/// Catches: a `check_acked` that does not read what the nodes applied, and so passes whatever
+/// they hold. After a clean run, node 1 applies every write it holds a second time, at new
+/// indexes; every acknowledged write is then on node 1 twice and must be reported.
+#[tokio::test(start_paused = true)]
+async fn test_driver_check_acked_reports_a_write_applied_twice() {
+    use bytes::Bytes;
+    use d_engine_core::ApplyEntry;
+    use d_engine_core::Command;
+    use d_engine_core::StateMachine;
+
+    let mut cluster = SimCluster::start(42, 3, 0.0, cluster_dir("acked-twice")).await;
+    for _ in 0..5_000 {
+        step(&mut cluster).await;
+    }
+    cluster.heal().await;
+    cluster.settle().await.unwrap();
+    cluster.check_acked().await.unwrap();
+
+    let sm = cluster.state_machine(1);
+    let last = sm.last_applied();
+    let again: Vec<ApplyEntry> = (last.index + 1..)
+        .zip(sm.positions().into_values())
+        .map(|(index, key)| ApplyEntry {
+            index,
+            term: last.term,
+            command: Command::Insert {
+                key,
+                value: Bytes::from_static(b"again"),
+            },
+        })
+        .collect();
+    assert!(!again.is_empty(), "seed 42 applied no write");
+    sm.apply_chunk(&again).await.unwrap();
+
+    let result = cluster.check_acked().await;
+    stop(cluster).await;
+    let err = result.expect_err("a write applied twice is reported");
+    assert!(err.contains("applied 2 times on node 1"), "{err}");
 }

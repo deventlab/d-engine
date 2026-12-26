@@ -414,6 +414,11 @@ impl SimCluster {
             .collect();
         check_acked_writes(self.clients.acked(), &applied)
     }
+
+    /// How many writes the clients have seen acknowledged.
+    pub fn acked_count(&self) -> usize {
+        self.clients.acked().len()
+    }
 }
 
 fn node_config(
