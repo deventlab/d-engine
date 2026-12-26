@@ -128,10 +128,16 @@ impl StorageEngine for MemStorageEngine {
             let view = LogEntryView::from(&entry);
             let stored = StoredEntry { entry, view };
             match log.binary_search_by_key(&stored.view.index, |s| s.view.index) {
-                Ok(at) => log[at] = stored,
-                Err(at) if at == log.len() => log.push(stored),
-                Err(_) => panic!(
-                    "persist_entries left a gap before index {}",
+                Err(at)
+                    if at == log.len()
+                        && log
+                            .last()
+                            .is_none_or(|last| last.view.index + 1 == stored.view.index) =>
+                {
+                    log.push(stored)
+                }
+                _ => panic!(
+                    "persist_entries must append right after the last entry, got index {}",
                     stored.view.index
                 ),
             }
@@ -146,7 +152,7 @@ impl StorageEngine for MemStorageEngine {
         let state = self.state.lock().unwrap();
         let log = &state.live.entries;
         let start = position(log, *range.start());
-        let end = position(log, range.end() + 1).max(start);
+        let end = position(log, range.end() + 1);
         Ok(log[start..end].iter().map(|stored| stored.entry.clone()).collect())
     }
 
