@@ -3,7 +3,12 @@
 //! `node` gives a plain follower; the `NodeViewExt` methods change only the fields a test cares
 //! about, for example `node(2, log(5, 1)).committed(5).leader()`.
 
+use std::sync::Arc;
+
+use d_engine_proto::common::Entry;
+
 use crate::snapshot::{ClusterSnapshot, LogEntryView, NodeView};
+use crate::storage::StoredEntry;
 
 pub fn entry(
     index: u64,
@@ -35,6 +40,16 @@ pub fn log_then(
     log
 }
 
+/// `entries` as the storage would hand them to a snapshot. The checks read only the views, so the
+/// entries behind them are left empty.
+fn stored(entries: Vec<LogEntryView>) -> Arc<Vec<StoredEntry>> {
+    let stored = entries.into_iter().map(|view| StoredEntry {
+        entry: Entry::default(),
+        view,
+    });
+    Arc::new(stored.collect())
+}
+
 /// A follower holding `log`, all of it fsynced, in the term of its last entry, nothing committed
 /// or applied.
 pub fn node(
@@ -47,8 +62,8 @@ pub fn node(
         is_leader: false,
         current_term: log.last().map_or(0, |e| e.term),
         voted_for: None,
-        durable_log: log.clone(),
-        log,
+        durable_log: stored(log.clone()),
+        log: stored(log),
         commit_index: 0,
         applied_index: 0,
         sm_digest: 0,
@@ -125,7 +140,7 @@ impl NodeViewExt for NodeView {
         mut self,
         durable_log: Vec<LogEntryView>,
     ) -> Self {
-        self.durable_log = durable_log;
+        self.durable_log = stored(durable_log);
         self
     }
 

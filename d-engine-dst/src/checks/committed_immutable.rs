@@ -47,11 +47,7 @@ impl Check for CommittedImmutable {
         // the order of nodes in the snapshot does not matter.
         for node in &snapshot.nodes {
             let last_commit = *self.last_commit.get(&node.node_id).unwrap_or(&0);
-            for entry in node
-                .log
-                .iter()
-                .filter(|e| last_commit < e.index && e.index <= node.commit_index)
-            {
+            for entry in node.log_views_between(last_commit, node.commit_index) {
                 self.committed_entries.entry(entry.index).or_insert_with(|| entry.clone());
             }
         }
@@ -68,11 +64,7 @@ impl Check for CommittedImmutable {
                 *self.last_commit.get(&node.node_id).unwrap_or(&0)
             };
 
-            for entry in node
-                .log
-                .iter()
-                .filter(|e| last_commit < e.index && e.index <= node.commit_index)
-            {
+            for entry in node.log_views_between(last_commit, node.commit_index) {
                 if let Some(committed) = self.committed_entries.get(&entry.index)
                     && committed != entry
                 {

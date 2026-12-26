@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -13,17 +14,19 @@ use d_engine_proto::common::LogId;
 
 use crate::snapshot::LogEntryView;
 
-#[derive(Debug, Clone)]
-struct StoredEntry {
-    entry: Entry,
-    view: LogEntryView,
+/// One log entry and its view for the checks.
+#[derive(Debug, PartialEq, Clone)]
+pub struct StoredEntry {
+    pub(crate) entry: Entry,
+    /// What the checks read.
+    pub view: LogEntryView,
 }
 
 /// The log and its purge boundary. `flush` copies both at once, so the disk never holds entries
 /// removed by a purge without the boundary that replaces them.
 #[derive(Debug, Clone, Default)]
 struct LogInner {
-    entries: BTreeMap<u64, StoredEntry>,
+    entries: Arc<Vec<StoredEntry>>,
     purged: Option<LogId>,
 }
 
@@ -42,9 +45,9 @@ struct State {
 #[derive(Debug, Clone)]
 pub struct StorageView {
     /// As in [`MemStorageEngine::log`].
-    pub log: Vec<LogEntryView>,
+    pub log: Arc<Vec<StoredEntry>>,
     /// As in [`MemStorageEngine::durable_log`].
-    pub durable_log: Vec<LogEntryView>,
+    pub durable_log: Arc<Vec<StoredEntry>>,
     /// The term and vote as saved; `None` before the first save.
     pub hard_state: Option<HardState>,
 }
@@ -76,8 +79,8 @@ impl MemStorageEngine {
     pub fn view(&self) -> StorageView {
         let state = self.state.lock().unwrap();
         StorageView {
-            log: state.live.entries.values().map(|stored| stored.view.clone()).collect(),
-            durable_log: state.durable.entries.values().map(|stored| stored.view.clone()).collect(),
+            log: Arc::clone(&state.live.entries),
+            durable_log: Arc::clone(&state.durable.entries),
             hard_state: state.hard_state,
         }
     }
@@ -96,11 +99,19 @@ impl MemStorageEngine {
     }
 }
 
+/// The position of the first entry whose index is `index` or higher.
+fn position(
+    log: &[StoredEntry],
+    index: u64,
+) -> usize {
+    log.partition_point(|stored| stored.view.index < index)
+}
+
 /// The entries of `log` without their views.
 fn entries(log: &LogInner) -> BTreeMap<u64, Entry> {
     log.entries
         .iter()
-        .map(|(&index, stored)| (index, stored.entry.clone()))
+        .map(|stored| (stored.view.index, stored.entry.clone()))
         .collect()
 }
 
@@ -111,12 +122,20 @@ impl StorageEngine for MemStorageEngine {
         entries: Vec<Entry>,
     ) -> std::io::Result<()> {
         let mut state = self.state.lock().unwrap();
-        let new_entries = entries.into_iter().map(|entry| {
+        let log = Arc::make_mut(&mut state.live.entries);
+        for entry in entries {
             // The view, digest included, is built once here instead of at every step.
             let view = LogEntryView::from(&entry);
-            (view.index, StoredEntry { entry, view })
-        });
-        state.live.entries.extend(new_entries);
+            let stored = StoredEntry { entry, view };
+            match log.binary_search_by_key(&stored.view.index, |s| s.view.index) {
+                Ok(at) => log[at] = stored,
+                Err(at) if at == log.len() => log.push(stored),
+                Err(_) => panic!(
+                    "persist_entries left a gap before index {}",
+                    stored.view.index
+                ),
+            }
+        }
         Ok(())
     }
 
@@ -125,12 +144,10 @@ impl StorageEngine for MemStorageEngine {
         range: RangeInclusive<u64>,
     ) -> std::io::Result<Vec<Entry>> {
         let state = self.state.lock().unwrap();
-        Ok(state
-            .live
-            .entries
-            .range(range)
-            .map(|(_, stored)| stored.entry.clone())
-            .collect())
+        let log = &state.live.entries;
+        let start = position(log, *range.start());
+        let end = position(log, range.end() + 1).max(start);
+        Ok(log[start..end].iter().map(|stored| stored.entry.clone()).collect())
     }
 
     async fn purge(
@@ -139,7 +156,9 @@ impl StorageEngine for MemStorageEngine {
     ) -> std::io::Result<()> {
         let mut state = self.state.lock().unwrap();
         state.live.purged = Some(cutoff_index);
-        state.live.entries.retain(|key, _| key > &cutoff_index.index);
+        let log = Arc::make_mut(&mut state.live.entries);
+        let end = position(log, cutoff_index.index + 1);
+        log.drain(..end);
         Ok(())
     }
 
@@ -148,7 +167,9 @@ impl StorageEngine for MemStorageEngine {
         from_index: u64,
     ) -> std::io::Result<()> {
         let mut state = self.state.lock().unwrap();
-        state.live.entries.retain(|key, _| key < &from_index);
+        let log = Arc::make_mut(&mut state.live.entries);
+        let at = position(log, from_index);
+        log.truncate(at);
         Ok(())
     }
 
@@ -166,7 +187,10 @@ impl StorageEngine for MemStorageEngine {
 
     fn flush(&self) -> std::io::Result<()> {
         let mut state = self.state.lock().unwrap();
-        state.durable = state.live.clone();
+        state.durable = LogInner {
+            entries: Arc::new((*state.live.entries).clone()),
+            purged: state.live.purged,
+        };
         Ok(())
     }
 
@@ -176,8 +200,8 @@ impl StorageEngine for MemStorageEngine {
             .unwrap()
             .live
             .entries
-            .last_key_value()
-            .map_or(0, |(index, _)| *index)
+            .last()
+            .map_or(0, |stored| stored.view.index)
     }
 
     fn load_purge_boundary(&self) -> std::io::Result<Option<LogId>> {

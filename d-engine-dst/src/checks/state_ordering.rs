@@ -32,7 +32,7 @@ impl Check for StateOrdering {
         snapshot: &ClusterSnapshot,
     ) -> Result<(), String> {
         for node in &snapshot.nodes {
-            let last_index = node.log.last().map_or(0, |e| e.index);
+            let last_index = node.log.last().map_or(0, |stored| stored.view.index);
             if node.applied_index > node.commit_index {
                 return Err(format!(
                     "step {}: node {} applied {} is above its commit {}",

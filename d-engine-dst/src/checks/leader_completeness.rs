@@ -59,11 +59,7 @@ impl Check for LeaderCompleteness {
     ) -> Result<(), String> {
         for node in &snapshot.nodes {
             let last_commit = *self.last_commit.get(&node.node_id).unwrap_or(&0);
-            for entry in node
-                .log
-                .iter()
-                .filter(|e| last_commit < e.index && e.index <= node.commit_index)
-            {
+            for entry in node.log_views_between(last_commit, node.commit_index) {
                 let min_term = snapshot
                     .nodes
                     .iter()
@@ -86,12 +82,7 @@ impl Check for LeaderCompleteness {
         // leaders of terms after the commit term must hold the entry.
         for leader in snapshot.nodes.iter().filter(|n| n.is_leader) {
             for (k, (t, v)) in &self.committed_entries {
-                if leader.current_term > *t
-                    && !leader
-                        .log
-                        .binary_search_by_key(&v.index, |e| e.index)
-                        .is_ok_and(|i| leader.log[i] == *v)
-                {
+                if leader.current_term > *t && leader.log_view_at(v.index) != Some(v) {
                     return Err(format!(
                         "step {}: node {} leads term {}, but does not hold index {} as (term {}, digest {}), committed in term {}",
                         snapshot.step,

@@ -42,20 +42,10 @@ impl Check for CommittedOnQuorum {
             } else {
                 *self.last_commit.get(&node.node_id).unwrap_or(&0)
             };
-            for entry in node
-                .log
-                .iter()
-                .filter(|e| last_commit < e.index && e.index <= node.commit_index)
-            {
+            for entry in node.log_views_between(last_commit, node.commit_index) {
                 // `durable_log` is sorted by index, so look the entry up instead of scanning.
-                let fsynced_on = nodes
-                    .iter()
-                    .filter(|n| {
-                        n.durable_log
-                            .binary_search_by_key(&entry.index, |e| e.index)
-                            .is_ok_and(|i| n.durable_log[i] == *entry)
-                    })
-                    .count();
+                let fsynced_on =
+                    nodes.iter().filter(|n| n.durable_view_at(entry.index) == Some(entry)).count();
                 if fsynced_on < quorum {
                     return Err(format!(
                         "step {}: node {} committed index {} (term {}), but it is fsynced on only {} of {} nodes (need {})",
