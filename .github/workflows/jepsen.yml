@@ -177,7 +177,52 @@ jobs:
             echo "- Ran: \`make ${{ matrix.run }} TIME_LIMIT=${{ matrix.time }}\`"
             echo "- Took about $minutes min"
             echo "- History and node logs are in the \`jepsen-${{ matrix.name }}\` artifact"
+            # Key lines of a failed run.
+            if [[ "$verdict" != PASS* ]]; then
+              echo
+              echo '```'
+              grep -E ':scan-logs|:recovered\? |:lost-count|:keys-touched|:error "' jepsen-run.log \
+                | cut -c1-600 | head -20 || true
+              echo '```'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Per node: its startup lines, and a count of each message since its last start.
+      - name: Digest the node logs
+        if: failure()
+        run: |
+          {
+            for log in $(find jepsen/jepsen/store -path '*/latest/node*/d.log' 2>/dev/null | sort); do
+              node=$(basename "$(dirname "$log")")
+              plain=$(mktemp)
+              sed 's/\x1b\[[0-9;]*m//g' "$log" > "$plain"
+              echo "===== $node: every start ====="
+              grep -aE 'Node startup|hard_state_from_db|disagrees with the state machine|Fatal|panicked' "$plain" \
+                | cut -c1-300 | tail -15
+              echo "===== $node: messages since its last start, most frequent first ====="
+              start=$(grep -an 'Node startup' "$plain" | tail -1 | cut -d: -f1)
+              tail -n +"${start:-1}" "$plain" \
+                | sed -E 's/^[^ ]+ +//; s/[0-9]+/N/g' | cut -c1-200 \
+                | sort | uniq -c | sort -rn | head -25
+              rm -f "$plain"
+            done
+          } > jepsen-digest.txt
+          {
+            echo "<details><summary>Node log digest</summary>"
+            echo
+            echo '```'
+            head -c 60000 jepsen-digest.txt
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the node log digest
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jepsen-${{ matrix.name }}-digest
+          path: jepsen-digest.txt
+          if-no-files-found: ignore
 
       - name: Upload results
         if: always()

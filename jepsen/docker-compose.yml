@@ -118,6 +118,8 @@ services:
       N3: 192.168.0.13
       ENDPOINTS: http://node3:9083/,http://node2:9082/,http://node1:9081/
       TIME_LIMIT: 1
+      # Node log level, set by LOG in the Makefile.
+      D_ENGINE_LOG: ${D_ENGINE_LOG:-info}
     networks:
       mynetwork:
         ipv4_address: 192.168.0.14

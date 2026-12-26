@@ -185,6 +185,12 @@
   [node]
   (c/su (c/exec :rm :-rf (data-dir node))))
 
+(defn- rust-log
+  "The node log filter: D_ENGINE_LOG, info by default."
+  []
+  (let [level (or (not-empty (System/getenv "D_ENGINE_LOG")) "info")]
+    (str "three_nodes_standalone=" level ",d_engine=" level ",hyper=warn,sled=warn")))
+
 (defn start!
   "Starts the demo binary. config-override optionally replaces the default
   /app/config/nN path (e.g. \"/app/config/n4-readonly\" for ReadOnly mode).
@@ -210,7 +216,7 @@
                               "LOG_DIR"      log
                               "METRICS_PORT" (str mport)
                               "DB_PATH"      (data-dir node)
-                              "RUST_LOG"     "three_nodes_standalone=debug,d_engine=debug,hyper=warn,sled=warn"}
+                              "RUST_LOG"     (rust-log)}
                        (seq preload) (assoc "LD_PRELOAD" (str/join ":" preload)))}
            "/usr/local/bin/demo"))))))
 
