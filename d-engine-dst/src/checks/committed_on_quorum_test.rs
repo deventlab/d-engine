@@ -19,7 +19,7 @@ fn test_committed_on_quorum_all_fsynced_passes() {
             node(3, log(11, 1)).durable(log(11, 1)).committed(11),
         ],
     );
-    assert!(CommittedOnQuorum.check(&snap).is_ok());
+    assert!(CommittedOnQuorum::default().check(&snap).is_ok());
 }
 
 /// Entries 6..=11 are committed and fsynced on nodes 1 and 2 only. Node 3 lags at 5. Two of three
@@ -35,7 +35,7 @@ fn test_committed_on_quorum_fsynced_on_majority_only_passes() {
             node(3, log(5, 1)).durable(log(5, 1)).committed(5),
         ],
     );
-    assert!(CommittedOnQuorum.check(&snap).is_ok());
+    assert!(CommittedOnQuorum::default().check(&snap).is_ok());
 }
 
 /// Node 1 commits entry 6 while it is fsynced only on node 2: node 1 holds it but has not fsynced
@@ -52,7 +52,7 @@ fn test_committed_on_quorum_entry_fsynced_on_minority_fails() {
             node(3, log(5, 1)).durable(log(5, 1)).committed(5),
         ],
     );
-    let err = CommittedOnQuorum.check(&snap).unwrap_err();
+    let err = CommittedOnQuorum::default().check(&snap).unwrap_err();
     assert!(err.contains("index 6"), "{err}");
 }
 
@@ -70,6 +70,6 @@ fn test_committed_on_quorum_other_entry_at_same_index_fails() {
             node(3, other.clone()).durable(other).committed(5),
         ],
     );
-    let err = CommittedOnQuorum.check(&snap).unwrap_err();
+    let err = CommittedOnQuorum::default().check(&snap).unwrap_err();
     assert!(err.contains("index 6"), "{err}");
 }

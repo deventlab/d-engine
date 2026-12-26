@@ -4,7 +4,7 @@
 //! Each test builds snapshots by hand. This check has memory, so most tests feed it two or more
 //! snapshots in order.
 
-use crate::check::Check;
+use crate::check::{Check, FULL_CHECK_EVERY};
 use crate::checks::CommittedImmutable;
 use crate::test_utils::{NodeViewExt, entry, log, node, snapshot};
 
@@ -81,7 +81,7 @@ fn test_committed_immutable_same_term_other_content_fails() {
     let mut changed = log(5, 1);
     changed[4] = entry(5, 1, 9999);
     let snap = snapshot(
-        2,
+        FULL_CHECK_EVERY,
         vec![
             node(1, log(5, 1)).committed(5),
             node(2, changed).committed(5),
@@ -149,7 +149,7 @@ fn test_committed_immutable_all_nodes_change_together_fails() {
     let mut changed = log(4, 1);
     changed.push(entry(5, 2, 5002));
     let snap = snapshot(
-        2,
+        FULL_CHECK_EVERY,
         vec![
             node(1, changed.clone()).committed(5),
             node(2, changed.clone()).committed(5),

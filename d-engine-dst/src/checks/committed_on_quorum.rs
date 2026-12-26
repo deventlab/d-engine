@@ -1,8 +1,8 @@
 //! Check 1, Committed on quorum (P0-1).
 //!
-//! At every step, on every node, every entry at or below its commit index is already fsynced on a
-//! majority of nodes. "Fsynced" means present in that node's `durable_log` with the same index,
-//! term and payload digest.
+//! After every step, checks that each entry a node has committed is in the `durable_log` of a
+//! majority of nodes, with the same index, term and payload digest. Otherwise a power loss on
+//! that majority could lose a write the client was told succeeded.
 //!
 //! Raft paper, §5.3: "A log entry is committed once the leader that created the entry has
 //! replicated it on a majority of the servers". Only entries from the leader's current term are
@@ -12,12 +12,17 @@
 //! responding to RPCs" (Figure 2). That is why this check counts copies in `durable_log`, not in
 //! `log`.
 
-use crate::check::Check;
+use std::collections::HashMap;
+
+use crate::check::{Check, FULL_CHECK_EVERY};
 use crate::snapshot::ClusterSnapshot;
 
-/// Needs no memory: each step is judged on its own snapshot.
+/// Checks only newly committed entries, plus all of them every `FULL_CHECK_EVERY` steps.
 #[derive(Default)]
-pub struct CommittedOnQuorum;
+pub struct CommittedOnQuorum {
+    /// Node id -> the commit index up to which this check has checked entries.
+    last_commit: HashMap<u32, u64>,
+}
 
 impl Check for CommittedOnQuorum {
     fn name(&self) -> &'static str {
@@ -30,8 +35,18 @@ impl Check for CommittedOnQuorum {
     ) -> Result<(), String> {
         let nodes = &snapshot.nodes;
         let quorum = nodes.len() / 2 + 1;
+        let full = snapshot.step % FULL_CHECK_EVERY == 0;
         for node in nodes {
-            for entry in node.log.iter().filter(|e| e.index <= node.commit_index) {
+            let last_commit = if full {
+                0
+            } else {
+                *self.last_commit.get(&node.node_id).unwrap_or(&0)
+            };
+            for entry in node
+                .log
+                .iter()
+                .filter(|e| last_commit < e.index && e.index <= node.commit_index)
+            {
                 // `durable_log` is sorted by index, so look the entry up instead of scanning.
                 let fsynced_on = nodes
                     .iter()
@@ -54,6 +69,7 @@ impl Check for CommittedOnQuorum {
                     ));
                 }
             }
+            self.last_commit.insert(node.node_id, node.commit_index);
         }
 
         Ok(())

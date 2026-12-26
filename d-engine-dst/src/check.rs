@@ -2,6 +2,9 @@
 
 use crate::snapshot::ClusterSnapshot;
 
+/// Every this many steps, incremental checks read every committed entry again, not only new ones.
+pub const FULL_CHECK_EVERY: u64 = 100;
+
 /// One invariant check. The harness calls `check` once per step, in step order.
 ///
 /// A check may keep memory between calls (for example the term it saw last time), which is why
