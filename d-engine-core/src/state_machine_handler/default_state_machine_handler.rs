@@ -707,6 +707,11 @@ where
         Ok(())
     }
 
+    /// Deletes everything in the snapshot directory except the recorded snapshots. Startup only.
+    pub async fn remove_leftover_snapshots(&self) -> Result<()> {
+        self.catalog.remove_leftovers().await
+    }
+
     #[cfg(test)]
     pub(crate) fn pending_commit(&self) -> u64 {
         self.pending_commit.load(Ordering::Acquire)

@@ -48,7 +48,9 @@ use d_engine_core::SignalParams;
 use d_engine_core::SmWorkerHandle;
 use d_engine_core::StateMachine;
 use d_engine_core::StateMachineCommand;
+use d_engine_core::StateMachineHandler as _;
 use d_engine_core::StateMachineWorker;
+use d_engine_core::StateMachineWriterOps as _;
 use d_engine_core::StorageEngine;
 use d_engine_core::SystemError;
 use d_engine_core::Transport;
@@ -62,6 +64,7 @@ use d_engine_core::learner_state::LearnerState;
 use d_engine_core::watch::WatchDispatcher;
 #[cfg(feature = "watch")]
 use d_engine_core::watch::WatchRegistry;
+use d_engine_proto::common::LogId;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
@@ -106,6 +109,8 @@ where
     pub(super) storage_engine: Option<Arc<SE>>,
     pub(super) state_machine: Option<Arc<SM>>,
     pub(super) transport: Option<TR>,
+
+    // DST
     pub(super) seed: Option<u64>,
 
     pub(super) node_config: RaftNodeConfig,
@@ -445,8 +450,6 @@ where
                 node_config.raft.persistence.shutdown_timeout_ms,
             )?
         };
-        raft_log.align_with_state_machine(state_machine.last_applied()).await?;
-
         // The transport owns peer connections and peer health.
         let transport = self
             .transport
@@ -563,6 +566,15 @@ where
                     );
                 (Arc::new(reader), Arc::new(writer))
             });
+
+        Self::recover_storage_at_startup(
+            &raft_log,
+            &state_machine_handler,
+            &state_machine_writer,
+            state_machine.last_applied(),
+        )
+        .await?;
+
         let membership = Arc::new(self.membership.take().unwrap_or_else(|| {
             RaftMembership::new(node_id, node_config.cluster.initial_cluster.clone())
         }));
@@ -703,6 +715,30 @@ where
 
         self.node = Some(Arc::new(node));
         Ok(self)
+    }
+
+    /// Brings the Raft log and the snapshots in line with the state machine before the node starts.
+    async fn recover_storage_at_startup(
+        raft_log: &RaftLogCore<RaftTypeConfig<SE, SM, TR>>,
+        state_machine_handler: &SMHOF<RaftTypeConfig<SE, SM, TR>>,
+        state_machine_writer: &SMWOF<RaftTypeConfig<SE, SM, TR>>,
+        applied: LogId,
+    ) -> Result<()> {
+        raft_log.align_with_state_machine(applied).await?;
+        state_machine_handler.remove_leftover_snapshots().await?;
+
+        // A purged entry can only reach a follower inside a snapshot.
+        let purged = raft_log.last_purge_id().map_or(0, |id| id.index);
+        let covered = state_machine_handler
+            .get_latest_snapshot_metadata()
+            .and_then(|metadata| metadata.last_included)
+            .map_or(0, |id| id.index);
+        if covered < purged {
+            let captured = state_machine_writer.capture_local_snapshot().await?;
+            state_machine_handler.build_local_snapshot(captured).await?;
+        }
+
+        Ok(())
     }
 
     /// Test constructor with custom database path

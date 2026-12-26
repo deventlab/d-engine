@@ -22,11 +22,12 @@ fn metadata(
     }
 }
 
+fn path_mgr_over(dir: &Path) -> SnapshotPathManager {
+    SnapshotPathManager::new(dir.to_path_buf(), "snapshot-".to_string())
+}
+
 fn catalog_over(dir: &Path) -> SnapshotCatalog {
-    SnapshotCatalog::open(Arc::new(SnapshotPathManager::new(
-        dir.to_path_buf(),
-        "snapshot-".to_string(),
-    )))
+    SnapshotCatalog::open(Arc::new(path_mgr_over(dir)))
 }
 
 /// An archive and the record the engine wrote for it, as a finished snapshot leaves them.
@@ -146,4 +147,95 @@ async fn test_published_record_survives_a_restart() {
     catalog_over(dir.path()).publish(&metadata(10, 1)).await.unwrap();
 
     assert_eq!(catalog_over(dir.path()).latest(), Some(metadata(10, 1)));
+}
+
+/// What a power loss can leave next to a finished snapshot at (10, 1): an archive that was never
+/// recorded, a record still under its temporary name, the file and the directory of a snapshot
+/// that was being received, and a record whose archive was already deleted by a prune.
+///
+/// Purpose: at startup everything except the recorded snapshot is removed, and each removal is
+/// logged with the file's name. Calls the blocking half directly, so its log lines are emitted on
+/// the test's thread where the test can read them.
+#[test]
+#[traced_test]
+fn test_remove_leftovers_keeps_the_recorded_snapshot_and_removes_the_rest() {
+    let dir = tempdir().unwrap();
+    write_snapshot(dir.path(), 10, 1);
+    let leftover_files = [
+        "snapshot-20-1.tar.gz",
+        "snapshot-20-1.meta.tmp",
+        "temp-snapshot.part.tar.gz",
+    ];
+    for name in leftover_files {
+        fs::write(dir.path().join(name), b"left by a power loss").unwrap();
+    }
+    fs::create_dir_all(dir.path().join("temp-snapshot.part_20261226_000000/inner")).unwrap();
+
+    super::remove_leftovers_blocking(&path_mgr_over(dir.path())).unwrap();
+
+    assert!(
+        dir.path().join("snapshot-10-1.tar.gz").exists(),
+        "recorded archive kept"
+    );
+    assert!(
+        dir.path().join("snapshot-10-1.meta").exists(),
+        "its record kept"
+    );
+    for name in leftover_files.iter().copied().chain(["temp-snapshot.part_20261226_000000"]) {
+        assert!(
+            !dir.path().join(name).exists(),
+            "leftover {name} must be removed"
+        );
+        assert!(
+            logs_contain(name),
+            "the removal of {name} must be logged with its name"
+        );
+    }
+    assert_eq!(catalog_over(dir.path()).latest(), Some(metadata(10, 1)));
+}
+
+/// A record that cannot be decoded: the disk was damaged, or a later version wrote it. This is
+/// not something a power loss leaves, so it is not repaired.
+///
+/// Purpose: the record and its archive stay on disk for someone to look at.
+#[tokio::test]
+#[traced_test]
+async fn test_remove_leftovers_keeps_an_undecodable_record_and_its_archive() {
+    let dir = tempdir().unwrap();
+    write_snapshot(dir.path(), 10, 1);
+    fs::write(dir.path().join("snapshot-20-1.tar.gz"), b"archive").unwrap();
+    fs::write(dir.path().join("snapshot-20-1.meta"), b"not a record").unwrap();
+
+    catalog_over(dir.path()).remove_leftovers().await.unwrap();
+
+    assert!(
+        dir.path().join("snapshot-20-1.meta").exists(),
+        "undecodable record kept"
+    );
+    assert!(
+        dir.path().join("snapshot-20-1.tar.gz").exists(),
+        "its archive kept"
+    );
+    assert!(!logs_contain("removing a leftover snapshot file"));
+}
+
+/// Purpose: a node that never made a snapshot has no snapshot directory, and startup must not
+/// fail because of it.
+#[tokio::test]
+async fn test_remove_leftovers_without_a_snapshots_directory_succeeds() {
+    let dir = tempdir().unwrap();
+    catalog_over(&dir.path().join("snapshots")).remove_leftovers().await.unwrap();
+}
+
+/// Purpose: the async entry point removes leftovers the same way, off the async worker thread.
+#[tokio::test]
+async fn test_remove_leftovers_removes_an_unrecorded_archive() {
+    let dir = tempdir().unwrap();
+    write_snapshot(dir.path(), 10, 1);
+    fs::write(dir.path().join("snapshot-20-1.tar.gz"), b"archive").unwrap();
+
+    catalog_over(dir.path()).remove_leftovers().await.unwrap();
+
+    assert!(!dir.path().join("snapshot-20-1.tar.gz").exists());
+    assert!(dir.path().join("snapshot-10-1.tar.gz").exists());
 }

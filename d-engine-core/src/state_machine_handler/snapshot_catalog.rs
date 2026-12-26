@@ -74,23 +74,26 @@ impl SnapshotCatalog {
         Ok(())
     }
 
-    /// Deletes the snapshots this node no longer needs.
+    /// Deletes snapshots this node no longer needs.
     ///
-    /// Keeps the newest `retain` recorded snapshots and deletes older recorded ones together with
-    /// their records. Also deletes an archive that has no record and is not newer than the newest
-    /// recorded snapshot: a snapshot is installed only if it is newer than the node's position,
-    /// which is at least that of the newest recorded snapshot, so such an archive can never be
-    /// installed or served. An archive newer than that may be a snapshot that is being installed
-    /// right now, so it is left alone. With no recorded snapshot nothing is deleted.
-    ///
-    /// The newest recorded snapshot is never deleted (`retain` is at least 1), so
-    /// [`latest`](Self::latest) stays valid.
+    /// Keeps the newest `retain` recorded snapshots (at least 1). Also deletes unrecorded archives
+    /// that are not newer than the newest recorded one; a newer one may still be installing.
     pub(crate) async fn prune(
         &self,
         retain: u64,
     ) -> Result<()> {
         let path_mgr = self.path_mgr.clone();
         tokio::task::spawn_blocking(move || prune_blocking(&path_mgr, retain))
+            .await
+            .map_err(|e| StorageError::IoError(std::io::Error::other(e.to_string())))?
+            .map_err(|e| StorageError::IoError(e).into())
+    }
+
+    /// Deletes everything in the snapshot directory except the recorded snapshots. Startup only:
+    /// nothing may be installing or sending a snapshot.
+    pub(crate) async fn remove_leftovers(&self) -> Result<()> {
+        let path_mgr = self.path_mgr.clone();
+        tokio::task::spawn_blocking(move || remove_leftovers_blocking(&path_mgr))
             .await
             .map_err(|e| StorageError::IoError(std::io::Error::other(e.to_string())))?
             .map_err(|e| StorageError::IoError(e).into())
@@ -186,6 +189,29 @@ fn prune_blocking(
             continue;
         };
         if boundary <= newest {
+            remove_if_present(&path)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_leftovers_blocking(path_mgr: &SnapshotPathManager) -> std::io::Result<()> {
+    let Ok(entries) = std::fs::read_dir(&path_mgr.base_dir) else {
+        return Ok(());
+    };
+    let entries: Vec<_> = entries.flatten().collect();
+    let paths: Vec<PathBuf> = entries.iter().map(|e| e.path()).collect();
+    for entry in entries {
+        let path = entry.path();
+        // A record, readable or not, and the archive it names are kept.
+        let is_record = path.extension().is_some_and(|e| e == RECORD_EXTENSION);
+        if is_record || paths.contains(&record_path(&path)) {
+            continue;
+        }
+        warn!(?path, "removing a leftover snapshot file at startup");
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(&path)?;
+        } else {
             remove_if_present(&path)?;
         }
     }
