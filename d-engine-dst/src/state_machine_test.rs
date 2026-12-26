@@ -358,3 +358,73 @@ async fn test_power_loss_does_not_share_state_with_the_old_handle() {
 
     assert_eq!(get(&restarted, "late"), None);
 }
+
+/// The driver reads the applied index and the digest in one call, and both must describe what
+/// is applied now, not what was checkpointed: the state machine safety check compares nodes
+/// only through this pair.
+#[tokio::test]
+async fn test_applied_and_digest_pairs_the_applied_index_with_the_live_digest() {
+    let sm = MemStateMachine::new();
+    sm.apply_chunk(&[insert(1, "a", "1")]).await.unwrap();
+    sm.checkpoint();
+    sm.apply_chunk(&[insert(2, "a", "2")]).await.unwrap();
+
+    let same_data = MemStateMachine::new();
+    same_data
+        .apply_chunk(&[insert(1, "a", "1"), insert(2, "a", "2")])
+        .await
+        .unwrap();
+    assert_eq!(sm.applied_and_digest(), (2, same_data.digest()));
+}
+
+/// The digest is kept between steps, so every chunk must refresh it, not only the first one.
+#[tokio::test]
+async fn test_digest_after_a_second_chunk_matches_applying_both_in_one_chunk() {
+    let two_chunks = MemStateMachine::new();
+    two_chunks.apply_chunk(&[insert(1, "x", "1")]).await.unwrap();
+    let after_first = two_chunks.digest();
+    two_chunks.apply_chunk(&[insert(2, "x", "2")]).await.unwrap();
+
+    let one_chunk = MemStateMachine::new();
+    one_chunk
+        .apply_chunk(&[insert(1, "x", "1"), insert(2, "x", "2")])
+        .await
+        .unwrap();
+    assert_eq!(two_chunks.digest(), one_chunk.digest());
+    assert_ne!(two_chunks.digest(), after_first);
+}
+
+/// After a power loss the digest describes the checkpointed data the node came back with, not
+/// the data it lost.
+#[tokio::test]
+async fn test_power_loss_digest_matches_the_checkpointed_data() {
+    let sm = MemStateMachine::new();
+    sm.apply_chunk(&[insert(1, "a", "1")]).await.unwrap();
+    sm.checkpoint();
+    sm.apply_chunk(&[insert(2, "a", "2")]).await.unwrap();
+    let restarted = sm.power_loss();
+
+    let checkpointed = MemStateMachine::new();
+    checkpointed.apply_chunk(&[insert(1, "a", "1")]).await.unwrap();
+    assert_eq!(restarted.digest(), checkpointed.digest());
+}
+
+/// A snapshot install is durable at once, digest included: after a power loss with no
+/// checkpoint, the node's digest is still the leader's.
+#[tokio::test]
+async fn test_snapshot_install_then_power_loss_keeps_the_installed_digest() {
+    let dir = TempDir::new().unwrap();
+    let leader = MemStateMachine::new();
+    leader.apply_chunk(&[insert(1, "a", "1"), insert(2, "b", "2")]).await.unwrap();
+    let position = leader.generate_snapshot_data(dir.path().join("snap")).await.unwrap();
+
+    let follower = MemStateMachine::new();
+    follower.apply_chunk(&[insert(1, "stale", "x")]).await.unwrap();
+    follower.checkpoint();
+    follower
+        .apply_snapshot_from_file(&snapshot_at(position.index), dir.path().join("snap"))
+        .await
+        .unwrap();
+
+    assert_eq!(follower.power_loss().digest(), leader.digest());
+}

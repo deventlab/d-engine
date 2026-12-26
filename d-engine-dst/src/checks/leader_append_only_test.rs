@@ -72,6 +72,7 @@ fn test_leader_append_only_overwrites_entry_fails() {
     );
     let err = checker.check(&snap).unwrap_err();
     assert!(err.contains("changed entry 11"), "{err}");
+    assert!(err.contains("now (term 6, digest 1)"), "{err}");
 }
 
 /// The leader deletes entries at the end of its own log in the same term.
@@ -103,6 +104,7 @@ fn test_leader_append_only_deletes_last_entry_fails() {
     );
     let err = checker.check(&snap).unwrap_err();
     assert!(err.contains("changed entry 12"), "{err}");
+    assert!(err.contains("now gone"), "{err}");
 }
 
 /// A former leader's log is cut back after it steps down, then it leads a new term.

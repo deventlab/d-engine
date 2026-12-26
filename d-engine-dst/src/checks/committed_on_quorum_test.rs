@@ -4,7 +4,7 @@
 //! Each test builds a snapshot by hand. At least one test must expect `Err`, so the check is
 //! proven able to fail.
 
-use crate::check::Check;
+use crate::check::{Check, FULL_CHECK_EVERY};
 use crate::checks::CommittedOnQuorum;
 use crate::test_utils::{NodeViewExt, entry, log, log_then, node, snapshot};
 
@@ -71,5 +71,88 @@ fn test_committed_on_quorum_other_entry_at_same_index_fails() {
         ],
     );
     let err = CommittedOnQuorum::default().check(&snap).unwrap_err();
+    assert!(err.contains("index 6"), "{err}");
+}
+
+/// Entry 6 was checked when it was committed. Later nodes 2 and 3 lose their fsynced copy while
+/// no commit index moves, so only the full recheck every `FULL_CHECK_EVERY` steps sees it again.
+#[test]
+fn test_committed_on_quorum_old_entry_loses_quorum_caught_on_full_check_fails() {
+    let mut check = CommittedOnQuorum::default();
+    let snap = snapshot(
+        1,
+        vec![
+            node(1, log(6, 1)).durable(log(6, 1)).committed(6),
+            node(2, log(6, 1)).durable(log(6, 1)).committed(6),
+            node(3, log(6, 1)).durable(log(6, 1)).committed(6),
+        ],
+    );
+    assert!(check.check(&snap).is_ok());
+
+    let snap = snapshot(
+        FULL_CHECK_EVERY,
+        vec![
+            node(1, log(6, 1)).durable(log(6, 1)).committed(6),
+            node(2, log(6, 1)).durable(log(5, 1)).committed(6),
+            node(3, log(6, 1)).durable(log(5, 1)).committed(6),
+        ],
+    );
+    let err = check.check(&snap).unwrap_err();
+    assert!(err.contains("index 6"), "{err}");
+}
+
+/// Between full checks, an entry committed at this step is checked at this step: node 1 commits
+/// entry 6, right after the commit index the check remembers, and only node 1 has fsynced it.
+#[test]
+fn test_committed_on_quorum_newly_committed_entry_on_minority_later_step_fails() {
+    let mut check = CommittedOnQuorum::default();
+    let snap = snapshot(
+        1,
+        vec![
+            node(1, log(5, 1)).durable(log(5, 1)).committed(5),
+            node(2, log(5, 1)).durable(log(5, 1)).committed(5),
+            node(3, log(5, 1)).durable(log(5, 1)).committed(5),
+        ],
+    );
+    assert!(check.check(&snap).is_ok());
+
+    let snap = snapshot(
+        2,
+        vec![
+            node(1, log(6, 1)).durable(log(6, 1)).committed(6),
+            node(2, log(5, 1)).durable(log(5, 1)).committed(5),
+            node(3, log(5, 1)).durable(log(5, 1)).committed(5),
+        ],
+    );
+    let err = check.check(&snap).unwrap_err();
+    assert!(err.contains("index 6"), "{err}");
+}
+
+/// The check remembers how far it has read per node. Node 3 lags at 5 while the others are at
+/// 11; when node 3 commits its own entry 6 from term 2, fsynced only on itself, it must be read
+/// from node 3's own position, not from the highest one.
+#[test]
+fn test_committed_on_quorum_lagging_node_commit_tracked_per_node_fails() {
+    let mut check = CommittedOnQuorum::default();
+    let snap = snapshot(
+        1,
+        vec![
+            node(1, log(11, 1)).durable(log(11, 1)).committed(11),
+            node(2, log(11, 1)).durable(log(11, 1)).committed(11),
+            node(3, log(5, 1)).durable(log(5, 1)).committed(5),
+        ],
+    );
+    assert!(check.check(&snap).is_ok());
+
+    let node3_log = log_then(log(5, 1), &[entry(6, 2, 6002)]);
+    let snap = snapshot(
+        2,
+        vec![
+            node(1, log(11, 1)).durable(log(11, 1)).committed(11),
+            node(2, log(11, 1)).durable(log(11, 1)).committed(11),
+            node(3, node3_log.clone()).durable(node3_log).committed(6),
+        ],
+    );
+    let err = check.check(&snap).unwrap_err();
     assert!(err.contains("index 6"), "{err}");
 }

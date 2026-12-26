@@ -206,3 +206,33 @@ fn test_committed_immutable_old_term_entry_committed_by_counting_then_overwritte
     let err = check.check(&snap).unwrap_err();
     assert!(err.contains("index 3"), "{err}");
 }
+
+/// Between full checks, a node that commits a changed entry is caught at that step. Entry 5
+/// from term 1 is committed on nodes 1 and 3. Node 2 lags at 4, then commits a different entry
+/// 5 from term 2: the first index after the commit index the check remembers for node 2.
+#[test]
+fn test_committed_immutable_follower_commits_changed_entry_next_index_fails() {
+    let mut check = CommittedImmutable::default();
+    let snap = snapshot(
+        1,
+        vec![
+            node(1, log(5, 1)).committed(5),
+            node(2, log(4, 1)).committed(4),
+            node(3, log(5, 1)).committed(5),
+        ],
+    );
+    assert!(check.check(&snap).is_ok());
+
+    let mut changed = log(4, 1);
+    changed.push(entry(5, 2, 5002));
+    let snap = snapshot(
+        2,
+        vec![
+            node(1, log(5, 1)).committed(5),
+            node(2, changed).committed(5),
+            node(3, log(5, 1)).committed(5),
+        ],
+    );
+    let err = check.check(&snap).unwrap_err();
+    assert!(err.contains("index 5"), "{err}");
+}
