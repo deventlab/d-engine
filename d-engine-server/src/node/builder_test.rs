@@ -4,6 +4,7 @@ use d_engine_proto::common::NodeStatus;
 use d_engine_proto::server::cluster::NodeMeta;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use d_engine_core::Error;
 use d_engine_core::MockStateMachine;
@@ -21,6 +22,7 @@ use tracing_test::traced_test;
 use crate::FileStateMachine;
 use crate::FileStorageEngine;
 use crate::network::grpc::grpc_transport::GrpcTransport;
+use crate::node::DataDirLock;
 use crate::node::NodeBuilder;
 use crate::node::RaftTypeConfig;
 use crate::test_utils::insert_raft_log;
@@ -677,4 +679,68 @@ async fn test_build_removes_leftover_snapshot_files_and_keeps_the_recorded_snaps
             "leftover {name} must be removed at startup"
         );
     }
+}
+
+/// The caller cancels `build()` while recovery is changing the snapshot directory, then starts
+/// the node again in the same process. Recovery cannot be stopped halfway, so it must keep the
+/// data directory locked until it is done: otherwise the second start works in the directory at
+/// the same time, and the first one can delete the snapshot the second one just made.
+///
+/// The runtime has one blocking thread and the test occupies it, so recovery is held at its
+/// first file operation for as long as the test needs.
+#[test]
+fn test_build_cancelled_during_recovery_keeps_data_dir_locked_until_recovery_ends() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let temp_dir = tempdir().unwrap();
+        let (storage_engine, _raft_log, file_sm) = log_and_state_machine(&temp_dir, 5).await;
+        let leftover = snapshots_dir(&temp_dir).join("snapshot-9-4.tar.gz");
+        std::fs::create_dir_all(snapshots_dir(&temp_dir)).unwrap();
+        std::fs::write(&leftover, b"cut short").unwrap();
+
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _ = release_rx.recv();
+        });
+
+        // The timeout drops the build() future: that is the cancellation.
+        let build = build_node(&temp_dir, storage_engine, file_sm);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), build).await.is_err(),
+            "build() must still be in recovery when it is cancelled"
+        );
+        assert_eq!(
+            std::fs::read(&leftover).unwrap(),
+            b"cut short",
+            "recovery must not have reached the snapshot directory yet"
+        );
+        assert!(
+            DataDirLock::acquire(&db_path(&temp_dir)).is_err(),
+            "the data directory was unlocked while recovery still had files to change"
+        );
+
+        release_tx.send(()).unwrap();
+        blocker.await.unwrap();
+        let _lock = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Ok(lock) = DataDirLock::acquire(&db_path(&temp_dir)) {
+                    break lock;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the data directory must be unlocked once recovery ends");
+
+        assert_recorded_snapshot(&temp_dir, 9, 4, "recovery must finish before it unlocks");
+        assert_ne!(
+            std::fs::read(&leftover).unwrap(),
+            b"cut short",
+            "the leftover archive must have been replaced by a complete snapshot"
+        );
+    });
 }

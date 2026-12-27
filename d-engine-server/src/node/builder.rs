@@ -567,13 +567,18 @@ where
                 (Arc::new(reader), Arc::new(writer))
             });
 
-        Self::recover_storage_at_startup(
-            &raft_log,
-            &state_machine_handler,
-            &state_machine_writer,
-            state_machine.last_applied(),
-        )
-        .await?;
+        // Recovery owns the lock, so a cancelled build() cannot release it while files are changing.
+        let log = raft_log.clone();
+        let handler = state_machine_handler.clone();
+        let writer = state_machine_writer.clone();
+        let applied = state_machine.last_applied();
+        let recovery = tokio::spawn(async move {
+            Self::recover_storage_at_startup(&log, &handler, &writer, applied).await?;
+            Ok::<_, d_engine_core::Error>(data_dir_lock)
+        });
+        let data_dir_lock = recovery.await.map_err(|e| {
+            SystemError::NodeStartFailed(format!("startup recovery task failed: {e}"))
+        })??;
 
         let membership = Arc::new(self.membership.take().unwrap_or_else(|| {
             RaftMembership::new(node_id, node_config.cluster.initial_cluster.clone())
