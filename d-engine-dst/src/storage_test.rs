@@ -1,3 +1,4 @@
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -151,5 +152,111 @@ async fn test_power_loss_twice_keeps_what_was_flushed_before_the_first() -> Resu
         vec![1, 2, 3, 4, 5],
         "1..=5 were flushed before the first power loss; 6..=7 never were"
     );
+    Ok(())
+}
+
+/// Indexes of the entries in a view's log.
+fn indexes(log: &[crate::storage::StoredEntry]) -> Vec<u64> {
+    log.iter().map(|stored| stored.view.index).collect()
+}
+
+/// Entries must follow the last one with no hole: the engine never writes past
+/// `last_index() + 1`, so a hole means it lost track of its log.
+#[tokio::test]
+#[should_panic(expected = "append right after the last entry")]
+async fn test_persist_entries_with_a_gap_panics() {
+    let engine = MemStorageEngine::new();
+    engine.persist_entries(entries(1..=3)).await.unwrap();
+    engine.persist_entries(entries(5..=5)).await.unwrap();
+}
+
+/// Writing an index the log already holds, without a truncate first, breaks the contract: the
+/// engine truncates the conflicting tail before writing. Overwriting in place would keep the old
+/// entries after it, from a leader that no longer leads.
+#[tokio::test]
+#[should_panic(expected = "append right after the last entry")]
+async fn test_persist_entries_over_an_existing_index_panics() {
+    let engine = MemStorageEngine::new();
+    engine.persist_entries(entries(1..=5)).await.unwrap();
+    engine.persist_entries(entries(3..=3)).await.unwrap();
+}
+
+/// No caller asks for an empty range, so `start..=start - 1` is a caller bug too.
+#[tokio::test]
+#[should_panic]
+async fn test_get_entries_empty_range_panics() {
+    let engine = MemStorageEngine::new();
+    engine.persist_entries(entries(1..=10)).await.unwrap();
+    let _ = engine.get_entries(RangeInclusive::new(5, 4));
+}
+
+/// A range that runs backwards is a caller bug and fails loudly instead of reading nothing.
+#[tokio::test]
+#[should_panic]
+async fn test_get_entries_backwards_range_panics() {
+    let engine = MemStorageEngine::new();
+    engine.persist_entries(entries(1..=10)).await.unwrap();
+    let _ = engine.get_entries(RangeInclusive::new(6, 4));
+}
+
+/// A backwards range past the last entry panics too: the panic must not depend on what the log
+/// holds.
+#[tokio::test]
+#[should_panic]
+async fn test_get_entries_backwards_range_past_the_log_panics() {
+    let engine = MemStorageEngine::new();
+    engine.persist_entries(entries(1..=10)).await.unwrap();
+    let _ = engine.get_entries(RangeInclusive::new(20, 15));
+}
+
+/// The view the checks read shows only flushed entries as durable, and it does not change when
+/// the engine writes after it was taken: it is shared with the engine, not copied, so a write in
+/// place would change a snapshot the checks are still reading.
+#[tokio::test]
+async fn test_view_shows_flushed_entries_as_durable_and_does_not_change_after_a_write()
+-> Result<(), Error> {
+    let engine = MemStorageEngine::new();
+    engine.persist_entries(entries(1..=5)).await?;
+    engine.flush()?;
+    engine.persist_entries(entries(6..=8)).await?;
+
+    let view = engine.view();
+    assert_eq!(indexes(&view.durable_log), vec![1, 2, 3, 4, 5]);
+    assert_eq!(indexes(&view.log), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+
+    engine.truncate(4).await?;
+    engine
+        .persist_entries(vec![Entry {
+            index: 4,
+            term: 2,
+            payload: None,
+        }])
+        .await?;
+    assert_eq!(indexes(&view.log), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(view.log[3].view.term, 1);
+    Ok(())
+}
+
+/// A range may end at the highest index; it reads every entry instead of overflowing.
+#[tokio::test]
+async fn test_get_entries_range_to_the_highest_index_reads_every_entry() -> Result<(), Error> {
+    let engine = MemStorageEngine::new();
+    engine.persist_entries(entries(1..=10)).await?;
+    assert_eq!(engine.get_entries(1..=u64::MAX)?.len(), 10);
+    Ok(())
+}
+
+/// A purge may cut at the highest index; it drops every entry instead of overflowing.
+#[tokio::test]
+async fn test_purge_at_the_highest_index_drops_every_entry() -> Result<(), Error> {
+    let engine = MemStorageEngine::new();
+    engine.persist_entries(entries(1..=10)).await?;
+    engine
+        .purge(LogId {
+            term: 1,
+            index: u64::MAX,
+        })
+        .await?;
+    assert_eq!(engine.last_index(), 0);
     Ok(())
 }

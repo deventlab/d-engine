@@ -55,17 +55,18 @@ impl Check for LeaderAppendOnly {
         for node in snapshot.nodes.iter().filter(|n| n.is_leader) {
             if let Some(last_local_logs) =
                 self.leader_local_logs.get(&(node.node_id, node.current_term))
-                && !node.log.starts_with(last_local_logs)
+                && (node.log.len() < last_local_logs.len()
+                    || !last_local_logs.iter().eq(node.log_views().take(last_local_logs.len())))
             {
                 // First index where the old log and the new log disagree. If every common entry
                 // matches, the new log is shorter and the first missing index is where it ends.
                 let at = last_local_logs
                     .iter()
-                    .zip(&node.log)
+                    .zip(node.log_views())
                     .position(|(old, new)| old != new)
                     .unwrap_or(node.log.len());
                 let old = &last_local_logs[at];
-                let now = match node.log.get(at) {
+                let now = match node.log_view_at(old.index) {
                     Some(new) => format!("(term {}, digest {})", new.term, new.payload_digest),
                     None => "gone".to_string(),
                 };
@@ -81,8 +82,10 @@ impl Check for LeaderAppendOnly {
                 ));
             }
 
-            self.leader_local_logs
-                .insert((node.node_id, node.current_term), node.log.clone());
+            self.leader_local_logs.insert(
+                (node.node_id, node.current_term),
+                node.log_views().cloned().collect(),
+            );
         }
 
         Ok(())

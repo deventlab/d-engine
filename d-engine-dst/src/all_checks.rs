@@ -26,7 +26,7 @@ impl AllChecks {
     pub fn new() -> Self {
         Self {
             checks: vec![
-                Box::new(CommittedOnQuorum),
+                Box::new(CommittedOnQuorum::default()),
                 Box::new(CommittedImmutable::default()),
                 Box::new(LogMatching),
                 Box::new(LeaderCompleteness::default()),

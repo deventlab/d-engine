@@ -18,7 +18,7 @@
 //! Note "higher-numbered terms": a leader of an older term, cut off from the cluster and still
 //! believing it leads, is not required to hold entries committed after its term.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::check::Check;
 use crate::snapshot::{ClusterSnapshot, LogEntryView};
@@ -38,12 +38,14 @@ pub struct LeaderCompleteness {
     ///   1. Every node that knows the entry is committed has current_term >= commit term.
     ///      (Terms never go down, and the node learned of the commit after it happened.)
     ///   2. So the smallest current_term among those nodes is the best estimate.
-    ///   3. We re-estimate at every step and keep the smallest value seen so far.
+    ///   3. We re-estimate when a node newly learns the entry is committed, and keep the smallest.
     ///
     /// The estimate can be too high, but never too low. Too high is safe: a leader must hold
     /// the entry only if leader.term > commit term, so a higher estimate just checks fewer
     /// leaders (we may miss a bug, but never raise a false alarm).
     committed_entries: BTreeMap<u64, (u64, LogEntryView)>,
+    /// Node id -> the commit index up to which this check has recorded entries.
+    last_commit: HashMap<u32, u64>,
 }
 
 impl Check for LeaderCompleteness {
@@ -56,7 +58,8 @@ impl Check for LeaderCompleteness {
         snapshot: &ClusterSnapshot,
     ) -> Result<(), String> {
         for node in &snapshot.nodes {
-            for entry in node.log.iter().filter(|e| e.index <= node.commit_index) {
+            let last_commit = *self.last_commit.get(&node.node_id).unwrap_or(&0);
+            for entry in node.log_views_between(last_commit, node.commit_index) {
                 let min_term = snapshot
                     .nodes
                     .iter()
@@ -72,13 +75,14 @@ impl Check for LeaderCompleteness {
                     .and_modify(|e| e.0 = e.0.min(min_term))
                     .or_insert_with(|| (min_term, entry.clone()));
             }
+            self.last_commit.insert(node.node_id, node.commit_index);
         }
 
         // Check every leader: a stale leader cut off by a partition may still claim to lead. Only
         // leaders of terms after the commit term must hold the entry.
         for leader in snapshot.nodes.iter().filter(|n| n.is_leader) {
             for (k, (t, v)) in &self.committed_entries {
-                if leader.current_term > *t && !leader.log.contains(v) {
+                if leader.current_term > *t && leader.log_view_at(v.index) != Some(v) {
                     return Err(format!(
                         "step {}: node {} leads term {}, but does not hold index {} as (term {}, digest {}), committed in term {}",
                         snapshot.step,

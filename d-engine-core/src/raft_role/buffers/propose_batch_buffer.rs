@@ -23,7 +23,6 @@
 use std::sync::Arc;
 
 use d_engine_proto::common::EntryPayload;
-use rand::distr::SampleString;
 use tokio::time::Instant;
 use tonic::Status;
 
@@ -134,7 +133,6 @@ impl ProposeBatchBuffer {
         }
 
         Some(RaftRequestWithSignal {
-            id: { rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21) },
             payloads,
             senders,
             wait_for_apply_event: true,

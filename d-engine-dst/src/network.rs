@@ -536,6 +536,19 @@ impl SimNetwork {
             UnboundedReceiverStream::new(receiver).boxed();
         Some(ReplicationStream { sender, receiver })
     }
+
+    /// Changes how likely each message the network acts on is to be lost, from the next message
+    /// on. The driver sets it to 0 to let the cluster heal at the end of a run.
+    pub fn set_loss_rate(
+        &self,
+        loss_rate: f64,
+    ) {
+        assert!(
+            (0.0..=1.0).contains(&loss_rate),
+            "loss_rate must be in 0..=1, got {loss_rate}"
+        );
+        self.lock().loss_rate = loss_rate;
+    }
 }
 
 /// Hands `event` to a node's inbound channel. False when the node is not reachable.

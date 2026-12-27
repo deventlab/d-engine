@@ -3,10 +3,13 @@
 //! | Test | Setup                              | Expect                                              |
 //! |------|------------------------------------|-----------------------------------------------------|
 //! | 1    | 3 voters, no loss, seed 42         | all three agree on one leader; messages went through |
-//! | 2    | 3 voters, loss drawn per seed, seeds 1 to 5, twice | both runs take the same 20,000 steps to the same leaders |
+//! | 2    | 3 voters, loss drawn per seed, seeds 1 to 5, twice | both runs take the same steps, heal and settle included, to the same leaders |
 //! | 3    | 3 voters, no loss, seed 42         | the driver's handles show the leader's term and no-op |
 //! | 4    | 3 voters, loss drawn per seed, [`seeds`] | no seed breaks a rule or panics in 20,000 steps |
 //! | 5    | a task panics between two steps    | the next step reports the panic, once               |
+//! | 6    | seeds 1 to 20, each started twice  | each seed draws one client timeout in 10 to 2000 ms, not tied to its loss rate |
+//! | 7    | seed 42, no loss, then node 1 applies its writes again | `check_acked` reports writes applied twice |
+//! | 8    | seeds 1 to 5, 1,050 lossy steps, then heal | `settle` ends on a step that rechecks every committed entry |
 //!
 //! Every step in these tests also runs every check (see `SimCluster::step`); a broken rule fails
 //! the test.
@@ -15,6 +18,7 @@ use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
+use crate::check::FULL_CHECK_EVERY;
 use crate::driver::SimCluster;
 use crate::driver::Step;
 
@@ -108,8 +112,9 @@ async fn test_driver_three_voters_without_loss_elect_one_leader() {
 /// Seeds [`test_driver_same_seed_twice_takes_the_same_steps`] runs twice each.
 const REPLAY_SEEDS: std::ops::RangeInclusive<u64> = 1..=5;
 
-/// Runs `seed` with its own loss rate for [`STEPS_PER_SEED`] steps; returns the steps taken and
-/// the leader each node sees at the end.
+/// Runs `seed` as [`test_driver_lossy_seeds_break_no_rule`] does: its own loss rate for
+/// [`STEPS_PER_SEED`] steps, then heal and settle; returns the steps taken and the leader each
+/// node sees at the end.
 async fn run_lossy(
     seed: u64,
     name: &str,
@@ -118,6 +123,9 @@ async fn run_lossy(
     for _ in 0..STEPS_PER_SEED {
         step(&mut cluster).await;
     }
+    cluster.heal().await;
+    cluster.settle().await.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+    cluster.check_acked().await.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
     let trace = cluster.trace().to_vec();
     let leaders = cluster.leaders();
     stop(cluster).await;
@@ -206,6 +214,7 @@ async fn test_driver_lossy_seeds_break_no_rule() {
     let seeds = seeds();
     println!("seeds {seeds:?}");
     let mut failures = Vec::new();
+    let mut acked = 0;
     for seed in seeds.clone() {
         let loss = loss_rate(seed);
         let mut cluster =
@@ -217,6 +226,16 @@ async fn test_driver_lossy_seeds_break_no_rule() {
                 break;
             }
         }
+
+        if failure.is_none() {
+            cluster.heal().await;
+            failure = cluster.settle().await.err();
+        }
+        if failure.is_none() {
+            failure = cluster.check_acked().await.err();
+        }
+
+        acked += cluster.acked_count();
         // A node that panicked also fails to stop: report the step that saw the panic, once.
         let stopped = cluster.stop().await;
         if let Some(e) = failure.or(stopped.err()) {
@@ -231,6 +250,8 @@ async fn test_driver_lossy_seeds_break_no_rule() {
             failures.join("\n")
         );
     }
+    // With no acknowledged write, `check_acked` has nothing to check and passes on any run.
+    assert!(acked > 0, "no write was acknowledged on seeds {seeds:?}");
 }
 
 /// Catches: a panic in a task that the run does not notice. A node's Raft loop runs in a spawned
@@ -249,4 +270,146 @@ async fn test_driver_step_after_a_task_panics_reports_it() {
     assert!(e.starts_with("step 2: "), "{e}");
     assert!(e.contains("injected panic"), "{e}");
     assert_eq!(next, Ok(()), "a panic is reported once");
+}
+
+/// Catches: a client timeout that the seed does not decide, one outside 10 to 2000 ms, or one tied
+/// to the loss rate. Both come from the seed: drawn from the same stream they rise and fall
+/// together, and a seed with a high loss rate and a short timeout never runs.
+#[tokio::test(start_paused = true)]
+async fn test_driver_client_timeout_from_seed_is_independent_of_loss_rate() {
+    let mut by_loss = Vec::new();
+    for seed in 1..=20 {
+        let first =
+            SimCluster::start(seed, 3, 0.0, cluster_dir(&format!("timeout-{seed}-a"))).await;
+        let second =
+            SimCluster::start(seed, 3, 0.0, cluster_dir(&format!("timeout-{seed}-b"))).await;
+        let timeout = first.client_timeout();
+        let again = second.client_timeout();
+        stop(first).await;
+        stop(second).await;
+
+        assert_eq!(
+            timeout, again,
+            "seed {seed}: the same seed drew two timeouts"
+        );
+        assert!(
+            (10..=2000).contains(&timeout.as_millis()),
+            "seed {seed}: {timeout:?}"
+        );
+        by_loss.push((loss_rate(seed), timeout));
+    }
+    by_loss.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(
+        by_loss.windows(2).any(|w| w[1].1 < w[0].1),
+        "the timeout rises with the loss rate on every seed: {by_loss:?}"
+    );
+}
+
+/// Catches: a `check_acked` that does not read what the nodes applied, and so passes whatever
+/// they hold. After a clean run, node 1 applies every write it holds a second time, at new
+/// indexes; every acknowledged write is then on node 1 twice and must be reported.
+#[tokio::test(start_paused = true)]
+async fn test_driver_check_acked_reports_a_write_applied_twice() {
+    use bytes::Bytes;
+    use d_engine_core::ApplyEntry;
+    use d_engine_core::Command;
+    use d_engine_core::StateMachine;
+
+    let mut cluster = SimCluster::start(42, 3, 0.0, cluster_dir("acked-twice")).await;
+    for _ in 0..5_000 {
+        step(&mut cluster).await;
+    }
+    cluster.heal().await;
+    cluster.settle().await.unwrap();
+    cluster.check_acked().await.unwrap();
+
+    let sm = cluster.state_machine(1);
+    let last = sm.last_applied();
+    let again: Vec<ApplyEntry> = (last.index + 1..)
+        .zip(sm.positions().into_values())
+        .map(|(index, key)| ApplyEntry {
+            index,
+            term: last.term,
+            command: Command::Insert {
+                key,
+                value: Bytes::from_static(b"again"),
+            },
+        })
+        .collect();
+    assert!(!again.is_empty(), "seed 42 applied no write");
+    sm.apply_chunk(&again).await.unwrap();
+
+    let result = cluster.check_acked().await;
+    stop(cluster).await;
+    let err = result.expect_err("a write applied twice is reported");
+    assert!(err.contains("applied 2 times on node 1"), "{err}");
+}
+
+/// Catches: `settle` returning on a step that only checked newly committed entries, so a
+/// committed entry that lost its quorum near the end is never rechecked. Each run stops its
+/// faults off a full-check step, so `settle` has to walk on to the next one.
+#[tokio::test(start_paused = true)]
+async fn test_driver_settle_ends_on_a_full_check_step() {
+    for seed in REPLAY_SEEDS {
+        let mut cluster = SimCluster::start(
+            seed,
+            3,
+            loss_rate(seed),
+            cluster_dir(&format!("settle-{seed}")),
+        )
+        .await;
+        for _ in 0..1_050 {
+            step(&mut cluster).await;
+        }
+        cluster.heal().await;
+        cluster.settle().await.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        let steps = cluster.trace().len() as u64;
+        stop(cluster).await;
+        assert_eq!(
+            steps % FULL_CHECK_EVERY,
+            0,
+            "seed {seed}: settle ended at step {steps}"
+        );
+    }
+}
+
+/// Catches: a `check_acked` that checks where each write is but not the value it holds. After a
+/// clean run, node 2 overwrites one acknowledged write with another value, in place, as a bug
+/// that corrupts data would; the check must report the value.
+#[tokio::test(start_paused = true)]
+async fn test_driver_check_acked_reports_a_changed_value() {
+    use bytes::Bytes;
+    use d_engine_core::ApplyEntry;
+    use d_engine_core::BatchOp;
+    use d_engine_core::Command;
+    use d_engine_core::StateMachine;
+
+    let mut cluster = SimCluster::start(42, 3, 0.0, cluster_dir("changed-value")).await;
+    for _ in 0..5_000 {
+        step(&mut cluster).await;
+    }
+    cluster.heal().await;
+    cluster.settle().await.unwrap();
+    cluster.check_acked().await.unwrap();
+
+    let sm = cluster.state_machine(2);
+    let last = sm.last_applied();
+    let key = sm.positions().into_values().next().expect("seed 42 applied a write");
+    // A batch insert changes the value without recording a new position for the key.
+    let change = ApplyEntry {
+        index: last.index + 1,
+        term: last.term,
+        command: Command::Batch {
+            ops: vec![BatchOp::Insert {
+                key,
+                value: Bytes::from_static(b"changed"),
+            }],
+        },
+    };
+    sm.apply_chunk(&[change]).await.unwrap();
+
+    let result = cluster.check_acked().await;
+    stop(cluster).await;
+    let err = result.expect_err("a changed value is reported");
+    assert!(err.contains(r#"node 2 holds Some(b"changed")"#), "{err}");
 }

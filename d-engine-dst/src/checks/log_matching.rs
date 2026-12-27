@@ -42,7 +42,8 @@ impl Check for LogMatching {
                 // Both logs start at index 1 while snapshots are out of scope, so `zip` pairs
                 // entries at the same index. Pass 1: the highest index where the terms agree.
                 let mut last = None;
-                for (x, y) in a.log.iter().zip(b.log.iter()) {
+
+                for (x, y) in a.log_views().zip(b.log_views()) {
                     if x.term == y.term {
                         last = Some(x.index);
                     }
@@ -51,7 +52,7 @@ impl Check for LogMatching {
                 // Pass 2: entries 1..=l must be identical. Index `l` is the `l`-th entry.
                 if let Some(l) = last {
                     let len = l as usize;
-                    for (x, y) in a.log.iter().take(len).zip(b.log.iter().take(len)) {
+                    for (x, y) in a.log_views().take(len).zip(b.log_views().take(len)) {
                         if x != y {
                             return Err(format!(
                                 "step {}: nodes {} and {} agree on the term at index {}, but differ at index {}: (term {}, digest {}) vs (term {}, digest {})",

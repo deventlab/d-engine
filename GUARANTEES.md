@@ -15,8 +15,9 @@ Applies to d-engine v0.3.0, tested on commit `b9d7acca`.
 - Evidence names a scenario from [jepsen/README.md](jepsen/README.md#scenarios).
 - **DST** says whether the deterministic simulation
   ([d-engine-dst/README.md](d-engine-dst/README.md)) backs the promise yet, and which
-  ticket will make it. Today it checks Raft's own rules at every step, but runs no
-  client, so it backs no promise yet.
+  ticket will make it. Today it sends client writes under message loss and checks that
+  every acknowledged write survives. It has no crashes or power loss yet, so it backs
+  C-1 only in part, and no other promise.
 - A negative control runs a deliberately broken build that the test must catch,
   which shows the test can fail. C-1 and C-6 have one; the others will get theirs
   once failpoints can break d-engine at chosen points (#492).
@@ -25,7 +26,7 @@ Applies to d-engine v0.3.0, tested on commit `b9d7acca`.
 
 | ID | Promise | Status | DST | Tickets |
 | --- | --- | --- | --- | --- |
-| C-1 | Acknowledged writes are never lost | Verified | Not yet, [#485](https://github.com/deventlab/d-engine/issues/485) | |
+| C-1 | Acknowledged writes are never lost | Verified | In part: message loss only, no crashes or power loss yet, [#485](https://github.com/deventlab/d-engine/issues/485) | |
 | C-2 | Reads and writes are linearizable (the default read policy) | Verified | Not yet, [#485](https://github.com/deventlab/d-engine/issues/485) | |
 | C-3 | Lease reads are linearizable | Known issue | Not yet, [#485](https://github.com/deventlab/d-engine/issues/485), [#505](https://github.com/deventlab/d-engine/issues/505) | [#405](https://github.com/deventlab/d-engine/issues/405) |
 | C-4 | Eventually consistent reads only return committed data | Not yet verified | Not yet, [#485](https://github.com/deventlab/d-engine/issues/485) | [#501](https://github.com/deventlab/d-engine/issues/501) |
@@ -55,6 +56,8 @@ Applies to d-engine v0.3.0, tested on commit `b9d7acca`.
   `durability-no-fsync` runs the same test with a Raft log sync that does nothing
   and every node losing power at once, and must fail: the RPO check finds the
   acknowledged writes missing, which shows the test can catch a lost write.
+  The deterministic simulation checks every acknowledged write on every node at the
+  end of each run, with message loss only.
 - **Limits**: a write that timed out or failed may or may not have been applied;
   the client cannot tell.
 

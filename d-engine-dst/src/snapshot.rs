@@ -8,11 +8,14 @@
 
 use std::hash::Hash;
 use std::hash::Hasher;
+use std::sync::Arc;
 
 use d_engine_proto::common::Entry;
 
+use crate::storage::StoredEntry;
+
 /// The whole cluster at one moment between two steps.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ClusterSnapshot {
     /// Step number in this run, for error messages.
     pub step: u64,
@@ -21,7 +24,7 @@ pub struct ClusterSnapshot {
 }
 
 /// One node as the checkers see it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NodeView {
     pub node_id: u32,
     /// Starts at 0 and goes up by one each time the node restarts after a power loss.
@@ -33,19 +36,62 @@ pub struct NodeView {
     pub current_term: u64,
     /// The node this node voted for in `current_term`, if any. Check 6.
     pub voted_for: Option<u32>,
-    /// The node's log as the engine sees it now, including writes not yet fsynced, sorted by
-    /// index and starting at index 1. Checks 2, 3, 4, 10 and 11.
-    pub log: Vec<LogEntryView>,
+    /// The node's log as the engine sees it now, including writes not yet fsynced, keyed by
+    /// index. Shared with the storage, not copied. Checks 2, 3, 4, 10 and 11.
+    pub log: Arc<Vec<StoredEntry>>,
     /// The log that would survive a power loss right now: only what the storage has fsynced.
     /// It can differ from `log` in content, not only in length, because a truncate is not durable
     /// until the next fsync. Check 1.
-    pub durable_log: Vec<LogEntryView>,
+    pub durable_log: Arc<Vec<StoredEntry>>,
     /// Highest index this node knows is committed. Read by checks 1, 2, 4, 9 and 11.
     pub commit_index: u64,
     /// Highest index this node's state machine has applied. Read by checks 7, 8 and 11.
     pub applied_index: u64,
     /// Digest of the state machine data. Checks 7 and 8.
     pub sm_digest: u64,
+}
+
+impl NodeView {
+    /// The log's entries as the checks see them, in index order.
+    pub fn log_views(&self) -> impl Iterator<Item = &LogEntryView> {
+        self.log.iter().map(|stored| &stored.view)
+    }
+    /// The entries with index in `(after, up_to]`, in index order.
+    pub fn log_views_between(
+        &self,
+        after: u64,
+        up_to: u64,
+    ) -> impl Iterator<Item = &LogEntryView> {
+        let start = self.log.partition_point(|stored| stored.view.index <= after);
+        self.log[start..]
+            .iter()
+            .take_while(move |stored| stored.view.index <= up_to)
+            .map(|stored| &stored.view)
+    }
+    /// The entry at `index` in `log`, if the node holds it.
+    pub fn log_view_at(
+        &self,
+        index: u64,
+    ) -> Option<&LogEntryView> {
+        view_at(&self.log, index)
+    }
+
+    /// The entry at `index` in `durable_log`, if it is fsynced.
+    pub fn durable_view_at(
+        &self,
+        index: u64,
+    ) -> Option<&LogEntryView> {
+        view_at(&self.durable_log, index)
+    }
+}
+
+/// The entry at `index` in a log sorted by index.
+fn view_at(
+    log: &[StoredEntry],
+    index: u64,
+) -> Option<&LogEntryView> {
+    let at = log.binary_search_by_key(&index, |stored| stored.view.index).ok()?;
+    Some(&log[at].view)
 }
 
 /// One log entry.

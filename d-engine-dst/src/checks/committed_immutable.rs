@@ -22,13 +22,16 @@
 
 use std::collections::HashMap;
 
-use crate::check::Check;
+use crate::check::{Check, FULL_CHECK_EVERY};
 use crate::snapshot::{ClusterSnapshot, LogEntryView};
 
 /// Needs memory: what each index looked like when it was first committed.
 #[derive(Default)]
 pub struct CommittedImmutable {
+    /// Index -> the entry as it was first seen committed.
     committed_entries: HashMap<u64, LogEntryView>,
+    /// Node id -> the commit index up to which this check has recorded entries.
+    last_commit: HashMap<u32, u64>,
 }
 
 impl Check for CommittedImmutable {
@@ -43,14 +46,25 @@ impl Check for CommittedImmutable {
         // Pass 1: record newly committed indexes from every node before comparing anything, so
         // the order of nodes in the snapshot does not matter.
         for node in &snapshot.nodes {
-            for entry in node.log.iter().filter(|e| e.index <= node.commit_index) {
+            let last_commit = *self.last_commit.get(&node.node_id).unwrap_or(&0);
+            for entry in node.log_views_between(last_commit, node.commit_index) {
                 self.committed_entries.entry(entry.index).or_insert_with(|| entry.clone());
             }
         }
-        // Pass 2: compare each node's entries at or below its own commit index. Above it, a stale
-        // entry from a crashed leader is legal.
+
+        // Pass 2: compare each node's newly committed entries, or all of them every
+        // `FULL_CHECK_EVERY` steps. Above its commit index, a stale entry from a crashed
+        // leader is legal.
+        let full = snapshot.step % FULL_CHECK_EVERY == 0;
+
         for node in &snapshot.nodes {
-            for entry in node.log.iter().filter(|e| e.index <= node.commit_index) {
+            let last_commit = if full {
+                0
+            } else {
+                *self.last_commit.get(&node.node_id).unwrap_or(&0)
+            };
+
+            for entry in node.log_views_between(last_commit, node.commit_index) {
                 if let Some(committed) = self.committed_entries.get(&entry.index)
                     && committed != entry
                 {
@@ -66,6 +80,9 @@ impl Check for CommittedImmutable {
                     ));
                 }
             }
+        }
+        for node in &snapshot.nodes {
+            self.last_commit.insert(node.node_id, node.commit_index);
         }
 
         Ok(())

@@ -34,6 +34,12 @@ const SNAPSHOT_FILE: &str = "snapshot";
 #[derive(Debug, Clone, Default)]
 struct SmInner {
     data: BTreeMap<Bytes, Bytes>,
+    /// Digest of `data`, updated whenever `data` changes.
+    data_digest: u64,
+
+    /// Log index -> Key. Only `Insert` is recorded: the driver sends nothing else.
+    positions: BTreeMap<u64, Bytes>,
+
     last_applied: LogId,
 }
 
@@ -84,7 +90,12 @@ impl MemStateMachine {
     /// A digest of the applied data, for comparing nodes at the same applied index. Keys and
     /// values are hashed with their lengths, so ("ab", "c") and ("a", "bc") differ.
     pub fn digest(&self) -> u64 {
-        digest_of(&self.state.lock().unwrap().live.data)
+        self.state.lock().unwrap().live.data_digest
+    }
+
+    /// Log index -> key of every `Insert` this node has applied.
+    pub fn positions(&self) -> BTreeMap<u64, Bytes> {
+        self.state.lock().unwrap().live.positions.clone()
     }
 
     /// The applied index and the [`Self::digest`] of the data, read under one lock. The engine
@@ -92,7 +103,7 @@ impl MemStateMachine {
     /// and pair an index with data from another moment.
     pub fn applied_and_digest(&self) -> (u64, u64) {
         let state = self.state.lock().unwrap();
-        (state.live.last_applied.index, digest_of(&state.live.data))
+        (state.live.last_applied.index, state.live.data_digest)
     }
 }
 
@@ -189,6 +200,8 @@ impl StateMachine for MemStateMachine {
                 Command::Noop => true,
                 Command::Insert { key, value } => {
                     live.data.insert(key.clone(), value.clone());
+                    let again = live.positions.insert(entry.index, key.clone());
+                    assert!(again.is_none(), "index {} applied twice", entry.index);
                     true
                 }
                 Command::Delete { key } => {
@@ -229,6 +242,7 @@ impl StateMachine for MemStateMachine {
                 index: entry.index,
             };
         }
+        live.data_digest = digest_of(&live.data);
         Ok(results)
     }
 
@@ -248,8 +262,11 @@ impl StateMachine for MemStateMachine {
             .ok_or_else(|| io::Error::other("snapshot metadata has no last_included"))?;
         // Read and decode before taking the lock: reads go on meanwhile and see the old state.
         let data = decode(Bytes::from(std::fs::read(snapshot_file(&snapshot_path))?))?;
+        let data_digest = digest_of(&data);
         let installed = SmInner {
             data,
+            data_digest,
+            positions: BTreeMap::new(),
             last_applied: position,
         };
 

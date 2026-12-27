@@ -1,5 +1,9 @@
-//! The driver loop: one seed, one run. Each step acts on one network message, or on none when
-//! the network is idle; then simulated time moves by one tick, so a timer can fire.
+//! The driver loop: one seed, one run. Each step either has a client send a write, or acts on
+//! one network message, or on none when the network is idle; then simulated time moves by one
+//! tick, so a timer can fire.
+//!
+//! Clients reach a node directly, not through the simulated network, so their requests and
+//! replies are never lost.
 //!
 //! Every node runs on an in-memory storage engine and state machine; the driver keeps a handle
 //! to each, so it can read what a node has written and applied.
@@ -9,27 +13,39 @@
 //!
 //! Not here yet:
 //! - Faults other than message loss: crashes, power loss, partitions.
+//! - Loss between a client and a node.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
+use d_engine_core::ClientApiError;
+use d_engine_core::ClientApiResult;
 use d_engine_core::RaftNodeConfig;
 use d_engine_core::RaftProbe;
+use d_engine_core::StateMachine;
 use d_engine_proto::common::NodeRole;
 use d_engine_proto::common::NodeStatus;
 use d_engine_proto::server::cluster::NodeMeta;
 use d_engine_server::EmbeddedEngine;
 use d_engine_server::LeaderInfo;
+use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use tokio::sync::mpsc;
 
+use crate::acked_writes::check_acked_writes;
 use crate::all_checks::AllChecks;
+use crate::check::FULL_CHECK_EVERY;
+use crate::client::Reply;
+use crate::client::SimClient;
+use crate::client::SimClients;
 use crate::network::MessageInfo;
 use crate::network::SimNetwork;
 use crate::panics;
 use crate::snapshot::ClusterSnapshot;
-use crate::snapshot::LogEntryView;
 use crate::snapshot::NodeView;
 use crate::state_machine::MemStateMachine;
 use crate::storage::MemStorageEngine;
@@ -44,11 +60,30 @@ use crate::storage::MemStorageEngine;
 /// the machine is.
 const STEP_TICK: Duration = Duration::from_millis(1);
 
+/// The range each seed draws its client timeout from, in milliseconds. The short end times out
+/// before a write can commit, so many writes end with an unknown outcome; the long end outlasts
+/// a whole leader change, so a write can wait through one.
+const CLIENT_TIMEOUT_MS: std::ops::RangeInclusive<u64> = 10..=2000;
+/// The range each seed draws its write chance from: how likely a step is to have a client send
+/// a write. At the low end a run of 20,000 steps tries about 200 writes against a mostly idle
+/// leader; at the high end every client is nearly always busy. A step that draws a write while
+/// every client is busy delivers a message instead, so writes never crowd messages out.
+const WRITE_CHANCE: std::ops::RangeInclusive<f64> = 0.01..=0.5;
+/// The range each seed draws its number of clients from. Each client has at most one write in
+/// flight, so this is also the most writes in flight at once.
+const CLIENTS: std::ops::RangeInclusive<u32> = 1..=10;
+/// Most steps `settle` takes after `heal` before it reports the cluster as not caught up.
+const STEPS_HEAL: usize = 5_000;
+// `settle` walks on to the next full-check step, so it needs more steps than one interval.
+const _: () = assert!(FULL_CHECK_EVERY < STEPS_HEAL as u64);
+
 /// What one step did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     /// A message was delivered or lost.
     Message(MessageInfo),
+    /// A client sent write `number` to node `node`.
+    Write { number: u64, node: u32 },
     /// Nothing was pending.
     Idle,
 }
@@ -87,8 +122,8 @@ impl SimNode {
             is_leader: self.probe.is_leader(),
             current_term,
             voted_for,
-            log: storage.log.values().map(LogEntryView::from).collect(),
-            durable_log: storage.durable_log.values().map(LogEntryView::from).collect(),
+            log: storage.log,
+            durable_log: storage.durable_log,
             commit_index: self.probe.commit_index(),
             applied_index,
             sm_digest,
@@ -103,11 +138,22 @@ pub struct SimCluster {
     /// Root of every node's data directory; removed by [`Self::stop`].
     dir: PathBuf,
     rng: ChaCha8Rng,
+    /// How long a client write waits for its result, drawn from the seed.
+    client_timeout: Duration,
+    /// How likely each step is to send a client write rather than deliver a message, drawn from
+    /// the seed.
+    write_chance: f64,
     trace: Vec<Step>,
     checker: AllChecks,
     /// How many panics in the process [`step`](Self::step) has already reported or that came
     /// before this cluster started.
     panics_seen: usize,
+    /// The clients and their shared book of write numbers and results.
+    clients: SimClients,
+    /// Where each background write drops its number and its result.
+    results_tx: mpsc::UnboundedSender<(u64, ClientApiResult<()>)>,
+    /// Where each step picks up the results that came in.
+    results_rx: mpsc::UnboundedReceiver<(u64, ClientApiResult<()>)>,
 }
 
 impl SimCluster {
@@ -130,6 +176,13 @@ impl SimCluster {
         assert!(!dir.exists(), "{} already exists", dir.display());
         panics::record();
         let panics_seen = panics::count();
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        // The tests draw the loss rate from a generator seeded the same way: a stream of its own
+        // keeps every choice in the run independent of the loss rate.
+        rng.set_stream(1);
+        let client_timeout = Duration::from_millis(rng.random_range(CLIENT_TIMEOUT_MS));
+        let write_chance = rng.random_range(WRITE_CHANCE);
+
         let net = SimNetwork::with_loss_rate(loss_rate);
         let mut nodes = Vec::new();
         for id in 1..=voters {
@@ -142,7 +195,7 @@ impl SimCluster {
                 state_machine.clone(),
                 net.transport(id),
                 seed,
-                node_config(id, voters),
+                node_config(id, voters, client_timeout),
             )
             .await
             .expect("start node");
@@ -154,14 +207,27 @@ impl SimCluster {
                 probe,
             });
         }
+
+        let n = rng.random_range(CLIENTS);
+        let node_ids: Vec<u32> = (1..=voters).collect();
+        let clients = (1..=n)
+            .map(|_| SimClient::new(node_ids.clone(), rng.random_range(0..node_ids.len())))
+            .collect();
+        let (results_tx, results_rx) = mpsc::unbounded_channel();
+
         Self {
             net,
             nodes,
             dir,
-            rng: ChaCha8Rng::seed_from_u64(seed),
+            rng,
+            client_timeout,
+            write_chance,
             trace: Vec::new(),
             checker: AllChecks::new(),
             panics_seen,
+            clients: SimClients::new(clients),
+            results_tx,
+            results_rx,
         }
     }
 
@@ -172,11 +238,51 @@ impl SimCluster {
     /// The step number and every panic since the last step, on any thread; or else every rule
     /// the cluster now breaks.
     pub async fn step(&mut self) -> Result<(), String> {
-        let step = match self.net.deliver_next(&mut self.rng).await {
-            Some(message) => Step::Message(message),
-            None => Step::Idle,
+        // The seed picks what this step does: a client write, or a message. A write drawn while
+        // every client is busy becomes a message.
+        let write = if self.rng.random_bool(self.write_chance) {
+            self.clients.send(&mut self.rng)
+        } else {
+            None
         };
+
+        let step = match write {
+            Some((number, node, value)) => {
+                // `put` returns once the write commits, which takes the messages later steps
+                // deliver: waiting here would stall the run until the write times out. So the
+                // write waits in the background, and a later step picks up its result.
+                let client = self.nodes[node as usize - 1].engine.client();
+                let results = self.results_tx.clone();
+                tokio::spawn(async move {
+                    // The number is the key: no write overwrites another, so every write stays
+                    // in the state machine.
+                    let result = client.put(number.to_be_bytes(), value).await;
+                    // Fails only once the cluster is dropped, when no one reads results.
+                    let _ = results.send((number, result));
+                });
+                Step::Write { number, node }
+            }
+            None => match self.net.deliver_next(&mut self.rng).await {
+                Some(message) => Step::Message(message),
+                None => Step::Idle,
+            },
+        };
+
         tokio::time::sleep(STEP_TICK).await;
+
+        while let Ok((number, result)) = self.results_rx.try_recv() {
+            let reply = match result {
+                Ok(_) => Reply::Success,
+                Err(ClientApiError::Network {
+                    leader_hint: Some(hint),
+                    ..
+                }) => Reply::Failed {
+                    leader: Some(hint.leader_id),
+                },
+                Err(_) => Reply::Failed { leader: None },
+            };
+            self.clients.finish(number, reply);
+        }
 
         self.trace.push(step);
 
@@ -189,6 +295,11 @@ impl SimCluster {
 
         // Every check starts its error with the step number, so it is not added here.
         self.checker.check(&self.snapshot())
+    }
+
+    /// How long a client write waits for its result, drawn from the seed.
+    pub fn client_timeout(&self) -> Duration {
+        self.client_timeout
     }
 
     /// Every step run so far, in order.
@@ -244,11 +355,79 @@ impl SimCluster {
             Err(errors.join("\n"))
         }
     }
+
+    /// Stops the faults: from now on no message is lost and no client sends a new write. Writes
+    /// already sent still finish, so their results reach the clients.
+    pub async fn heal(&mut self) {
+        self.net.set_loss_rate(0.0);
+        self.write_chance = 0.0;
+    }
+
+    pub async fn settle(&mut self) -> Result<(), String> {
+        for _ in 0..STEPS_HEAL {
+            self.step().await?;
+            if !self.clients.all_done() {
+                continue;
+            }
+            let snapshot = self.snapshot();
+            let leaders: Vec<_> = snapshot.nodes.iter().filter(|n| n.is_leader).collect();
+            if leaders.len() != 1 {
+                continue;
+            }
+            let commit_index = leaders[0].commit_index;
+
+            if snapshot.nodes.iter().filter(|n| n.applied_index == commit_index).count()
+                == snapshot.nodes.len()
+                && snapshot.step % FULL_CHECK_EVERY == 0
+            {
+                return Ok(());
+            }
+        }
+        let snapshot = self.snapshot();
+        Err(format!(
+            "not caught up after {STEPS_HEAL} steps: all writes done {}, leaders {:?}, \
+                     (node, commit, applied) {:?}",
+            self.clients.all_done(),
+            snapshot
+                .nodes
+                .iter()
+                .filter(|n| n.is_leader)
+                .map(|n| n.node_id)
+                .collect::<Vec<_>>(),
+            snapshot
+                .nodes
+                .iter()
+                .map(|n| (n.node_id, n.commit_index, n.applied_index))
+                .collect::<Vec<_>>(),
+        ))
+    }
+
+    /// # Errors
+    /// Every acknowledged write that is missing, duplicated or misplaced on some node.
+    pub async fn check_acked(&self) -> Result<(), String> {
+        let mut applied = BTreeMap::new();
+        for (id, node) in (1..).zip(&self.nodes) {
+            // Log index -> (write number, the value this node holds for it).
+            let mut writes = BTreeMap::new();
+            for (index, key) in node.state_machine.positions() {
+                let value = node.state_machine.get(&key).expect("the fake never fails");
+                writes.insert(index, (write_number(&key), value));
+            }
+            applied.insert(id, writes);
+        }
+        check_acked_writes(self.clients.acked(), &applied)
+    }
+
+    /// How many writes the clients have seen acknowledged.
+    pub fn acked_count(&self) -> usize {
+        self.clients.acked().len()
+    }
 }
 
 fn node_config(
     id: u32,
     voters: u32,
+    client_timeout: Duration,
 ) -> RaftNodeConfig {
     let mut config = RaftNodeConfig::new().expect("default config loads");
     config.cluster.node_id = id;
@@ -262,5 +441,16 @@ fn node_config(
         })
         .collect();
     config.raft.snapshot.enable = false;
+    config.raft.general_raft_timeout_duration_in_ms = client_timeout.as_millis() as u64;
     config
+}
+
+/// The write number the driver puts in every key: 8 bytes, big-endian.
+///
+/// # Panics
+/// If the key is not 8 bytes: only the driver writes to this state machine, and it never sends
+/// such a key.
+fn write_number(key: &Bytes) -> u64 {
+    let bytes: [u8; 8] = key[..].try_into().expect("the driver writes 8-byte keys");
+    u64::from_be_bytes(bytes)
 }

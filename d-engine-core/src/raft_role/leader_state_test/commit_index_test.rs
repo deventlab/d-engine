@@ -18,7 +18,6 @@ use d_engine_proto::server::cluster::NodeMeta;
 use d_engine_proto::server::replication::AppendEntriesResponse;
 use d_engine_proto::server::replication::SuccessResult;
 use d_engine_proto::server::replication::append_entries_response;
-use rand::distr::SampleString;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
 
@@ -65,7 +64,6 @@ fn write_request() -> (
 ) {
     let (tx, rx) = oneshot::channel();
     let req = RaftRequestWithSignal {
-        id: rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 21),
         payloads: vec![EntryPayload::command(Bytes::from_static(b"cmd"))],
         senders: vec![tx],
         wait_for_apply_event: false,
