@@ -29,7 +29,6 @@ use tracing::trace;
 use super::SnapshotAssembler;
 use super::SnapshotContext;
 use super::SnapshotPolicy;
-use super::StateMachineHandler;
 #[cfg(feature = "watch")]
 use crate::ApplyEntry;
 #[cfg(feature = "watch")]
@@ -46,6 +45,7 @@ use crate::SnapshotConfig;
 use crate::SnapshotError;
 use crate::SnapshotPathManager;
 use crate::StateMachine;
+use crate::StateMachineHandler;
 use crate::StorageError;
 use crate::TypeConfig;
 use crate::alias::SMOF;
@@ -54,10 +54,10 @@ use crate::client::KvEntry;
 use crate::file_io::validate_checksum;
 use crate::file_io::validate_compressed_format;
 use crate::scoped_timer::ScopedTimer;
+use crate::snapshot::archive;
+use crate::snapshot::archive::UnpackLimits;
+use crate::snapshot::store::SnapshotCatalog;
 use crate::state_machine_handler::applied_state::AppliedState;
-use crate::state_machine_handler::snapshot_catalog::SnapshotCatalog;
-use crate::utils::snapshot_archive;
-use crate::utils::snapshot_archive::UnpackLimits;
 
 /// Unified snapshot metadata with precomputed values
 #[derive(Debug, Clone)]
@@ -642,7 +642,7 @@ where
     ) -> Result<()> {
         let source_dir = source_dir.to_path_buf();
         let dest_path = dest_path.to_path_buf();
-        tokio::task::spawn_blocking(move || snapshot_archive::pack(&source_dir, &dest_path))
+        tokio::task::spawn_blocking(move || archive::pack(&source_dir, &dest_path))
             .await
             .map_err(|e| {
                 SnapshotError::OperationFailed(format!("Snapshot packing task failed: {e}"))
@@ -660,13 +660,11 @@ where
 
         let compressed_path = compressed_path.to_path_buf();
         let target_dir = target_dir.to_path_buf();
-        tokio::task::spawn_blocking(move || {
-            snapshot_archive::unpack(&compressed_path, &target_dir, &limits)
-        })
-        .await
-        .map_err(|e| {
-            SnapshotError::OperationFailed(format!("Snapshot unpacking task failed: {e}"))
-        })?
+        tokio::task::spawn_blocking(move || archive::unpack(&compressed_path, &target_dir, &limits))
+            .await
+            .map_err(|e| {
+                SnapshotError::OperationFailed(format!("Snapshot unpacking task failed: {e}"))
+            })?
     }
 
     /// Shared by `prepare_snapshot_stream`'s first-chunk handling and its remaining-chunk
@@ -755,7 +753,7 @@ pub fn new_reader_writer_pair<T: TypeConfig>(
     prev_kv_watcher_count: Arc<std::sync::atomic::AtomicUsize>,
 ) -> (
     DefaultStateMachineHandler<T>,
-    super::DefaultStateMachineWriter<T>,
+    crate::DefaultStateMachineWriter<T>,
 ) {
     let (applied, applied_notify_rx) = AppliedState::new(last_applied_index);
     let path_mgr = Arc::new(SnapshotPathManager::new(
@@ -775,7 +773,7 @@ pub fn new_reader_writer_pair<T: TypeConfig>(
         snapshot_config,
         snapshot_in_progress: AtomicBool::new(false),
     };
-    let writer = super::DefaultStateMachineWriter::new(
+    let writer = crate::DefaultStateMachineWriter::new(
         node_id,
         state_machine,
         applied,

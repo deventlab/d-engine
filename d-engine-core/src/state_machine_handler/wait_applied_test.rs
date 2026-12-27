@@ -2,11 +2,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
-use super::DefaultStateMachineHandler;
-use super::StateMachineHandler;
+use crate::DefaultStateMachineHandler;
 use crate::MockSnapshotPolicy;
 use crate::MockStateMachine;
 use crate::MockTypeConfig;
+use crate::StateMachineHandler;
 use crate::test_utils::snapshot_config;
 
 /// Helper function to create a test handler with specific last_applied value

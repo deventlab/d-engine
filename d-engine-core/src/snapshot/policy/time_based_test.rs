@@ -6,8 +6,8 @@ use tokio::time;
 use tracing_test::traced_test;
 
 use super::*;
-use crate::state_machine_handler::snapshot_policy::SnapshotContext;
-use crate::state_machine_handler::snapshot_policy::SnapshotPolicy;
+use crate::snapshot::SnapshotContext;
+use crate::snapshot::SnapshotPolicy;
 
 #[tokio::test]
 #[traced_test]

@@ -33,16 +33,16 @@ use tokio::sync::mpsc;
 use tracing::debug;
 use tracing_test::traced_test;
 
-use super::DefaultStateMachineHandler;
-use super::DefaultStateMachineWriter;
-use super::StateMachineHandler;
-use super::StateMachineWriterOps;
-#[cfg(feature = "watch")]
-use super::broadcast_watch_events;
-use super::new_reader_writer_pair;
+use crate::DefaultStateMachineHandler;
+use crate::DefaultStateMachineWriter;
 use crate::MockSnapshotPolicy;
 use crate::MockStateMachine;
 use crate::MockTypeConfig;
+use crate::StateMachineHandler;
+use crate::StateMachineWriterOps;
+use crate::new_reader_writer_pair;
+#[cfg(feature = "watch")]
+use crate::snapshot::transfer::broadcast_watch_events;
 use crate::test_utils::create_test_compressed_snapshot;
 use crate::test_utils::snapshot_config;
 
@@ -433,11 +433,11 @@ mod apply_chunk_wakes_wait_applied_test {
     use d_engine_proto::common::Entry;
     use d_engine_proto::common::EntryPayload;
 
-    use super::StateMachineHandler;
-    use super::StateMachineWriterOps;
     use crate::MockSnapshotPolicy;
     use crate::MockStateMachine;
     use crate::MockTypeConfig;
+    use crate::StateMachineHandler;
+    use crate::StateMachineWriterOps;
     use crate::test_utils::snapshot_config;
 
     fn noop_entry(index: u64) -> Entry {

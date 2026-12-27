@@ -64,6 +64,7 @@ mod raft;
 mod raft_context;
 mod raft_role;
 mod replication;
+mod snapshot;
 mod state_machine_handler;
 mod timer;
 mod type_config;
@@ -106,9 +107,10 @@ pub use raft_context::*;
 pub use raft_role::*;
 #[doc(hidden)]
 pub use replication::*;
-pub use state_machine_handler::SnapshotPolicy;
-pub use state_machine_handler::StateMachineHandler;
+pub use snapshot::SnapshotPolicy;
 #[doc(hidden)]
+pub use snapshot::*;
+pub use state_machine_handler::StateMachineHandler;
 pub use state_machine_handler::*;
 pub use storage::*;
 pub(crate) use timer::*;

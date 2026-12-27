@@ -25,8 +25,8 @@ use crate::convert::classify_error;
 use crate::decode_entries;
 use crate::file_io::compute_checksum_from_folder_path;
 use crate::scoped_timer::ScopedTimer;
+use crate::snapshot::store::SnapshotCatalog;
 use crate::state_machine_handler::applied_state::AppliedState;
-use crate::state_machine_handler::snapshot_catalog::SnapshotCatalog;
 
 /// The only type allowed to run destructive state-machine mutations — held exclusively
 /// by `StateMachineWorker`. Shares `state_machine`/`applied` with its paired
@@ -112,7 +112,7 @@ impl<T: TypeConfig> StateMachineWriterOps<T> for DefaultStateMachineWriter<T> {
         let prev_values: Option<Vec<Option<bytes::Bytes>>> = if self.watch_event_tx.is_some()
             && self.prev_kv_watcher_count.load(std::sync::atomic::Ordering::Relaxed) > 0
         {
-            Some(super::default_state_machine_handler::read_prev_values(
+            Some(crate::snapshot::transfer::read_prev_values(
                 &*sm,
                 &apply_entries,
             ))
@@ -133,7 +133,7 @@ impl<T: TypeConfig> StateMachineWriterOps<T> for DefaultStateMachineWriter<T> {
         if let Ok(ref results) = apply_result
             && let Some(ref tx) = self.watch_event_tx
         {
-            super::default_state_machine_handler::broadcast_watch_events(
+            crate::snapshot::transfer::broadcast_watch_events(
                 &apply_entries,
                 results,
                 tx,

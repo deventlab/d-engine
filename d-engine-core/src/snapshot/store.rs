@@ -259,5 +259,5 @@ fn write_record(
 }
 
 #[cfg(test)]
-#[path = "snapshot_catalog_test.rs"]
+#[path = "store_test.rs"]
 mod tests;

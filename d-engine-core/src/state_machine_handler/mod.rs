@@ -31,30 +31,19 @@
 //!   - Atomic visibility guarantees
 //!   - Linearizable read optimizations
 
-mod applied_state;
+pub(crate) mod applied_state;
 mod command;
-mod default_state_machine_handler;
-mod snapshot_assembler;
-mod snapshot_catalog;
-mod snapshot_policy;
 mod worker;
 mod worker_handle;
 mod writer;
 
 pub use command::*;
-pub use default_state_machine_handler::*;
-pub(crate) use snapshot_assembler::*;
-pub use snapshot_policy::*;
 pub use worker::*;
 pub use worker_handle::*;
 pub use writer::*;
 
 #[cfg(test)]
 mod command_test;
-#[cfg(test)]
-mod default_state_machine_handler_test;
-#[cfg(test)]
-mod snapshot_assembler_test;
 #[cfg(test)]
 mod wait_applied_test;
 #[cfg(test)]
