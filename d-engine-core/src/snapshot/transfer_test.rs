@@ -40,9 +40,9 @@ use crate::MockStateMachine;
 use crate::MockTypeConfig;
 use crate::StateMachineHandler;
 use crate::StateMachineWriterOps;
-use crate::new_reader_writer_pair;
 #[cfg(feature = "watch")]
-use crate::snapshot::transfer::broadcast_watch_events;
+use crate::broadcast_watch_events;
+use crate::new_reader_writer_pair;
 use crate::test_utils::create_test_compressed_snapshot;
 use crate::test_utils::snapshot_config;
 

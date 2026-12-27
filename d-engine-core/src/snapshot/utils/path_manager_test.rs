@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use d_engine_proto::common::LogId;
 
-use super::SnapshotPathManager;
+use super::path_manager::SnapshotPathManager;
 
 #[test]
 fn test_final_snapshot_path() {

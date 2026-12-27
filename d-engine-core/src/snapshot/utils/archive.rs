@@ -35,7 +35,7 @@ use tar::EntryType;
 
 use crate::Result;
 use crate::SnapshotError;
-use crate::atomic_file::AtomicFile;
+use crate::snapshot::utils::atomic_file::AtomicFile;
 
 /// Bytes the archive may hold beyond the data of the entries accepted so far: the next header and
 /// the long-name or extended-attribute entries that `tar` reads into memory before it hands the

@@ -21,7 +21,7 @@ use crate::Result;
 use crate::SnapshotError;
 use crate::SnapshotPathManager;
 use crate::StorageError;
-use crate::atomic_file::AtomicFile;
+use crate::snapshot::utils::atomic_file::AtomicFile;
 
 const RECORD_EXTENSION: &str = "meta";
 
@@ -259,5 +259,5 @@ fn write_record(
 }
 
 #[cfg(test)]
-#[path = "store_test.rs"]
+#[path = "catalog_test.rs"]
 mod tests;

@@ -1,14 +1,11 @@
-use std::ops::RangeInclusive;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use async_stream::try_stream;
-use async_trait::async_trait;
 use bytes::Bytes;
 use d_engine_proto::common::LogId;
 use d_engine_proto::server::storage::SnapshotAck;
@@ -29,15 +26,7 @@ use tracing::trace;
 use super::SnapshotAssembler;
 use super::SnapshotContext;
 use super::SnapshotPolicy;
-#[cfg(feature = "watch")]
-use crate::ApplyEntry;
-#[cfg(feature = "watch")]
-use crate::ApplyResult;
-#[cfg(feature = "watch")]
-use crate::BatchOp;
 use crate::CapturedLocalSnapshot;
-#[cfg(feature = "watch")]
-use crate::Command;
 use crate::NewCommitData;
 use crate::PreparedSnapshot;
 use crate::Result;
@@ -45,19 +34,16 @@ use crate::SnapshotConfig;
 use crate::SnapshotError;
 use crate::SnapshotPathManager;
 use crate::StateMachine;
-use crate::StateMachineHandler;
 use crate::StorageError;
 use crate::TypeConfig;
 use crate::alias::SMOF;
 use crate::alias::SNP;
-use crate::client::KvEntry;
 use crate::file_io::validate_checksum;
 use crate::file_io::validate_compressed_format;
 use crate::scoped_timer::ScopedTimer;
-use crate::snapshot::archive;
-use crate::snapshot::archive::UnpackLimits;
-use crate::snapshot::store::SnapshotCatalog;
-use crate::state_machine_handler::applied_state::AppliedState;
+use crate::snapshot::catalog::SnapshotCatalog;
+use crate::snapshot::utils::archive;
+use crate::snapshot::utils::archive::UnpackLimits;
 
 /// Unified snapshot metadata with precomputed values
 #[derive(Debug, Clone)]
@@ -70,20 +56,16 @@ pub struct SnapshotTransferMeta {
     pub file_path: PathBuf,
 }
 
+/// Snapshot files on disk: building one from a state machine export, receiving one from the
+/// leader, sending one to a follower, and the record of which snapshot is current.
 #[derive(Debug)]
-pub struct DefaultStateMachineHandler<T>
+pub(crate) struct SnapshotTransfer<T>
 where
     T: TypeConfig,
 {
     node_id: u32,
-
-    pending_commit: AtomicU64, // The highest pending commit index
     state_machine: Arc<SMOF<T>>,
 
-    applied: Arc<AppliedState>,
-    applied_notify_rx: tokio::sync::watch::Receiver<u64>,
-
-    // current_snapshot_version: AtomicU64,
     snapshot_config: SnapshotConfig,
     snapshot_policy: SNP<T>,
     snapshot_in_progress: AtomicBool,
@@ -94,97 +76,41 @@ where
     catalog: Arc<SnapshotCatalog>,
 }
 
-#[async_trait]
-impl<T> StateMachineHandler<T> for DefaultStateMachineHandler<T>
+impl<T> SnapshotTransfer<T>
 where
     T: TypeConfig,
 {
-    fn last_applied(&self) -> u64 {
-        self.applied.load()
-    }
-
-    /// Get the interval to be processed
-    fn pending_range(&self) -> Option<RangeInclusive<u64>> {
-        let last_applied = self.applied.load();
-        let pending_commit = self.pending_commit.load(Ordering::Acquire);
-
-        if pending_commit > last_applied {
-            Some((last_applied + 1)..=pending_commit)
-        } else {
-            None
+    pub(crate) fn new(
+        node_id: u32,
+        state_machine: Arc<SMOF<T>>,
+        snapshots_dir: PathBuf,
+        snapshot_config: SnapshotConfig,
+        snapshot_policy: SNP<T>,
+    ) -> Self {
+        let path_mgr = Arc::new(SnapshotPathManager::new(
+            snapshots_dir,
+            snapshot_config.snapshots_dir_prefix.clone(),
+        ));
+        Self {
+            node_id,
+            state_machine,
+            snapshot_config,
+            snapshot_policy,
+            snapshot_in_progress: AtomicBool::new(false),
+            catalog: Arc::new(SnapshotCatalog::open(path_mgr.clone())),
+            path_mgr,
         }
     }
 
-    /// Update pending commit index
-    fn update_pending(
-        &self,
-        new_commit: u64,
-    ) {
-        let mut current = self.pending_commit.load(Ordering::Acquire);
-        while new_commit > current {
-            match self.pending_commit.compare_exchange_weak(
-                current,
-                new_commit,
-                Ordering::Release,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(e) => current = e,
-            }
-        }
+    pub(crate) fn path_mgr(&self) -> Arc<SnapshotPathManager> {
+        self.path_mgr.clone()
     }
 
-    async fn wait_applied(
-        &self,
-        target_index: u64,
-        timeout: Duration,
-    ) -> Result<()> {
-        let mut rx = self.applied_notify_rx.clone();
-
-        // Fast path: check if already applied (avoid timeout future overhead)
-        {
-            let current = *rx.borrow();
-            if current >= target_index {
-                return Ok(());
-            }
-        }
-
-        // Slow path: need to wait for notification
-        tokio::time::timeout(timeout, async {
-            loop {
-                rx.changed()
-                    .await
-                    .map_err(|_| crate::Error::Fatal("apply notify channel closed".into()))?;
-
-                let current = *rx.borrow();
-                if current >= target_index {
-                    return Ok(());
-                }
-            }
-        })
-        .await
-        .map_err(|_| {
-            let current_applied = *rx.borrow();
-            crate::Error::Fatal(format!(
-                "Timeout waiting for state machine to apply index {target_index} \
-                 (timeout: {timeout:?}, current_applied: {current_applied})"
-            ))
-        })?
+    pub(crate) fn catalog(&self) -> Arc<SnapshotCatalog> {
+        self.catalog.clone()
     }
 
-    fn read_from_state_machine(
-        &self,
-        keys: Vec<Bytes>,
-    ) -> Result<Vec<KvEntry>> {
-        let values = self.state_machine.get_multi(&keys)?;
-        Ok(keys
-            .into_iter()
-            .zip(values)
-            .filter_map(|(key, value)| value.map(|value| KvEntry { key, value }))
-            .collect())
-    }
-
-    async fn prepare_snapshot_stream(
+    pub(crate) async fn prepare_snapshot_stream(
         &self,
         first_chunk: SnapshotChunk,
         mut remaining_chunks: mpsc::Receiver<SnapshotChunk>,
@@ -299,8 +225,7 @@ where
         })
     }
 
-    #[inline]
-    fn should_snapshot(
+    pub(crate) fn should_snapshot(
         &self,
         new_commit_data: NewCommitData,
     ) -> bool {
@@ -326,7 +251,7 @@ where
         })
     }
 
-    fn try_begin_local_snapshot_capture(&self) -> Result<()> {
+    pub(crate) fn try_begin_local_snapshot_capture(&self) -> Result<()> {
         self.snapshot_in_progress
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
             .map_err(|_| {
@@ -335,11 +260,11 @@ where
         Ok(())
     }
 
-    fn end_local_snapshot_capture(&self) {
+    pub(crate) fn end_local_snapshot_capture(&self) {
         self.snapshot_in_progress.store(false, Ordering::SeqCst);
     }
 
-    async fn build_local_snapshot(
+    pub(crate) async fn build_local_snapshot(
         &self,
         captured: CapturedLocalSnapshot,
     ) -> Result<(SnapshotMetadata, PathBuf)> {
@@ -375,19 +300,19 @@ where
         Ok((metadata, final_path))
     }
 
-    async fn cleanup_snapshot(
+    pub(crate) async fn cleanup_snapshot(
         &self,
         retain_count: u64,
     ) -> Result<()> {
         self.catalog.prune(retain_count).await
     }
 
-    fn get_latest_snapshot_metadata(&self) -> Option<SnapshotMetadata> {
+    pub(crate) fn get_latest_snapshot_metadata(&self) -> Option<SnapshotMetadata> {
         self.catalog.latest()
     }
 
     /// Load snapshot data as a stream of chunks (ZERO-COPY)
-    async fn load_snapshot_data(
+    pub(crate) async fn load_snapshot_data(
         &self,
         metadata: SnapshotMetadata,
         leader_term: u64,
@@ -440,173 +365,6 @@ where
         };
 
         Ok(Box::pin(stream))
-    }
-}
-
-/// Read the current value for every write operation in `chunk`, before applying.
-///
-/// Returns one `Option<Bytes>` per entry in the same order:
-/// - `Some(value)` for Insert / Delete / CAS entries (empty Bytes if key didn't exist)
-/// - `None` for Noop entries (no prev_value needed)
-///
-/// Uses a per-batch overlay so two writes to the same key within one chunk produce
-/// correct prev_values: the second write sees the first write's value, not the
-/// pre-batch SM state.
-#[cfg(feature = "watch")]
-pub(crate) fn read_prev_values(
-    sm: &dyn crate::StateMachine,
-    chunk: &[ApplyEntry],
-) -> Vec<Option<bytes::Bytes>> {
-    use std::collections::HashMap;
-
-    let mut overlay: HashMap<bytes::Bytes, Option<bytes::Bytes>> = HashMap::new();
-    let mut result = Vec::with_capacity(chunk.len());
-
-    for entry in chunk {
-        let prev = match &entry.command {
-            Command::Insert { key, value, .. } => {
-                let prev = overlay.get(key).cloned().unwrap_or_else(|| sm.get(key).ok().flatten());
-                overlay.insert(key.clone(), Some(value.clone()));
-                Some(prev.unwrap_or_default())
-            }
-            Command::Delete { key } => {
-                let prev = overlay.get(key).cloned().unwrap_or_else(|| sm.get(key).ok().flatten());
-                overlay.insert(key.clone(), None);
-                Some(prev.unwrap_or_default())
-            }
-            Command::CompareAndSwap { key, .. } => {
-                let prev = overlay.get(key).cloned().unwrap_or_else(|| sm.get(key).ok().flatten());
-                // CAS outcome is unknown before apply; skip overlay update.
-                // Same-key CAS pairs in one batch are rare and semantically ambiguous.
-                Some(prev.unwrap_or_default())
-            }
-            Command::Noop => None,
-            Command::Batch { ops: _ } => None,
-        };
-        result.push(prev);
-    }
-    result
-}
-
-/// Broadcast watch events for applied chunk entries (fire-and-forget).
-///
-/// Receives already-decoded `&[ApplyEntry]` — no proto decode happens here.
-/// Non-blocking: if channel is full, oldest events are dropped (lagging receivers).
-///
-/// `results` must have the same length as `chunk` (enforced by StateMachineHandler contract).
-/// CAS entries where `results[i].succeeded == false` are skipped — no mutation occurred.
-/// `prev_values`: optional slice of pre-apply values (None = no prev_kv watcher active).
-#[cfg(feature = "watch")]
-#[inline]
-pub(crate) fn broadcast_watch_events(
-    chunk: &[ApplyEntry],
-    results: &[ApplyResult],
-    tx: &tokio::sync::broadcast::Sender<d_engine_proto::client::WatchResponse>,
-    prev_values: Option<&[Option<bytes::Bytes>]>,
-) {
-    use d_engine_proto::client::WatchEventType;
-    use d_engine_proto::client::WatchResponse;
-
-    for (i, entry) in chunk.iter().enumerate() {
-        let prev_value =
-            prev_values.and_then(|pv| pv.get(i)).and_then(|v| v.clone()).unwrap_or_default();
-
-        let events: Vec<WatchResponse> = match &entry.command {
-            Command::Insert { key, value, .. } => vec![WatchResponse {
-                key: key.clone(),
-                value: value.clone(),
-                prev_value,
-                event_type: WatchEventType::Put as i32,
-                error: 0,
-                revision: entry.index,
-            }],
-            Command::Delete { key } => vec![WatchResponse {
-                key: key.clone(),
-                value: bytes::Bytes::new(),
-                prev_value,
-                event_type: WatchEventType::Delete as i32,
-                error: 0,
-                revision: entry.index,
-            }],
-            Command::CompareAndSwap { key, value, .. } => {
-                // Only broadcast if CAS actually mutated the value.
-                // A failed CAS leaves the key unchanged — no watch event.
-                if results.get(i).is_some_and(|r| r.succeeded) {
-                    vec![WatchResponse {
-                        key: key.clone(),
-                        value: value.clone(),
-                        prev_value,
-                        event_type: WatchEventType::Put as i32,
-                        error: 0,
-                        revision: entry.index,
-                    }]
-                } else {
-                    vec![]
-                }
-            }
-            Command::Noop => vec![],
-            // Batch: one event per op. prev_value is not supported per-op yet
-            // (read_prev_values returns one value per ApplyEntry, not per BatchOp).
-            Command::Batch { ops } => ops
-                .iter()
-                .map(|op| match op {
-                    BatchOp::Insert { key, value } => WatchResponse {
-                        key: key.clone(),
-                        value: value.clone(),
-                        prev_value: bytes::Bytes::new(),
-                        event_type: WatchEventType::Put as i32,
-                        error: 0,
-                        revision: entry.index,
-                    },
-                    BatchOp::Delete { key } => WatchResponse {
-                        key: key.clone(),
-                        value: bytes::Bytes::new(),
-                        prev_value: bytes::Bytes::new(),
-                        event_type: WatchEventType::Delete as i32,
-                        error: 0,
-                        revision: entry.index,
-                    },
-                })
-                .collect(),
-        };
-
-        for ev in events {
-            // Fire-and-forget: ignore send errors (no receivers or lagging)
-            let _ = tx.send(ev);
-        }
-    }
-}
-
-impl<T> DefaultStateMachineHandler<T>
-where
-    T: TypeConfig,
-{
-    pub fn new(
-        node_id: u32,
-        last_applied_index: u64,
-        state_machine: Arc<SMOF<T>>,
-        snapshots_dir: PathBuf,
-        snapshot_config: SnapshotConfig,
-        snapshot_policy: SNP<T>,
-    ) -> Self {
-        let (applied, applied_notify_rx) = AppliedState::new(last_applied_index);
-        let path_mgr = Arc::new(SnapshotPathManager::new(
-            snapshots_dir.clone(),
-            snapshot_config.snapshots_dir_prefix.clone(),
-        ));
-        Self {
-            node_id,
-            applied,
-            applied_notify_rx,
-            pending_commit: AtomicU64::new(0),
-            state_machine,
-            snapshot_policy,
-            catalog: Arc::new(SnapshotCatalog::open(path_mgr.clone())),
-            path_mgr,
-            snapshot_config,
-
-            snapshot_in_progress: AtomicBool::new(false),
-        }
     }
 
     /// Create transfer metadata with precomputed values
@@ -704,27 +462,13 @@ where
     }
 
     /// Deletes everything in the snapshot directory except the recorded snapshots. Startup only.
-    pub async fn remove_leftover_snapshots(&self) -> Result<()> {
+    pub(crate) async fn remove_leftover_snapshots(&self) -> Result<()> {
         self.catalog.remove_leftovers().await
-    }
-
-    #[cfg(test)]
-    pub(crate) fn pending_commit(&self) -> u64 {
-        self.pending_commit.load(Ordering::Acquire)
     }
 
     #[cfg(test)]
     pub(crate) fn snapshot_in_progress(&self) -> bool {
         self.snapshot_in_progress.load(Ordering::Acquire)
-    }
-
-    /// Test helper: simulate state machine applying to target index
-    #[cfg(test)]
-    pub(crate) fn test_simulate_apply(
-        &self,
-        target_index: u64,
-    ) {
-        self.applied.advance(target_index);
     }
 }
 
@@ -737,50 +481,4 @@ fn zero_copy_bytes_from_mmap(
     // Get a slice of the memory map
     let slice = &mmap_arc[start..end];
     Bytes::copy_from_slice(slice)
-}
-
-/// Constructs a paired reader/writer sharing one `AppliedState` and one `state_machine`
-/// handle. This is the only place `DefaultStateMachineWriter` should be built alongside
-/// its reader — `StateMachineWorker` must be the sole holder of the writer half.
-pub fn new_reader_writer_pair<T: TypeConfig>(
-    node_id: u32,
-    last_applied_index: u64,
-    state_machine: Arc<SMOF<T>>,
-    snapshots_dir: PathBuf,
-    snapshot_config: SnapshotConfig,
-    snapshot_policy: SNP<T>,
-    watch_event_tx: Option<tokio::sync::broadcast::Sender<d_engine_proto::client::WatchResponse>>,
-    prev_kv_watcher_count: Arc<std::sync::atomic::AtomicUsize>,
-) -> (
-    DefaultStateMachineHandler<T>,
-    crate::DefaultStateMachineWriter<T>,
-) {
-    let (applied, applied_notify_rx) = AppliedState::new(last_applied_index);
-    let path_mgr = Arc::new(SnapshotPathManager::new(
-        snapshots_dir.clone(),
-        snapshot_config.snapshots_dir_prefix.clone(),
-    ));
-    let catalog = Arc::new(SnapshotCatalog::open(path_mgr.clone()));
-    let reader = DefaultStateMachineHandler {
-        node_id,
-        pending_commit: AtomicU64::new(0),
-        state_machine: state_machine.clone(),
-        applied: applied.clone(),
-        applied_notify_rx,
-        snapshot_policy,
-        path_mgr: path_mgr.clone(),
-        catalog: catalog.clone(),
-        snapshot_config,
-        snapshot_in_progress: AtomicBool::new(false),
-    };
-    let writer = crate::DefaultStateMachineWriter::new(
-        node_id,
-        state_machine,
-        applied,
-        path_mgr,
-        catalog,
-        watch_event_tx,
-        prev_kv_watcher_count,
-    );
-    (reader, writer)
 }

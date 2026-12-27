@@ -20,9 +20,9 @@ use flate2::write::GzEncoder;
 use tar::EntryType;
 use tar::Header;
 
-use crate::snapshot::archive::UnpackLimits;
-use crate::snapshot::archive::pack;
-use crate::snapshot::archive::unpack;
+use crate::snapshot::utils::archive::UnpackLimits;
+use crate::snapshot::utils::archive::pack;
+use crate::snapshot::utils::archive::unpack;
 
 // ---------------------------------------------------------------------------------------------
 // Helpers

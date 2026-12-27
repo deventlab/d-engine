@@ -11,7 +11,7 @@ use crate::Result;
 use crate::SnapshotError;
 use crate::SnapshotPathManager;
 use crate::StorageError;
-use crate::atomic_file::AtomicFile;
+use crate::snapshot::utils::atomic_file::AtomicFile;
 
 pub(crate) struct SnapshotAssembler {
     /// `None` once a write was cut short or failed: the transfer cannot go on.

@@ -85,7 +85,7 @@ pub async fn create_test_compressed_snapshot() -> (Vec<u8>, SnapshotMetadata) {
     .await
     .unwrap();
     let compressed_path = temp_path.join("snapshot.tar.gz");
-    crate::snapshot::archive::pack(&archive_source, &compressed_path).unwrap();
+    crate::snapshot::utils::archive::pack(&archive_source, &compressed_path).unwrap();
 
     // Read compressed data back
     let compressed_data = tokio::fs::read(&compressed_path).await.unwrap();
