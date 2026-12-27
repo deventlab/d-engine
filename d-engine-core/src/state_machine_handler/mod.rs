@@ -18,11 +18,15 @@ pub use writer::*;
 #[cfg(test)]
 mod command_test;
 #[cfg(test)]
+mod handler_test;
+#[cfg(test)]
 mod wait_applied_test;
 #[cfg(test)]
 mod worker_handle_test;
 #[cfg(test)]
 mod worker_test;
+#[cfg(test)]
+mod writer_test;
 
 use async_trait::async_trait;
 use d_engine_proto::server::storage::SnapshotChunk;

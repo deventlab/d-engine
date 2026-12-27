@@ -157,3 +157,28 @@ fn compute_checksum(data: &[u8]) -> Vec<u8> {
     hasher.update(data);
     hasher.finalize().to_be_bytes().to_vec()
 }
+
+// ── install_prepared_snapshot: boundary decision and result verification ─────────────────────
+//
+// The engine, not the state machine, decides whether a received snapshot is installed, and it
+// checks afterwards that the state machine really moved to the snapshot's boundary.
+
+/// A snapshot directory with real content, and the metadata (boundary + real checksum) a leader
+/// would have recorded for it.
+#[cfg(test)]
+pub(crate) async fn received_snapshot(
+    root: &std::path::Path,
+    last_included: Option<LogId>,
+) -> (std::path::PathBuf, SnapshotMetadata) {
+    let dir = root.join("received");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("data.bin"), b"content").unwrap();
+    let checksum = crate::file_io::compute_checksum_from_folder_path(&dir).await.unwrap();
+    (
+        dir,
+        SnapshotMetadata {
+            last_included,
+            checksum: Bytes::copy_from_slice(&checksum),
+        },
+    )
+}
