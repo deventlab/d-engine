@@ -189,6 +189,9 @@
   "The node log filter: D_ENGINE_LOG, info by default."
   []
   (let [level (or (not-empty (System/getenv "D_ENGINE_LOG")) "info")]
+    ; The node log checker reads info lines. Without them it finds nothing and passes.
+    (when-not (#{"info" "debug" "trace"} level)
+      (throw (ex-info "LOG must be info, debug or trace" {:level level})))
     (str "three_nodes_standalone=" level ",d_engine=" level ",hyper=warn,sled=warn")))
 
 (defn start!
