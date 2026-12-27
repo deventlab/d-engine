@@ -181,13 +181,13 @@ async fn test_persist_entries_over_an_existing_index_panics() {
     engine.persist_entries(entries(3..=3)).await.unwrap();
 }
 
-/// `start..=start - 1` is an empty range and reads nothing.
+/// No caller asks for an empty range, so `start..=start - 1` is a caller bug too.
 #[tokio::test]
-async fn test_get_entries_empty_range_reads_nothing() -> Result<(), Error> {
+#[should_panic]
+async fn test_get_entries_empty_range_panics() {
     let engine = MemStorageEngine::new();
-    engine.persist_entries(entries(1..=10)).await?;
-    assert!(engine.get_entries(RangeInclusive::new(5, 4))?.is_empty());
-    Ok(())
+    engine.persist_entries(entries(1..=10)).await.unwrap();
+    let _ = engine.get_entries(RangeInclusive::new(5, 4));
 }
 
 /// A range that runs backwards is a caller bug and fails loudly instead of reading nothing.
@@ -197,6 +197,16 @@ async fn test_get_entries_backwards_range_panics() {
     let engine = MemStorageEngine::new();
     engine.persist_entries(entries(1..=10)).await.unwrap();
     let _ = engine.get_entries(RangeInclusive::new(6, 4));
+}
+
+/// A backwards range past the last entry panics too: the panic must not depend on what the log
+/// holds.
+#[tokio::test]
+#[should_panic]
+async fn test_get_entries_backwards_range_past_the_log_panics() {
+    let engine = MemStorageEngine::new();
+    engine.persist_entries(entries(1..=10)).await.unwrap();
+    let _ = engine.get_entries(RangeInclusive::new(20, 15));
 }
 
 /// The view the checks read shows only flushed entries as durable, and it does not change when

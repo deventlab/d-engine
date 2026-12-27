@@ -149,6 +149,10 @@ impl StorageEngine for MemStorageEngine {
         &self,
         range: RangeInclusive<u64>,
     ) -> std::io::Result<Vec<Entry>> {
+        assert!(
+            range.start() <= range.end(),
+            "get_entries got an empty range {range:?}"
+        );
         let state = self.state.lock().unwrap();
         let log = &state.live.entries;
         let start = position(log, *range.start());
