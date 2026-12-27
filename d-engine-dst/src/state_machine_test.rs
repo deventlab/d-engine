@@ -428,3 +428,30 @@ async fn test_snapshot_install_then_power_loss_keeps_the_installed_digest() {
 
     assert_eq!(follower.power_loss().digest(), leader.digest());
 }
+
+/// Applying one index twice is an engine bug and fails at once. Writing the same key again at
+/// the same index leaves the data and digest unchanged, so no later check could see it.
+#[tokio::test]
+#[should_panic(expected = "index 3 applied twice")]
+async fn test_apply_same_index_twice_panics() {
+    let sm = MemStateMachine::new();
+    sm.apply_chunk(&[insert(3, "zhang", "100")]).await.unwrap();
+    sm.apply_chunk(&[insert(3, "zhang", "100")]).await.unwrap();
+}
+
+/// After a power loss the node replays the entries after its checkpoint: applying them again is
+/// not a second application, because the power loss took them back.
+#[tokio::test]
+async fn test_replay_after_power_loss_applies_the_lost_indexes_again() {
+    let sm = MemStateMachine::new();
+    sm.apply_chunk(&[insert(3, "zhang", "100")]).await.unwrap();
+    sm.checkpoint();
+    sm.apply_chunk(&[insert(4, "a", "2"), insert(5, "zhang", "200")]).await.unwrap();
+
+    let restarted = sm.power_loss();
+    restarted
+        .apply_chunk(&[insert(4, "a", "2"), insert(5, "zhang", "200")])
+        .await
+        .unwrap();
+    assert_eq!(restarted.last_applied(), LogId { term: 1, index: 5 });
+}

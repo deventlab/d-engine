@@ -200,7 +200,8 @@ impl StateMachine for MemStateMachine {
                 Command::Noop => true,
                 Command::Insert { key, value } => {
                     live.data.insert(key.clone(), value.clone());
-                    live.positions.insert(entry.index, key.clone());
+                    let again = live.positions.insert(entry.index, key.clone());
+                    assert!(again.is_none(), "index {} applied twice", entry.index);
                     true
                 }
                 Command::Delete { key } => {
