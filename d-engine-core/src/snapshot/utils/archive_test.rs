@@ -578,16 +578,14 @@ fn file_names(dir: &Path) -> Vec<String> {
     names
 }
 
-/// A source directory holding one file that cannot be read, so packing it fails part way.
+/// A source directory whose second entry is a symbolic link, which packing refuses, so it fails
+/// part way. Unlike a file without read permission, a link also fails for root.
 #[cfg(unix)]
 fn source_that_fails_to_pack(root: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let source = root.join("source");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("readable.txt"), "fine").unwrap();
-    let unreadable = source.join("unreadable.bin");
-    fs::write(&unreadable, vec![0u8; 16]).unwrap();
-    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    std::os::unix::fs::symlink("readable.txt", source.join("symlink")).unwrap();
     source
 }
 
@@ -608,7 +606,7 @@ fn test_pack_failure_leaves_an_existing_archive_unchanged() {
 
     assert!(
         pack(&source, &dest).is_err(),
-        "packing an unreadable file must fail"
+        "packing a symbolic link must fail"
     );
 
     assert_eq!(fs::read(&dest).unwrap(), b"the earlier, complete archive");

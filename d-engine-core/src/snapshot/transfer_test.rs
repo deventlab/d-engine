@@ -1501,8 +1501,6 @@ async fn test_snapshot_compression() {
 #[tokio::test]
 #[cfg(unix)]
 async fn test_build_local_snapshot_removes_partial_archive_on_compression_failure() {
-    use std::os::unix::fs::PermissionsExt;
-
     let temp_dir = tempfile::tempdir().unwrap();
     let snapshot_dir = temp_dir.path().join("test_build_local_snapshot_compress_failure");
     let mut sm = MockStateMachine::new();
@@ -1522,16 +1520,13 @@ async fn test_build_local_snapshot_removes_partial_archive_on_compression_failur
     );
 
     // The staging directory a capture would have produced. It is built by hand because a real
-    // capture now reads every exported file to checksum it, so an unreadable file would fail the
-    // capture before compression, and this test is about compression failing.
+    // capture checksums the exported directory and refuses a symbolic link, so it would fail
+    // before compression, and this test is about compression failing.
     let captured_temp_dir = snapshot_dir.join("staging");
     fs::create_dir_all(&captured_temp_dir).unwrap();
     fs::write(captured_temp_dir.join("readable.txt"), "fine").unwrap();
-    // Unreadable file: tar_builder.append_dir_all must fail trying to read its content, after
-    // compress_directory has already created final_path via File::create.
-    let unreadable = captured_temp_dir.join("unreadable.bin");
-    fs::write(&unreadable, vec![0u8; 16]).unwrap();
-    fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Packed after readable.txt and refused, also for root: compression fails part way.
+    std::os::unix::fs::symlink("readable.txt", captured_temp_dir.join("symlink")).unwrap();
     let captured = crate::CapturedLocalSnapshot {
         metadata: SnapshotMetadata {
             last_included: Some(LogId { index: 10, term: 2 }),
@@ -1560,12 +1555,6 @@ async fn test_build_local_snapshot_removes_partial_archive_on_compression_failur
         !captured_temp_dir.exists(),
         "the uncompressed staging temp dir must still be cleaned up on failure"
     );
-
-    // Restore permissions so tempfile's Drop can actually remove the directory.
-    let unreadable = captured_temp_dir.join("unreadable.bin");
-    if unreadable.exists() {
-        let _ = fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644));
-    }
 }
 
 /// A snapshot at (10, 2) was already built and sits at its final path; building it again fails
@@ -1576,8 +1565,6 @@ async fn test_build_local_snapshot_removes_partial_archive_on_compression_failur
 #[tokio::test]
 #[cfg(unix)]
 async fn test_build_local_snapshot_failure_keeps_an_existing_archive() {
-    use std::os::unix::fs::PermissionsExt;
-
     let temp_dir = tempfile::tempdir().unwrap();
     let snapshot_dir = temp_dir.path().join("snapshots");
     let mut sm = MockStateMachine::new();
@@ -1598,9 +1585,8 @@ async fn test_build_local_snapshot_failure_keeps_an_existing_archive() {
 
     let staging = snapshot_dir.join("staging");
     fs::create_dir_all(&staging).unwrap();
-    let unreadable = staging.join("unreadable.bin");
-    fs::write(&unreadable, vec![0u8; 16]).unwrap();
-    fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+    fs::write(staging.join("readable.txt"), "fine").unwrap();
+    std::os::unix::fs::symlink("readable.txt", staging.join("symlink")).unwrap();
     let captured = crate::CapturedLocalSnapshot {
         metadata: SnapshotMetadata {
             last_included: Some(LogId { index: 10, term: 2 }),
@@ -1619,9 +1605,6 @@ async fn test_build_local_snapshot_failure_keeps_an_existing_archive() {
         b"the earlier, complete archive",
         "the archive built before must survive the failed build"
     );
-    if unreadable.exists() {
-        let _ = fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644));
-    }
 }
 
 // ── The engine's own record of the snapshots this node holds ─────────────────────────────────
