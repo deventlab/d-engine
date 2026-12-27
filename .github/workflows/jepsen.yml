@@ -212,6 +212,7 @@ jobs:
             echo
             echo '```'
             head -c 60000 jepsen-digest.txt
+            echo
             echo '```'
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
