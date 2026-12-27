@@ -107,6 +107,14 @@ fn position(
     log.partition_point(|stored| stored.view.index < index)
 }
 
+/// The position just past the last entry whose index is `index` or lower.
+fn position_after(
+    log: &[StoredEntry],
+    index: u64,
+) -> usize {
+    log.partition_point(|stored| stored.view.index <= index)
+}
+
 /// The entries of `log` without their views.
 fn entries(log: &LogInner) -> BTreeMap<u64, Entry> {
     log.entries
@@ -156,7 +164,7 @@ impl StorageEngine for MemStorageEngine {
         let state = self.state.lock().unwrap();
         let log = &state.live.entries;
         let start = position(log, *range.start());
-        let end = position(log, range.end() + 1);
+        let end = position_after(log, *range.end());
         Ok(log[start..end].iter().map(|stored| stored.entry.clone()).collect())
     }
 
@@ -167,7 +175,7 @@ impl StorageEngine for MemStorageEngine {
         let mut state = self.state.lock().unwrap();
         state.live.purged = Some(cutoff_index);
         let log = Arc::make_mut(&mut state.live.entries);
-        let end = position(log, cutoff_index.index + 1);
+        let end = position_after(log, cutoff_index.index);
         log.drain(..end);
         Ok(())
     }

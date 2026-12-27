@@ -236,3 +236,27 @@ async fn test_view_shows_flushed_entries_as_durable_and_does_not_change_after_a_
     assert_eq!(view.log[3].view.term, 1);
     Ok(())
 }
+
+/// A range may end at the highest index; it reads every entry instead of overflowing.
+#[tokio::test]
+async fn test_get_entries_range_to_the_highest_index_reads_every_entry() -> Result<(), Error> {
+    let engine = MemStorageEngine::new();
+    engine.persist_entries(entries(1..=10)).await?;
+    assert_eq!(engine.get_entries(1..=u64::MAX)?.len(), 10);
+    Ok(())
+}
+
+/// A purge may cut at the highest index; it drops every entry instead of overflowing.
+#[tokio::test]
+async fn test_purge_at_the_highest_index_drops_every_entry() -> Result<(), Error> {
+    let engine = MemStorageEngine::new();
+    engine.persist_entries(entries(1..=10)).await?;
+    engine
+        .purge(LogId {
+            term: 1,
+            index: u64::MAX,
+        })
+        .await?;
+    assert_eq!(engine.last_index(), 0);
+    Ok(())
+}
