@@ -1471,13 +1471,11 @@ pub(super) fn check_and_trigger_snapshot<T: TypeConfig>(
     ctx: &RaftContext<T>,
     internal_event_tx: &mpsc::UnboundedSender<InternalEvent>,
 ) -> Result<()> {
-    if ctx.node_config.raft.snapshot.enable
-        && ctx.state_machine_handler().should_snapshot(NewCommitData {
-            new_commit_index: last_index,
-            role,
-            current_term,
-        })
-    {
+    if ctx.state_machine_handler().should_snapshot(NewCommitData {
+        new_commit_index: last_index,
+        role,
+        current_term,
+    }) {
         internal_event_tx.send(InternalEvent::CreateSnapshotEvent).map_err(|e| {
             error!("Failed to send: {e:?}");
             NetworkError::SingalSendFailed(format!("{:?}", e))

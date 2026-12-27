@@ -31,7 +31,6 @@ lease_duration_ms = 500
 flush_policy = { Batch = { idle_flush_interval_ms = 20 } }
 
 [raft.snapshot]
-enable = false
 max_log_entries_before_snapshot = 10000
 retained_log_entries = 3
 

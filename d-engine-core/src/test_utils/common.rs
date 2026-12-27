@@ -88,7 +88,6 @@ pub fn snapshot_config(_snapshots_dir: PathBuf) -> SnapshotConfig {
         snapshot_push_backoff_in_ms: 1,
         snapshot_push_max_retry: 1,
         push_timeout_in_ms: 100,
-        enable: true,
         snapshots_dir_prefix: "snapshot-".to_string(),
         receive_chunk_timeout_in_sec: 30,
         ..Default::default()

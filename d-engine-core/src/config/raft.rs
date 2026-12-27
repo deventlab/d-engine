@@ -586,10 +586,6 @@ impl Default for StateMachineConfig {
 /// Submit processor-specific configuration
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct SnapshotConfig {
-    /// If enable the snapshot or not
-    #[serde(default = "default_snapshot_enabled")]
-    pub enable: bool,
-
     /// Maximum number of log entries to accumulate before triggering snapshot creation
     /// This helps control memory usage by enforcing periodic state compaction
     #[serde(default = "default_max_log_entries_before_snapshot")]
@@ -702,7 +698,6 @@ impl Default for SnapshotConfig {
             snapshot_push_max_retry: default_snapshot_push_max_retry(),
             push_timeout_in_ms: default_push_timeout_in_ms(),
             receive_chunk_timeout_in_sec: default_receive_chunk_timeout_in_sec(),
-            enable: default_snapshot_enabled(),
             max_unpack_total_bytes: default_max_unpack_total_bytes(),
             max_unpack_file_bytes: default_max_unpack_file_bytes(),
             max_unpack_entries: default_max_unpack_entries(),
@@ -794,10 +789,6 @@ impl SnapshotConfig {
 
         Ok(())
     }
-}
-
-fn default_snapshot_enabled() -> bool {
-    true
 }
 
 /// Default threshold for triggering snapshot creation

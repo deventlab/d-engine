@@ -45,7 +45,7 @@ All notable changes to this project will be documented in this file.
 
 - A node refuses to start when `election.election_timeout_min` is below 3 x `replication.rpc_append_entries_clock_in_ms` (defaults 500 / 100), or when `backpressure.max_pending_writes` / `max_pending_reads` is not above `batching.max_batch_size` (`0` means unlimited) (#423).
 - `data_dir` is an argument of every engine constructor, no longer a config setting. Remove `[cluster] data_dir` and `[cluster] db_root_dir`.
-- Removed: `cluster.log_dir`, `[raft.persistence] strategy` (#446), the `[storage]` section (#466), `[raft.metrics]`, `[raft.state_machine.lease]` (#464). Snapshots are always in `data_dir/snapshots`.
+- Removed: `cluster.log_dir`, `[raft.persistence] strategy` (#446), the `[storage]` section (#466), `[raft.metrics]`, `[raft.state_machine.lease]` (#464), `[raft.snapshot] enable` (#528). Snapshots are always on, and always in `data_dir/snapshots`.
 - Renamed: `[raft] ordered_channel_capacity` is now `max_pending_append_responses` (#446); `read_actor_channel_capacity` / `read_actor_max_drain` move to `[raft.read_actor]`.
 - Settings that were removed or renamed are ignored without an error: check that your values still apply.
 - New: `[raft.persistence] shutdown_timeout_ms` and `raft.state_machine.shutdown_apply_timeout_ms` (default `5000` each) bound how long shutdown waits; `max_unpack_total_bytes`, `max_unpack_file_bytes` and `max_unpack_entries` in `[raft.snapshot]` limit what a received snapshot may unpack to (#477).
