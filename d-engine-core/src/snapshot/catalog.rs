@@ -90,8 +90,8 @@ impl SnapshotCatalog {
             .map_err(|e| StorageError::IoError(e).into())
     }
 
-    /// Deletes everything in the snapshot directory except the recorded snapshots. Startup only:
-    /// nothing may be installing or sending a snapshot.
+    /// Deletes the files the engine left in the snapshot directory, except the recorded snapshots.
+    /// Startup only: nothing may be installing or sending a snapshot.
     pub(crate) async fn remove_leftovers(&self) -> Result<()> {
         let path_mgr = self.path_mgr.clone();
         tokio::task::spawn_blocking(move || remove_leftovers_blocking(&path_mgr))
@@ -210,11 +210,24 @@ fn remove_leftovers_blocking(path_mgr: &SnapshotPathManager) -> std::io::Result<
     let paths: Vec<PathBuf> = entries.iter().map(|e| e.path()).collect();
     for entry in entries {
         let path = entry.path();
+        // Delete only what the engine writes: a mounted disk also holds files that are not ours.
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ours = [
+            path_mgr.snapshot_prefix.as_str(),
+            path_mgr.temp_prefix.as_str(),
+            ".tmp",
+        ]
+        .into_iter()
+        .any(|prefix| name.starts_with(prefix));
+        if !ours {
+            continue;
+        }
         // A record, readable or not, and the archive it names are kept.
         let is_record = path.extension().is_some_and(|e| e == RECORD_EXTENSION);
         if is_record || paths.contains(&record_path(&path)) {
             continue;
         }
+
         warn!(?path, "removing a leftover snapshot file at startup");
         if entry.file_type()?.is_dir() {
             std::fs::remove_dir_all(&path)?;

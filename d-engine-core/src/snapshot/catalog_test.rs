@@ -276,3 +276,27 @@ fn test_remove_leftovers_removes_a_randomly_named_temporary_file() {
     assert!(dir.path().join("snapshot-10-1.tar.gz").exists());
     assert!(dir.path().join("snapshot-10-1.meta").exists());
 }
+
+/// The snapshots directory can be a disk of its own, and an ext4 disk has a `lost+found` directory
+/// that only root may touch. An operator may keep other files there too.
+///
+/// Purpose: startup deletes only names the engine writes. Deleting anything else would destroy
+/// files it does not own, or fail on `lost+found` and stop the node from starting.
+#[test]
+fn test_remove_leftovers_keeps_files_the_engine_did_not_write() {
+    let dir = tempdir().unwrap();
+    write_snapshot(dir.path(), 10, 1);
+    fs::create_dir(dir.path().join("lost+found")).unwrap();
+    fs::write(dir.path().join("notes.txt"), b"written by an operator").unwrap();
+    fs::write(dir.path().join("snapshot-20-1.tar.gz"), b"unrecorded").unwrap();
+
+    super::remove_leftovers_blocking(&path_mgr_over(dir.path())).unwrap();
+
+    assert!(dir.path().join("lost+found").exists());
+    assert!(dir.path().join("notes.txt").exists());
+    assert!(
+        !dir.path().join("snapshot-20-1.tar.gz").exists(),
+        "a leftover of the engine is still removed"
+    );
+    assert_eq!(catalog_over(dir.path()).latest(), Some(metadata(10, 1)));
+}
