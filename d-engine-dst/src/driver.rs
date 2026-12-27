@@ -36,6 +36,7 @@ use tokio::sync::mpsc;
 
 use crate::acked_writes::check_acked_writes;
 use crate::all_checks::AllChecks;
+use crate::check::FULL_CHECK_EVERY;
 use crate::client::Reply;
 use crate::client::SimClient;
 use crate::client::SimClients;
@@ -69,8 +70,10 @@ const WRITE_CHANCE: std::ops::RangeInclusive<f64> = 0.01..=0.5;
 /// The range each seed draws its number of clients from. Each client has at most one write in
 /// flight, so this is also the most writes in flight at once.
 const CLIENTS: std::ops::RangeInclusive<u32> = 1..=10;
-
+/// Most steps `settle` takes after `heal` before it reports the cluster as not caught up.
 const STEPS_HEAL: usize = 5_000;
+// `settle` walks on to the next full-check step, so it needs more steps than one interval.
+const _: () = assert!(FULL_CHECK_EVERY < STEPS_HEAL as u64);
 
 /// What one step did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -374,6 +377,7 @@ impl SimCluster {
 
             if snapshot.nodes.iter().filter(|n| n.applied_index == commit_index).count()
                 == snapshot.nodes.len()
+                && snapshot.step % FULL_CHECK_EVERY == 0
             {
                 return Ok(());
             }

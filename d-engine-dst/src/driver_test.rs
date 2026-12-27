@@ -9,6 +9,7 @@
 //! | 5    | a task panics between two steps    | the next step reports the panic, once               |
 //! | 6    | seeds 1 to 20, each started twice  | each seed draws one client timeout in 10 to 2000 ms, not tied to its loss rate |
 //! | 7    | seed 42, no loss, then node 1 applies its writes again | `check_acked` reports writes applied twice |
+//! | 8    | seeds 1 to 5, 1,050 lossy steps, then heal | `settle` ends on a step that rechecks every committed entry |
 //!
 //! Every step in these tests also runs every check (see `SimCluster::step`); a broken rule fails
 //! the test.
@@ -17,6 +18,7 @@ use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
+use crate::check::FULL_CHECK_EVERY;
 use crate::driver::SimCluster;
 use crate::driver::Step;
 
@@ -341,4 +343,32 @@ async fn test_driver_check_acked_reports_a_write_applied_twice() {
     stop(cluster).await;
     let err = result.expect_err("a write applied twice is reported");
     assert!(err.contains("applied 2 times on node 1"), "{err}");
+}
+
+/// Catches: `settle` returning on a step that only checked newly committed entries, so a
+/// committed entry that lost its quorum near the end is never rechecked. Each run stops its
+/// faults off a full-check step, so `settle` has to walk on to the next one.
+#[tokio::test(start_paused = true)]
+async fn test_driver_settle_ends_on_a_full_check_step() {
+    for seed in REPLAY_SEEDS {
+        let mut cluster = SimCluster::start(
+            seed,
+            3,
+            loss_rate(seed),
+            cluster_dir(&format!("settle-{seed}")),
+        )
+        .await;
+        for _ in 0..1_050 {
+            step(&mut cluster).await;
+        }
+        cluster.heal().await;
+        cluster.settle().await.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        let steps = cluster.trace().len() as u64;
+        stop(cluster).await;
+        assert_eq!(
+            steps % FULL_CHECK_EVERY,
+            0,
+            "seed {seed}: settle ended at step {steps}"
+        );
+    }
 }
