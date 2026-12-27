@@ -118,14 +118,19 @@ struct RecordedSnapshot {
     archive: PathBuf,
 }
 
+/// The entries of `dir`. A directory that does not exist yet has none; any other error is returned.
+fn list_dir(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => entries.collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Every snapshot with a valid record and an archive, oldest first.
 fn recorded(path_mgr: &SnapshotPathManager) -> std::io::Result<Vec<RecordedSnapshot>> {
-    // A directory that does not exist yet holds no snapshots.
-    let Ok(entries) = std::fs::read_dir(&path_mgr.base_dir) else {
-        return Ok(Vec::new());
-    };
     let mut snapshots = Vec::new();
-    for entry in entries.collect::<std::io::Result<Vec<_>>>()? {
+    for entry in list_dir(&path_mgr.base_dir)? {
         let path = entry.path();
         if path.extension().is_none_or(|e| e != RECORD_EXTENSION) {
             continue;
@@ -187,7 +192,7 @@ fn prune_blocking(
 
     // Archives without a record that can no longer matter.
     let recorded_archives: Vec<&PathBuf> = recorded.iter().map(|s| &s.archive).collect();
-    for entry in std::fs::read_dir(&path_mgr.base_dir)?.flatten() {
+    for entry in list_dir(&path_mgr.base_dir)? {
         let path = entry.path();
         if !entry.file_type()?.is_file() || recorded_archives.contains(&&path) {
             continue;
@@ -203,10 +208,7 @@ fn prune_blocking(
 }
 
 fn remove_leftovers_blocking(path_mgr: &SnapshotPathManager) -> std::io::Result<()> {
-    let Ok(entries) = std::fs::read_dir(&path_mgr.base_dir) else {
-        return Ok(());
-    };
-    let entries = entries.collect::<std::io::Result<Vec<_>>>()?;
+    let entries = list_dir(&path_mgr.base_dir)?;
     let paths: Vec<PathBuf> = entries.iter().map(|e| e.path()).collect();
     for entry in entries {
         let path = entry.path();

@@ -300,3 +300,19 @@ fn test_remove_leftovers_keeps_files_the_engine_did_not_write() {
     );
     assert_eq!(catalog_over(dir.path()).latest(), Some(metadata(10, 1)));
 }
+
+/// The snapshot path cannot be listed: here it is a file, in production it can be a directory
+/// without read permission or a failing disk.
+///
+/// Purpose: startup cleanup and prune report it. Taking it for an empty directory would hide the
+/// fault, and the node would run as if it had no snapshot.
+#[tokio::test]
+async fn test_cleanup_fails_when_the_snapshot_directory_cannot_be_listed() {
+    let dir = tempdir().unwrap();
+    let not_a_directory = dir.path().join("snapshots");
+    fs::write(&not_a_directory, b"").unwrap();
+    let catalog = catalog_over(&not_a_directory);
+
+    assert!(catalog.remove_leftovers().await.is_err());
+    assert!(catalog.prune(1).await.is_err());
+}
