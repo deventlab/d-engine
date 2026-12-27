@@ -43,7 +43,8 @@ yet: it needs power loss and snapshots.
 2. **Heal.** No more loss, no new writes.
 3. **Settle.** Wait until every write has an answer, there is one leader and every node
    has applied everything committed.
-4. **Check every acknowledged write.** It must be on every node, once, at the same index.
+4. **Check every acknowledged write.** It must be on every node, once, at the same index,
+   with the value the client sent.
 
 Every step also runs checks 1 to 11. A panic anywhere fails the step. The fake disk and
 state machine panic when the engine breaks their contract, for example a log write with a
@@ -86,7 +87,7 @@ write has its own key, so no write can hide another.
 | R-1 | No stale read | Not started | #485 |
 | R-2 | No invented value | Not started | #485 |
 | R-3 | Monotonic reads | Not started | #485 |
-| F-1 | At the end: no acknowledged write is lost, same index everywhere | Done | |
+| F-1 | At the end: no acknowledged write is lost, same index and value everywhere | Done | |
 | F-2 | At the end: with faults removed, the cluster catches up, then serves | Catches up: done. Serves: not yet | #485 |
 
 \* For speed, checks 1 and 2 read only newly committed entries, and all of them every 100

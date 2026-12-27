@@ -372,3 +372,44 @@ async fn test_driver_settle_ends_on_a_full_check_step() {
         );
     }
 }
+
+/// Catches: a `check_acked` that checks where each write is but not the value it holds. After a
+/// clean run, node 2 overwrites one acknowledged write with another value, in place, as a bug
+/// that corrupts data would; the check must report the value.
+#[tokio::test(start_paused = true)]
+async fn test_driver_check_acked_reports_a_changed_value() {
+    use bytes::Bytes;
+    use d_engine_core::ApplyEntry;
+    use d_engine_core::BatchOp;
+    use d_engine_core::Command;
+    use d_engine_core::StateMachine;
+
+    let mut cluster = SimCluster::start(42, 3, 0.0, cluster_dir("changed-value")).await;
+    for _ in 0..5_000 {
+        step(&mut cluster).await;
+    }
+    cluster.heal().await;
+    cluster.settle().await.unwrap();
+    cluster.check_acked().await.unwrap();
+
+    let sm = cluster.state_machine(2);
+    let last = sm.last_applied();
+    let key = sm.positions().into_values().next().expect("seed 42 applied a write");
+    // A batch insert changes the value without recording a new position for the key.
+    let change = ApplyEntry {
+        index: last.index + 1,
+        term: last.term,
+        command: Command::Batch {
+            ops: vec![BatchOp::Insert {
+                key,
+                value: Bytes::from_static(b"changed"),
+            }],
+        },
+    };
+    sm.apply_chunk(&[change]).await.unwrap();
+
+    let result = cluster.check_acked().await;
+    stop(cluster).await;
+    let err = result.expect_err("a changed value is reported");
+    assert!(err.contains(r#"node 2 holds Some(b"changed")"#), "{err}");
+}

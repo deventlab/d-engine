@@ -15,6 +15,7 @@
 //! - Faults other than message loss: crashes, power loss, partitions.
 //! - Loss between a client and a node.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +25,7 @@ use d_engine_core::ClientApiError;
 use d_engine_core::ClientApiResult;
 use d_engine_core::RaftNodeConfig;
 use d_engine_core::RaftProbe;
+use d_engine_core::StateMachine;
 use d_engine_proto::common::NodeRole;
 use d_engine_proto::common::NodeStatus;
 use d_engine_proto::server::cluster::NodeMeta;
@@ -245,17 +247,16 @@ impl SimCluster {
         };
 
         let step = match write {
-            Some((number, node)) => {
+            Some((number, node, value)) => {
                 // `put` returns once the write commits, which takes the messages later steps
                 // deliver: waiting here would stall the run until the write times out. So the
                 // write waits in the background, and a later step picks up its result.
                 let client = self.nodes[node as usize - 1].engine.client();
                 let results = self.results_tx.clone();
                 tokio::spawn(async move {
-                    // The number is both key and value: no write overwrites another, so every
-                    // write stays in the state machine.
-                    let bytes = number.to_be_bytes();
-                    let result = client.put(bytes, bytes).await;
+                    // The number is the key: no write overwrites another, so every write stays
+                    // in the state machine.
+                    let result = client.put(number.to_be_bytes(), value).await;
                     // Fails only once the cluster is dropped, when no one reads results.
                     let _ = results.send((number, result));
                 });
@@ -404,18 +405,16 @@ impl SimCluster {
     /// # Errors
     /// Every acknowledged write that is missing, duplicated or misplaced on some node.
     pub async fn check_acked(&self) -> Result<(), String> {
-        let applied = (1..)
-            .zip(&self.nodes)
-            .map(|(id, node)| {
-                let writes = node
-                    .state_machine
-                    .positions()
-                    .iter()
-                    .map(|(&i, k)| (i, write_number(k)))
-                    .collect();
-                (id, writes)
-            })
-            .collect();
+        let mut applied = BTreeMap::new();
+        for (id, node) in (1..).zip(&self.nodes) {
+            // Log index -> (write number, the value this node holds for it).
+            let mut writes = BTreeMap::new();
+            for (index, key) in node.state_machine.positions() {
+                let value = node.state_machine.get(&key).expect("the fake never fails");
+                writes.insert(index, (write_number(&key), value));
+            }
+            applied.insert(id, writes);
+        }
         check_acked_writes(self.clients.acked(), &applied)
     }
 

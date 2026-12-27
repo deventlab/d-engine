@@ -7,7 +7,7 @@
 //! Every test names the wrong implementation it is there to catch (R6): if that implementation
 //! would still pass the test, the test proves nothing and must be changed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -98,6 +98,11 @@ fn rng() -> ChaCha8Rng {
     ChaCha8Rng::seed_from_u64(0)
 }
 
+/// What `send` returned, without the value.
+fn number_and_node(sent: Option<(u64, u32, bytes::Bytes)>) -> Option<(u64, u32)> {
+    sent.map(|(number, node, _)| (number, node))
+}
+
 /// Catches: numbers that start elsewhere or repeat, a busy client sent a second write, or a client
 /// sent to a node other than the one it would pick.
 #[test]
@@ -120,19 +125,19 @@ fn test_clients_send_numbers_writes_from_one_until_every_client_is_busy() {
     );
 }
 
-/// Catches: a success that is not recorded, is recorded as unknown, does not free the client, or
-/// moves the client off the node that took the write.
+/// Catches: a success that is not recorded, is recorded without the value sent, is recorded as
+/// unknown, does not free the client, or moves the client off the node that took the write.
 #[test]
 fn test_clients_success_is_acked_and_next_write_goes_to_same_node() {
     let mut clients = one_client();
     let mut rng = rng();
-    let (number, node) = clients.send(&mut rng).unwrap();
+    let (number, node, value) = clients.send(&mut rng).unwrap();
 
     clients.finish(number, Reply::Success);
 
-    assert_eq!(clients.acked(), &BTreeSet::from([1]));
+    assert_eq!(clients.acked(), &BTreeMap::from([(1, value)]));
     assert!(clients.unknown().is_empty());
-    assert_eq!(clients.send(&mut rng), Some((2, node)));
+    assert_eq!(number_and_node(clients.send(&mut rng)), Some((2, node)));
 }
 
 /// Catches: a failure recorded as acked, or a client that ignores the leader the reply named.
@@ -140,13 +145,13 @@ fn test_clients_success_is_acked_and_next_write_goes_to_same_node() {
 fn test_clients_failure_naming_leader_is_unknown_and_next_write_goes_to_leader() {
     let mut clients = one_client();
     let mut rng = rng();
-    let (number, _) = clients.send(&mut rng).unwrap();
+    let (number, _, _) = clients.send(&mut rng).unwrap();
 
     clients.finish(number, Reply::Failed { leader: Some(1) });
 
     assert!(clients.acked().is_empty());
     assert_eq!(clients.unknown(), &BTreeSet::from([1]));
-    assert_eq!(clients.send(&mut rng), Some((2, 1)));
+    assert_eq!(number_and_node(clients.send(&mut rng)), Some((2, 1)));
 }
 
 /// Catches: a failure recorded as acked, or a client that stays on the failed node.
@@ -154,14 +159,14 @@ fn test_clients_failure_naming_leader_is_unknown_and_next_write_goes_to_leader()
 fn test_clients_failure_naming_no_leader_is_unknown_and_next_write_goes_to_next_node() {
     let mut clients = one_client();
     let mut rng = rng();
-    let (number, node) = clients.send(&mut rng).unwrap();
+    let (number, node, _) = clients.send(&mut rng).unwrap();
     assert_eq!(node, 2);
 
     clients.finish(number, Reply::Failed { leader: None });
 
     assert!(clients.acked().is_empty());
     assert_eq!(clients.unknown(), &BTreeSet::from([1]));
-    assert_eq!(clients.send(&mut rng), Some((2, 3)));
+    assert_eq!(number_and_node(clients.send(&mut rng)), Some((2, 3)));
 }
 
 /// Catches: a book that quietly records a reply no client is waiting for, such as the same reply
@@ -171,7 +176,7 @@ fn test_clients_failure_naming_no_leader_is_unknown_and_next_write_goes_to_next_
 fn test_clients_second_reply_to_one_write_panics() {
     let mut clients = one_client();
     let mut rng = rng();
-    let (number, _) = clients.send(&mut rng).unwrap();
+    let (number, _, _) = clients.send(&mut rng).unwrap();
     clients.finish(number, Reply::Success);
 
     clients.finish(number, Reply::Success);
@@ -184,4 +189,17 @@ fn test_clients_reply_to_unsent_write_panics() {
     let mut clients = one_client();
 
     clients.finish(7, Reply::Success);
+}
+
+/// Catches: a book that sends the same value with every write, so a check could not tell one
+/// write's value from another's.
+#[test]
+fn test_clients_each_write_carries_its_own_value() {
+    let mut clients = one_client();
+    let mut rng = rng();
+    let (first, _, first_value) = clients.send(&mut rng).unwrap();
+    clients.finish(first, Reply::Success);
+    let (_, _, second_value) = clients.send(&mut rng).unwrap();
+
+    assert_ne!(first_value, second_value);
 }

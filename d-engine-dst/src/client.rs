@@ -5,9 +5,10 @@
 //! write gets a number no other write has, so the end of the run can check that each write the
 //! client was told succeeded is still there.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use rand::seq::IteratorRandom;
+use bytes::Bytes;
+use rand::{Rng, seq::IteratorRandom};
 use rand_chacha::ChaCha8Rng;
 
 /// Picks the node each write goes to.
@@ -17,8 +18,8 @@ pub struct SimClient {
     /// Where the next write goes, as a position in `nodes`: the node the client was told is
     /// leader, or else the next one in turn. A success leaves it where it is.
     next_position: usize,
-    /// The number of the write sent and not answered yet. A client sends one write at a time.
-    in_flight: Option<u64>,
+    /// The number and value of the write sent and not answered yet. One write at a time.
+    in_flight: Option<(u64, Bytes)>,
 }
 
 impl SimClient {
@@ -85,8 +86,8 @@ pub struct SimClients {
     /// The number the next write gets, whichever client sends it. It starts at 1 and only grows,
     /// so no two writes share a number.
     next_number: u64,
-    /// Writes the client was told succeeded.
-    acked: BTreeSet<u64>,
+    /// Writes the client was told succeeded: number -> the value it sent.
+    acked: BTreeMap<u64, Bytes>,
     /// Writes that ended any other way: each may or may not be in the log.
     unknown: BTreeSet<u64>,
 }
@@ -97,7 +98,7 @@ impl SimClients {
         Self {
             clients,
             next_number: 1,
-            acked: BTreeSet::new(),
+            acked: BTreeMap::new(),
             unknown: BTreeSet::new(),
         }
     }
@@ -107,16 +108,17 @@ impl SimClients {
     pub fn send(
         &mut self,
         rng: &mut ChaCha8Rng,
-    ) -> Option<(u64, u32)> {
+    ) -> Option<(u64, u32, Bytes)> {
         let client = self
             .clients
             .iter_mut()
             .filter(|client| client.in_flight.is_none())
             .choose(rng)?;
         let next = self.next_number;
-        client.in_flight = Some(next);
+        let value = Bytes::copy_from_slice(&rng.random::<u64>().to_be_bytes());
+        client.in_flight = Some((next, value.clone()));
         self.next_number += 1;
-        Some((next, client.next_node()))
+        Some((next, client.next_node(), value))
     }
 
     /// Records how write `number` ended, frees the client that sent it, and picks the node its
@@ -134,14 +136,14 @@ impl SimClients {
         let client = self
             .clients
             .iter_mut()
-            .find(|client| client.in_flight == Some(number))
+            .find(|client| client.in_flight.as_ref().is_some_and(|(n, _)| *n == number))
             .unwrap_or_else(|| panic!("write {number} is not in flight on any client"));
 
-        client.in_flight = None;
+        let (_, value) = client.in_flight.take().expect("found in flight above");
 
         match reply {
             Reply::Success => {
-                self.acked.insert(number);
+                self.acked.insert(number, value);
             }
             Reply::Failed {
                 leader: Some(leader_id),
@@ -157,7 +159,7 @@ impl SimClients {
     }
 
     /// The writes the client was told succeeded: what the receipt check needs.
-    pub fn acked(&self) -> &BTreeSet<u64> {
+    pub fn acked(&self) -> &BTreeMap<u64, Bytes> {
         &self.acked
     }
 
