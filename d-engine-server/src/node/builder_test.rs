@@ -589,6 +589,41 @@ async fn test_build_makes_the_missing_snapshot_after_power_loss_between_purge_an
     );
 }
 
+/// The first restart purged the log up to 9 and recorded a snapshot at (9, 4), then lost power
+/// before the node was running. The next restart finds everything covered: it must keep that
+/// snapshot and not make it again, or every restart would pay for one.
+#[tokio::test]
+#[traced_test]
+async fn test_build_keeps_the_snapshot_after_power_loss_right_after_it_was_recorded() {
+    let temp_dir = tempdir().unwrap();
+    let (storage_engine, _raft_log, file_sm) = log_and_state_machine(&temp_dir, 5).await;
+    drop(
+        build_node(&temp_dir, storage_engine.clone(), file_sm)
+            .await
+            .expect("first restart should succeed"),
+    );
+    assert_recorded_snapshot(&temp_dir, 9, 4, "the first restart must make the snapshot");
+    // A snapshot made again would replace this content.
+    let archive = snapshots_dir(&temp_dir).join("snapshot-9-4.tar.gz");
+    std::fs::write(&archive, b"made by the first restart").unwrap();
+
+    let file_sm = FileStateMachine::new(temp_dir.path().join("state_machine")).await.unwrap();
+    assert_eq!(
+        file_sm.last_applied().index,
+        9,
+        "the state machine kept its data"
+    );
+    build_node(&temp_dir, storage_engine, file_sm)
+        .await
+        .expect("second restart should succeed");
+
+    assert_eq!(
+        std::fs::read(&archive).unwrap(),
+        b"made by the first restart",
+        "the snapshot already covers the purged entries and must not be made again"
+    );
+}
+
 /// A power loss while the snapshot was being written left an archive at (9, 4) with no record.
 /// It is not a snapshot: startup must not take it for one, and must end with a recorded,
 /// complete snapshot at (9, 4).
