@@ -16,7 +16,7 @@ the stale temporary file is truncated on the next attempt — not appended to �
 transfer restarts cleanly. The leader retries automatically until the follower catches up.
 
 **Snapshot files are written atomically.**
-The receiver assembles chunks into a temporary file (`temp-snapshot.part.tar.gz`) and
+The receiver assembles chunks into a temporary file (named `.d-engine-tmp-…`) and
 performs an atomic rename to the final path only after all chunks pass checksum validation.
 A reader never observes a partially written snapshot file.
 

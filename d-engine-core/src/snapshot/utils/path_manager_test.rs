@@ -25,7 +25,7 @@ fn test_temp_work_path() {
     };
 
     let path = manager.temp_work_path(&log_id);
-    assert_eq!(path, PathBuf::from("/data/temp-100-5"));
+    assert_eq!(path, PathBuf::from("/data/.d-engine-tmp-100-5"));
 }
 
 #[test]
@@ -40,7 +40,7 @@ fn test_parse_final_snapshot_filename() {
 fn test_parse_temp_snapshot_filename() {
     let manager = SnapshotPathManager::new(PathBuf::from("/data"), "snapshot-".to_string());
 
-    let result = manager.parse_snapshot_filename("temp-100-5");
+    let result = manager.parse_snapshot_filename(".d-engine-tmp-100-5");
     assert_eq!(result, Some((100, 5)));
 }
 

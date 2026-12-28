@@ -163,13 +163,13 @@ fn test_remove_leftovers_keeps_the_recorded_snapshot_and_removes_the_rest() {
     write_snapshot(dir.path(), 10, 1);
     let leftover_files = [
         "snapshot-20-1.tar.gz",
-        "snapshot-20-1.meta.tmp",
-        "temp-snapshot.part.tar.gz",
+        ".d-engine-tmp-AbC123",
+        ".d-engine-tmp-XyZ789",
     ];
     for name in leftover_files {
         fs::write(dir.path().join(name), b"left by a power loss").unwrap();
     }
-    fs::create_dir_all(dir.path().join("temp-snapshot.part_20261226_000000/inner")).unwrap();
+    fs::create_dir_all(dir.path().join(".d-engine-tmp-20-1/inner")).unwrap();
 
     super::remove_leftovers_blocking(&path_mgr_over(dir.path())).unwrap();
 
@@ -181,7 +181,7 @@ fn test_remove_leftovers_keeps_the_recorded_snapshot_and_removes_the_rest() {
         dir.path().join("snapshot-10-1.meta").exists(),
         "its record kept"
     );
-    for name in leftover_files.iter().copied().chain(["temp-snapshot.part_20261226_000000"]) {
+    for name in leftover_files.iter().copied().chain([".d-engine-tmp-20-1"]) {
         assert!(
             !dir.path().join(name).exists(),
             "leftover {name} must be removed"
@@ -259,7 +259,7 @@ async fn test_publish_replaces_a_record_and_leaves_no_temporary_file() {
 }
 
 /// A temporary file a power loss left mid-write. Snapshot files are written under random names
-/// such as `.tmpAbC123`, so the name says nothing about what the file was.
+/// such as `.d-engine-tmp-AbC123`, so the name says nothing about what the file was.
 ///
 /// Purpose: startup removes it like any other unrecorded file.
 #[test]
@@ -267,12 +267,16 @@ async fn test_publish_replaces_a_record_and_leaves_no_temporary_file() {
 fn test_remove_leftovers_removes_a_randomly_named_temporary_file() {
     let dir = tempdir().unwrap();
     write_snapshot(dir.path(), 10, 1);
-    fs::write(dir.path().join(".tmpAbC123"), b"half of an archive").unwrap();
+    fs::write(
+        dir.path().join(".d-engine-tmp-AbC123"),
+        b"half of an archive",
+    )
+    .unwrap();
 
     super::remove_leftovers_blocking(&path_mgr_over(dir.path())).unwrap();
 
-    assert!(!dir.path().join(".tmpAbC123").exists());
-    assert!(logs_contain(".tmpAbC123"));
+    assert!(!dir.path().join(".d-engine-tmp-AbC123").exists());
+    assert!(logs_contain(".d-engine-tmp-AbC123"));
     assert!(dir.path().join("snapshot-10-1.tar.gz").exists());
     assert!(dir.path().join("snapshot-10-1.meta").exists());
 }
@@ -287,13 +291,23 @@ fn test_remove_leftovers_keeps_files_the_engine_did_not_write() {
     let dir = tempdir().unwrap();
     write_snapshot(dir.path(), 10, 1);
     fs::create_dir(dir.path().join("lost+found")).unwrap();
-    fs::write(dir.path().join("notes.txt"), b"written by an operator").unwrap();
+    fs::create_dir(dir.path().join("temp-backup")).unwrap();
+    for name in ["notes.txt", "snapshot-notes.txt", ".tmpAbC123"] {
+        fs::write(dir.path().join(name), b"written by an operator").unwrap();
+    }
     fs::write(dir.path().join("snapshot-20-1.tar.gz"), b"unrecorded").unwrap();
 
     super::remove_leftovers_blocking(&path_mgr_over(dir.path())).unwrap();
 
-    assert!(dir.path().join("lost+found").exists());
-    assert!(dir.path().join("notes.txt").exists());
+    for name in [
+        "lost+found",
+        "temp-backup",
+        "notes.txt",
+        "snapshot-notes.txt",
+        ".tmpAbC123",
+    ] {
+        assert!(dir.path().join(name).exists(), "{name} is not the engine's");
+    }
     assert!(
         !dir.path().join("snapshot-20-1.tar.gz").exists(),
         "a leftover of the engine is still removed"

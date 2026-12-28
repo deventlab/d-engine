@@ -375,7 +375,7 @@ mod create_snapshot_tests {
                 let db_path = path.join("state_machine");
                 fs::create_dir(&db_path).unwrap();
 
-                path.ends_with("temp-5-1")
+                path.ends_with(".d-engine-tmp-5-1")
             })
             .returning(|_| Ok(LogId { index: 5, term: 1 }));
         sm.expect_last_applied()
@@ -946,7 +946,7 @@ mod create_snapshot_tests {
 
         assert!(create_snapshot(&handler, &writer).await.is_err());
         assert!(
-            !snapshot_dir.join("temp-5-1").exists(),
+            !snapshot_dir.join(".d-engine-tmp-5-1").exists(),
             "orphaned temp dir was not cleaned up"
         );
     }
@@ -957,7 +957,7 @@ mod create_snapshot_tests {
     async fn test_create_snapshot_succeeds_despite_stale_temp_dir() {
         let temp_dir = tempfile::tempdir().unwrap();
         let snapshot_dir = temp_dir.path().join("snapshots");
-        let stale_temp_path = snapshot_dir.join("temp-5-1");
+        let stale_temp_path = snapshot_dir.join(".d-engine-tmp-5-1");
         fs::create_dir_all(stale_temp_path.join("sm.tmp")).unwrap();
 
         let mut sm = MockStateMachine::new();

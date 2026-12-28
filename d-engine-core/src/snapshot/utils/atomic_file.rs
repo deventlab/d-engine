@@ -7,6 +7,8 @@ use tempfile::NamedTempFile;
 #[cfg(test)]
 use mockall::automock;
 
+use crate::TEMP_PREFIX;
+
 /// How a published file is made durable.
 #[cfg_attr(test, automock)]
 pub(crate) trait Disk {
@@ -49,7 +51,7 @@ impl AtomicFile {
     pub(crate) fn create_in(dir: &Path) -> io::Result<Self> {
         std::fs::create_dir_all(dir)?;
         Ok(Self {
-            temp: NamedTempFile::new_in(dir)?,
+            temp: tempfile::Builder::new().prefix(TEMP_PREFIX).tempfile_in(dir)?,
         })
     }
 

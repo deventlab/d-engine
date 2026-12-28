@@ -2,6 +2,9 @@ use std::path::PathBuf;
 
 use d_engine_proto::common::LogId;
 
+/// Name prefix of unfinished snapshot files. Startup deletes them.
+pub(crate) const TEMP_PREFIX: &str = ".d-engine-tmp-";
+
 /// Centralized manager for all snapshot-related path generation and naming conventions.
 ///
 /// Encapsulates all path construction logic to ensure:
@@ -29,7 +32,7 @@ impl SnapshotPathManager {
         Self {
             base_dir,
             snapshot_prefix,
-            temp_prefix: "temp-".to_string(),
+            temp_prefix: TEMP_PREFIX.to_string(),
         }
     }
 

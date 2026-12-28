@@ -212,21 +212,11 @@ fn remove_leftovers_blocking(path_mgr: &SnapshotPathManager) -> std::io::Result<
     let paths: Vec<PathBuf> = entries.iter().map(|e| e.path()).collect();
     for entry in entries {
         let path = entry.path();
-        // Delete only what the engine writes: a mounted disk also holds files that are not ours.
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let ours = [
-            path_mgr.snapshot_prefix.as_str(),
-            path_mgr.temp_prefix.as_str(),
-            ".tmp",
-        ]
-        .into_iter()
-        .any(|prefix| name.starts_with(prefix));
-        if !ours {
-            continue;
-        }
-        // A record, readable or not, and the archive it names are kept.
-        let is_record = path.extension().is_some_and(|e| e == RECORD_EXTENSION);
-        if is_record || paths.contains(&record_path(&path)) {
+        // Delete only what the engine writes: unfinished files, and archives without a record.
+        let is_temp = entry.file_name().to_string_lossy().starts_with(&path_mgr.temp_prefix);
+        let is_unrecorded_archive = archive_boundary(&path, &path_mgr.snapshot_prefix).is_some()
+            && !paths.contains(&record_path(&path));
+        if !is_temp && !is_unrecorded_archive {
             continue;
         }
 

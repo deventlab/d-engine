@@ -695,20 +695,20 @@ async fn test_build_removes_leftover_snapshot_files_and_keeps_the_recorded_snaps
     std::fs::create_dir_all(&dir).unwrap();
     let leftovers = [
         "snapshot-3-4.tar.gz",
-        "snapshot-3-4.meta.tmp",
-        "temp-snapshot.part.tar.gz",
+        ".d-engine-tmp-AbC123",
+        ".d-engine-tmp-XyZ789",
     ];
     for name in leftovers {
         std::fs::write(dir.join(name), b"left by a power loss").unwrap();
     }
-    std::fs::create_dir_all(dir.join("temp-snapshot.part_20261226_000000")).unwrap();
+    std::fs::create_dir_all(dir.join(".d-engine-tmp-3-4")).unwrap();
 
     build_node(&temp_dir, storage_engine, file_sm)
         .await
         .expect("build should succeed");
 
     assert_recorded_snapshot(&temp_dir, 9, 4, "the recorded snapshot must be kept");
-    for name in leftovers.iter().copied().chain(["temp-snapshot.part_20261226_000000"]) {
+    for name in leftovers.iter().copied().chain([".d-engine-tmp-3-4"]) {
         assert!(
             !dir.join(name).exists(),
             "leftover {name} must be removed at startup"
