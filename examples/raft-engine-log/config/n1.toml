@@ -8,7 +8,6 @@ initial_cluster = [
 ]
 
 [raft.snapshot]
-enable = true
 
 # Log store settings; every key is optional and the values below are the defaults.
 [raft_engine]

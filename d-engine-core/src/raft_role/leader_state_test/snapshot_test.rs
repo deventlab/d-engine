@@ -8,11 +8,16 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use d_engine_proto::common::LogId;
+use d_engine_proto::common::NodeRole;
 use d_engine_proto::server::storage::SnapshotMetadata;
+use mockall::predicate::eq;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
 
+use crate::InternalEvent;
 use crate::MockPurgeExecutor;
+use crate::MockStateMachineHandler;
+use crate::NewCommitData;
 use crate::SnapshotError;
 use crate::config::RaftNodeConfig as CoreRaftNodeConfig;
 use crate::raft_role::leader_state::LeaderState;
@@ -68,6 +73,52 @@ async fn test_create_snapshot_event_starts_and_ignores_duplicates() {
         .expect("Should ignore duplicate snapshot creation");
     // Still true, no panic, no duplicate task
     assert!(state.snapshot_in_progress.load(Ordering::SeqCst));
+}
+
+/// Runs `handle_apply_completed` on a leader whose state machine handler answers `should_snapshot`
+/// with `should_snapshot`, and returns the events the leader sent.
+async fn events_after_apply(should_snapshot: bool) -> Vec<InternalEvent> {
+    let (_graceful_tx, graceful_rx) = watch::channel(());
+    let mut handler = MockStateMachineHandler::new();
+    handler
+        .expect_should_snapshot()
+        .with(eq(NewCommitData {
+            new_commit_index: 100,
+            role: NodeRole::Leader as i32,
+            current_term: 1,
+        }))
+        .times(1)
+        .returning(move |_| should_snapshot);
+    let context = MockBuilder::new(graceful_rx)
+        .with_state_machine_handler(handler)
+        .build_context();
+    let mut state = LeaderState::<MockTypeConfig>::new(1, context.node_config());
+    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel();
+
+    state
+        .handle_apply_completed(100, vec![], &context, &internal_event_tx)
+        .await
+        .expect("the leader handles ApplyCompleted");
+
+    std::iter::from_fn(|| internal_event_rx.try_recv().ok()).collect()
+}
+
+/// A leader snapshots its own state once enough entries are applied. Without this its log is
+/// never purged and grows until the node runs out of memory.
+#[tokio::test]
+async fn test_apply_completed_triggers_snapshot_when_condition_met() {
+    let events = events_after_apply(true).await;
+    assert!(
+        matches!(events.as_slice(), [InternalEvent::CreateSnapshotEvent]),
+        "expected exactly one CreateSnapshotEvent, got {events:?}"
+    );
+}
+
+/// Below the threshold the leader must not snapshot, or every apply would pay for one.
+#[tokio::test]
+async fn test_apply_completed_does_not_trigger_snapshot_when_condition_not_met() {
+    let events = events_after_apply(false).await;
+    assert!(events.is_empty(), "expected no event, got {events:?}");
 }
 
 /// Test that snapshot_in_progress is reset after SnapshotCreated event

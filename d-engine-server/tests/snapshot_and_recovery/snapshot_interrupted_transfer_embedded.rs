@@ -1,6 +1,6 @@
 //! Snapshot interrupted transfer recovery tests (Embedded mode)
 //!
-//! Verifies that a stale `temp-snapshot.part.tar.gz` left on disk from a
+//! Verifies that a stale `.d-engine-tmp-AbC123` left on disk from a
 //! previously interrupted transfer is truncated (not appended to) when a
 //! new SnapshotAssembler starts, producing a clean snapshot on retry.
 //!
@@ -25,7 +25,7 @@ use crate::common::wait_for_snapshot;
 ///
 /// ## Scenario
 ///
-/// Before the Learner starts, a garbage `temp-snapshot.part.tar.gz` is injected into
+/// Before the Learner starts, a garbage `.d-engine-tmp-AbC123` is injected into
 /// its snapshot directory — exactly what happens when a transfer is interrupted mid-way
 /// and the process is restarted.  Without the fix (append mode), the new transfer would
 /// append fresh chunks to the stale data, producing a corrupted tar.gz that fails to
@@ -36,7 +36,7 @@ use crate::common::wait_for_snapshot;
 ///
 /// 1. Start 3-node cluster (snapshot_threshold = 100).
 /// 2. Write 150 entries — triggers snapshot + log purge.
-/// 3. Inject 4 KB of garbage bytes as `temp-snapshot.part.tar.gz` in Node 4's snapshot dir.
+/// 3. Inject 4 KB of garbage bytes as `.d-engine-tmp-AbC123` in Node 4's snapshot dir.
 /// 4. Start Learner Node 4 (stale file already present, simulates restart after failure).
 /// 5. Wait for Learner to catch up to all 150 entries.
 /// 6. Verify stale temp file has been replaced by the final snapshot file.
@@ -46,7 +46,7 @@ use crate::common::wait_for_snapshot;
 ///
 /// Learner successfully applies snapshot despite stale temp file
 /// All 150 entries present with correct values
-/// `temp-snapshot.part.tar.gz` replaced — no corruption
+/// `.d-engine-tmp-AbC123` replaced — no corruption
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[traced_test]
 #[serial]
@@ -137,7 +137,7 @@ retained_log_entries = {RETAINED_LOGS}
     // (snapshots are always at data_dir/snapshots, not independently configurable).
     let node4_snap_dir = data_dir.join("node4/db/snapshots");
     tokio::fs::create_dir_all(&node4_snap_dir).await?;
-    let stale_path = node4_snap_dir.join("temp-snapshot.part.tar.gz");
+    let stale_path = node4_snap_dir.join(".d-engine-tmp-AbC123");
     tokio::fs::write(&stale_path, vec![0xAAu8; 4096]).await?;
     info!(
         "Injected stale temp file: {:?} (4096 bytes of garbage)",
@@ -206,7 +206,7 @@ retained_log_entries = {RETAINED_LOGS}
     // Stale temp file must be gone — replaced by the final snapshot
     assert!(
         !stale_path.exists(),
-        "stale temp-snapshot.part.tar.gz must have been replaced by the final snapshot file"
+        "stale .d-engine-tmp-AbC123 must have been replaced by the final snapshot file"
     );
     assert!(
         wait_for_snapshot(&node4_snap_dir, Duration::from_secs(5)).await,

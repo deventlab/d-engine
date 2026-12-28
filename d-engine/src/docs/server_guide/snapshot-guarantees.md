@@ -16,7 +16,7 @@ the stale temporary file is truncated on the next attempt — not appended to �
 transfer restarts cleanly. The leader retries automatically until the follower catches up.
 
 **Snapshot files are written atomically.**
-The receiver assembles chunks into a temporary file (`temp-snapshot.part.tar.gz`) and
+The receiver assembles chunks into a temporary file (named `.d-engine-tmp-…`) and
 performs an atomic rename to the final path only after all chunks pass checksum validation.
 A reader never observes a partially written snapshot file.
 
@@ -79,9 +79,8 @@ follower can fall and still catch up via AppendEntries instead of a full snapsho
 A new node must replicate at least as fast as the cluster's write rate. Snapshotting
 bounds the backlog, not the rate: if the node's network/disk cannot sustain the write
 throughput, it will never catch up. Provision adequate resources, or add the node
-during a low-write window. Do not disable snapshotting (`raft.snapshot.enable = false`)
-or set `max_log_entries_before_snapshot` unreasonably large, or the backlog grows
-without bound.
+during a low-write window. Snapshots cannot be turned off, but do not set
+`max_log_entries_before_snapshot` unreasonably large, or the backlog grows without bound.
 
 Snapshot transfer has no active bandwidth throttle — it relies on `push_queue_size`
 (bounded channel) for backpressure, the same approach etcd takes. There is no

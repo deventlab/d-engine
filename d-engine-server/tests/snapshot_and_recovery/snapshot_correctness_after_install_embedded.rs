@@ -13,6 +13,8 @@ use std::time::Duration;
 use d_engine_core::capture_logs_globally_filtered;
 use d_engine_core::logs_contain_globally_since;
 use d_engine_server::DefaultEmbeddedEngine;
+use d_engine_server::StateMachine;
+use d_engine_server::StorageEngine;
 use d_engine_server::open_rocksdb;
 use serial_test::serial;
 use tracing::info;
@@ -265,6 +267,19 @@ retained_log_entries = {RETAINED_LOGS}
     Ok(())
 }
 
+/// Index of the newest snapshot with a record in `dir`, or 0 when there is none.
+fn newest_recorded_snapshot(dir: &std::path::Path) -> u64 {
+    std::fs::read_dir(dir)
+        .expect("snapshot directory exists")
+        .filter_map(|entry| {
+            let name = entry.expect("readable entry").file_name().into_string().ok()?;
+            let stem = name.strip_prefix("snapshot-")?.strip_suffix(".meta")?;
+            stem.split_once('-')?.0.parse().ok()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// Test: follower that reconnects BEYOND the retained-log buffer must recover via
 /// InstallSnapshot, not AppendEntries.
 ///
@@ -287,6 +302,9 @@ retained_log_entries = {RETAINED_LOGS}
 ///    snapshot threshold (20), so the leader's retained window ends up starting well above index 5
 ///    — C's frozen position is now behind the purge boundary, not just behind the leader.
 /// 5. Restart C with its persisted DB and wait for it to catch up to all 45 entries.
+/// 6. Stop C, write 3 more entries, stop the cluster and cut those 3 entries off the leader's log, as
+///    a power loss can (#528). Restart only the leader and C: C must get them from a snapshot the
+///    leader makes at startup, and a new write must commit.
 ///
 /// ## Expected Results (this is the assertion that must currently FAIL before #436 is fixed)
 ///
@@ -493,9 +511,140 @@ retained_log_entries = {RETAINED_LOGS}
         assertion by accident."
     );
 
-    for engine in engines.into_iter().flatten() {
-        let _ = engine.stop().await;
+    // Phase 8: after catching up through a snapshot, the follower must go back to ordinary log
+    // replication. A few more writes stay well below the snapshot threshold, so they can only
+    // reach the follower as log entries: it must apply them without installing another snapshot.
+    let installs = |logs: &std::sync::Arc<std::sync::Mutex<Vec<String>>>| {
+        logs.lock().unwrap()[since..]
+            .iter()
+            .filter(|l| l.contains("Snapshot stream successfully received and applied"))
+            .count()
+    };
+    let installs_before = installs(&logs);
+    const AFTER_CATCHUP_ENTRIES: u64 = 3;
+    for i in total_entries..total_entries + AFTER_CATCHUP_ENTRIES {
+        leader_client
+            .put(
+                format!("key_{i}").into_bytes(),
+                format!("value_{i}").into_bytes(),
+            )
+            .await?;
     }
+    let newest_key = format!("key_{}", total_entries + AFTER_CATCHUP_ENTRIES - 1).into_bytes();
+    let mut replicated = false;
+    for _ in 0..50 {
+        if follower_engine.client().get_eventual(newest_key.clone()).await?.is_some() {
+            replicated = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(
+        replicated,
+        "writes made after the follower caught up must reach it through log replication"
+    );
+    assert_eq!(
+        installs(&logs),
+        installs_before,
+        "the follower must not install another snapshot to receive entries the leader still holds"
+    );
+
+    // Phase 9 (#528): a power loss takes the end of the leader's log but not of its state machine.
+    // Entries the follower still needs then exist only in the leader's state machine, and the
+    // leader's newest snapshot is older than the follower's own state. The leader must make a
+    // snapshot at startup, or it resends the old one forever and no write ever commits.
+    const LOST_ENTRIES: u64 = 3;
+    let entries_before_loss = total_entries + AFTER_CATCHUP_ENTRIES;
+    let entries_after_loss = entries_before_loss + LOST_ENTRIES;
+    engines[follower_idx].take().unwrap().stop().await?;
+    for i in entries_before_loss..entries_after_loss {
+        leader_client
+            .put(
+                format!("key_{i}").into_bytes(),
+                format!("value_{i}").into_bytes(),
+            )
+            .await?;
+    }
+    for engine in engines.iter_mut() {
+        if let Some(engine) = engine.take() {
+            engine.stop().await?;
+        }
+    }
+
+    let (leader_config_path, leader_db_path) = node_paths[leader_idx].clone();
+    let (storage, sm) = open_rocksdb(&leader_db_path)?;
+    let applied = sm.last_applied().index;
+    assert_eq!(
+        storage.last_index(),
+        applied,
+        "precondition: before the loss the leader's log ends at its last applied entry"
+    );
+    let first_lost = applied - LOST_ENTRIES + 1;
+    storage.truncate(first_lost).await?;
+    storage.flush()?;
+    let newest_snapshot = newest_recorded_snapshot(&leader_snapshots_dir);
+    assert!(
+        newest_snapshot < first_lost,
+        "precondition: no snapshot covers the lost entries: newest {newest_snapshot}, first lost {first_lost}"
+    );
+
+    // Only the leader and the follower come back, so a write needs both of them to commit. The
+    // follower's log is shorter, so it cannot win the election.
+    let since = logs.lock().unwrap().len();
+    let (follower_storage, follower_sm) = open_rocksdb(&follower_db_path)?;
+    let (leader, follower) = tokio::try_join!(
+        DefaultEmbeddedEngine::start_custom(
+            &leader_db_path,
+            Arc::new(storage),
+            sm,
+            Some(leader_config_path.to_str().unwrap()),
+        ),
+        DefaultEmbeddedEngine::start_custom(
+            &follower_db_path,
+            Arc::new(follower_storage),
+            follower_sm,
+            Some(follower_config_path.to_str().unwrap()),
+        ),
+    )?;
+
+    let newest_key = b"after_power_loss".to_vec();
+    let recovered = tokio::time::timeout(Duration::from_secs(20), async {
+        while leader.client().put(newest_key.clone(), b"committed".to_vec()).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        while !matches!(
+            follower.client().get_eventual(newest_key.clone()).await,
+            Ok(Some(_))
+        ) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(
+        recovered.is_ok(),
+        "a new write must commit and reach the follower after the power loss"
+    );
+    for i in 0..entries_after_loss {
+        assert_eq!(
+            follower
+                .client()
+                .get_eventual(format!("key_{i}").into_bytes())
+                .await?
+                .unwrap_or_default(),
+            format!("value_{i}").into_bytes(),
+            "key_{i} must be on the follower, including the entries the leader's log lost"
+        );
+    }
+    assert!(
+        logs_contain_globally_since(
+            &logs,
+            since,
+            "Snapshot stream successfully received and applied"
+        ),
+        "the lost entries are in no log, so the follower can only get them from a snapshot"
+    );
+    leader.stop().await?;
+    follower.stop().await?;
 
     Ok(())
 }

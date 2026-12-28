@@ -440,7 +440,8 @@ fn node_config(
             status: NodeStatus::Active as i32,
         })
         .collect();
-    config.raft.snapshot.enable = false;
+    // Snapshots are not simulated yet (#502): no run applies enough entries to trigger one.
+    config.raft.snapshot.max_log_entries_before_snapshot = u64::MAX;
     config.raft.general_raft_timeout_duration_in_ms = client_timeout.as_millis() as u64;
     config
 }

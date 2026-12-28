@@ -4,6 +4,7 @@ use d_engine_proto::common::NodeStatus;
 use d_engine_proto::server::cluster::NodeMeta;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use d_engine_core::Error;
 use d_engine_core::MockStateMachine;
@@ -21,6 +22,7 @@ use tracing_test::traced_test;
 use crate::FileStateMachine;
 use crate::FileStorageEngine;
 use crate::network::grpc::grpc_transport::GrpcTransport;
+use crate::node::DataDirLock;
 use crate::node::NodeBuilder;
 use crate::node::RaftTypeConfig;
 use crate::test_utils::insert_raft_log;
@@ -435,4 +437,345 @@ async fn test_build_without_a_transport_fails() {
         ),
         "expected NodeStartFailed about the missing transport"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Startup when the log was purged past the newest snapshot (#528).
+//
+// A follower applies committed entries before its own copy of the log is synced. If the state
+// machine reaches disk and the log does not, a power loss leaves the state machine ahead of the
+// log. At startup the log is then purged up to the state machine's applied entry, and those
+// entries exist on this node only inside the state machine. When this node leads, a follower
+// that needs them can only be sent a snapshot, so a snapshot must cover everything the log
+// purged. Without one the leader keeps sending its older snapshot, the follower keeps ignoring
+// it, and the cluster stops serving.
+// ---------------------------------------------------------------------------------------------
+
+/// The node's database directory and the snapshot directory inside it.
+fn db_path(temp_dir: &TempDir) -> PathBuf {
+    temp_dir.path().join("db_path")
+}
+
+fn snapshots_dir(temp_dir: &TempDir) -> PathBuf {
+    db_path(temp_dir).join("snapshots")
+}
+
+/// The file names in the snapshot directory, sorted; empty when the directory does not exist.
+fn snapshot_files(temp_dir: &TempDir) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(snapshots_dir(temp_dir)) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A recorded snapshot at (index, term): its archive and its record are both on disk.
+fn assert_recorded_snapshot(
+    temp_dir: &TempDir,
+    index: u64,
+    term: u64,
+    why: &str,
+) {
+    let dir = snapshots_dir(temp_dir);
+    let archive = dir.join(format!("snapshot-{index}-{term}.tar.gz"));
+    let record = dir.join(format!("snapshot-{index}-{term}.meta"));
+    let files = snapshot_files(temp_dir);
+    assert!(
+        record.is_file(),
+        "{why}: no record for a snapshot at ({index}, {term}); snapshot dir holds {files:?}"
+    );
+    assert!(
+        std::fs::metadata(&archive).map(|m| m.len() > 0).unwrap_or(false),
+        "{why}: the recorded snapshot at ({index}, {term}) has no archive; snapshot dir holds {files:?}"
+    );
+}
+
+/// A log of `log_len` entries in term 4 and a state machine that applied entries 1..=9 in term
+/// 4, both on disk in `temp_dir`.
+async fn log_and_state_machine(
+    temp_dir: &TempDir,
+    log_len: u64,
+) -> (
+    Arc<FileStorageEngine>,
+    Arc<RaftLogCore<RaftTypeConfig<FileStorageEngine, FileStateMachine>>>,
+    FileStateMachine,
+) {
+    let storage_engine =
+        Arc::new(FileStorageEngine::new(temp_dir.path().join("storage_engine")).unwrap());
+    let raft_log = RaftLogCore::<RaftTypeConfig<FileStorageEngine, FileStateMachine>>::new(
+        1,
+        storage_engine.clone(),
+        None,
+        5000,
+    )
+    .expect("RaftLogCore::new");
+    if log_len > 0 {
+        insert_raft_log(&raft_log, (1..=log_len).collect(), 4).await;
+    }
+    let file_sm = FileStateMachine::new(temp_dir.path().join("state_machine")).await.unwrap();
+    insert_state_machine(&file_sm, (1..=9).collect(), 4).await;
+    (storage_engine, raft_log, file_sm)
+}
+
+async fn build_node(
+    temp_dir: &TempDir,
+    storage_engine: Arc<FileStorageEngine>,
+    file_sm: FileStateMachine,
+) -> crate::Result<NodeBuilder<FileStorageEngine, FileStateMachine>> {
+    let (_shutdown_tx, shutdown_rx) = watch::channel(());
+    let builder = NodeBuilder::<FileStorageEngine, FileStateMachine>::new_from_db_path(
+        db_path(temp_dir).to_str().unwrap(),
+        shutdown_rx,
+    )
+    .state_machine(file_sm)
+    .storage_engine(storage_engine);
+    with_grpc_transport(builder).build().await
+}
+
+/// The state machine applied entries 1..=9, the log reached disk only up to 5, and there is no
+/// snapshot. Startup purges the log up to 9, so entries 6..=9 exist only in the state machine:
+/// startup must leave a recorded snapshot at (9, 4) that covers them.
+#[tokio::test]
+#[traced_test]
+async fn test_build_leaves_a_snapshot_covering_a_log_purged_past_the_newest_snapshot() {
+    let temp_dir = tempdir().unwrap();
+    let (storage_engine, _raft_log, file_sm) = log_and_state_machine(&temp_dir, 5).await;
+
+    build_node(&temp_dir, storage_engine.clone(), file_sm)
+        .await
+        .expect("build should succeed");
+
+    for index in 1..=5 {
+        assert!(
+            storage_engine.entry_at(index).unwrap().is_none(),
+            "entry {index} must be purged: the state machine is at 9"
+        );
+    }
+    assert_recorded_snapshot(&temp_dir, 9, 4, "entries 6..=9 were purged from the log");
+}
+
+/// The first restart purged the log up to 9 and lost power again before it made a snapshot.
+/// On the next restart the log and the state machine already agree, so nothing is purged, but
+/// entries up to 9 are still covered by no snapshot: startup must make one now.
+#[tokio::test]
+#[traced_test]
+async fn test_build_makes_the_missing_snapshot_after_power_loss_between_purge_and_snapshot() {
+    let temp_dir = tempdir().unwrap();
+    let (storage_engine, raft_log, file_sm) = log_and_state_machine(&temp_dir, 5).await;
+    // The first restart's purge, then the power loss: no snapshot was made.
+    raft_log
+        .align_with_state_machine(file_sm.last_applied())
+        .await
+        .expect("first restart purges the log up to 9");
+    drop(raft_log);
+    assert!(
+        snapshot_files(&temp_dir).iter().all(|f| !f.ends_with(".meta")),
+        "the first restart must have left no snapshot"
+    );
+
+    build_node(&temp_dir, storage_engine, file_sm)
+        .await
+        .expect("build should succeed");
+
+    assert_recorded_snapshot(
+        &temp_dir,
+        9,
+        4,
+        "the log was purged up to 9 on the restart before",
+    );
+}
+
+/// The first restart purged the log up to 9 and recorded a snapshot at (9, 4), then lost power
+/// before the node was running. The next restart finds everything covered: it must keep that
+/// snapshot and not make it again, or every restart would pay for one.
+#[tokio::test]
+#[traced_test]
+async fn test_build_keeps_the_snapshot_after_power_loss_right_after_it_was_recorded() {
+    let temp_dir = tempdir().unwrap();
+    let (storage_engine, _raft_log, file_sm) = log_and_state_machine(&temp_dir, 5).await;
+    drop(
+        build_node(&temp_dir, storage_engine.clone(), file_sm)
+            .await
+            .expect("first restart should succeed"),
+    );
+    assert_recorded_snapshot(&temp_dir, 9, 4, "the first restart must make the snapshot");
+    // A snapshot made again would replace this content.
+    let archive = snapshots_dir(&temp_dir).join("snapshot-9-4.tar.gz");
+    std::fs::write(&archive, b"made by the first restart").unwrap();
+
+    let file_sm = FileStateMachine::new(temp_dir.path().join("state_machine")).await.unwrap();
+    assert_eq!(
+        file_sm.last_applied().index,
+        9,
+        "the state machine kept its data"
+    );
+    build_node(&temp_dir, storage_engine, file_sm)
+        .await
+        .expect("second restart should succeed");
+
+    assert_eq!(
+        std::fs::read(&archive).unwrap(),
+        b"made by the first restart",
+        "the snapshot already covers the purged entries and must not be made again"
+    );
+}
+
+/// A power loss while the snapshot was being written left an archive at (9, 4) with no record.
+/// It is not a snapshot: startup must not take it for one, and must end with a recorded,
+/// complete snapshot at (9, 4).
+#[tokio::test]
+#[traced_test]
+async fn test_build_does_not_count_an_unrecorded_archive_as_the_covering_snapshot() {
+    let temp_dir = tempdir().unwrap();
+    let (storage_engine, _raft_log, file_sm) = log_and_state_machine(&temp_dir, 5).await;
+    std::fs::create_dir_all(snapshots_dir(&temp_dir)).unwrap();
+    std::fs::write(
+        snapshots_dir(&temp_dir).join("snapshot-9-4.tar.gz"),
+        b"cut short",
+    )
+    .unwrap();
+
+    build_node(&temp_dir, storage_engine, file_sm)
+        .await
+        .expect("build should succeed");
+
+    assert_recorded_snapshot(
+        &temp_dir,
+        9,
+        4,
+        "the archive left by the power loss had no record",
+    );
+    let archive = snapshots_dir(&temp_dir).join("snapshot-9-4.tar.gz");
+    assert_ne!(
+        std::fs::read(&archive).unwrap(),
+        b"cut short",
+        "the recorded snapshot must not be the archive the power loss cut short"
+    );
+}
+
+/// The log holds every entry the state machine applied, in the same term: a normal restart.
+/// Startup must neither purge the log nor make a snapshot, or every restart would pay for one.
+#[tokio::test]
+#[traced_test]
+async fn test_build_makes_no_snapshot_when_the_log_holds_the_applied_entry() {
+    let temp_dir = tempdir().unwrap();
+    let (storage_engine, _raft_log, file_sm) = log_and_state_machine(&temp_dir, 12).await;
+
+    build_node(&temp_dir, storage_engine.clone(), file_sm)
+        .await
+        .expect("build should succeed");
+
+    for index in 1..=12 {
+        assert!(
+            storage_engine.entry_at(index).unwrap().is_some(),
+            "entry {index} must stay: the log agrees with the state machine"
+        );
+    }
+    assert!(
+        snapshot_files(&temp_dir).iter().all(|f| !f.ends_with(".meta")),
+        "a normal restart must not make a snapshot; snapshot dir holds {:?}",
+        snapshot_files(&temp_dir)
+    );
+}
+
+/// Files a power loss can leave in the snapshot directory: an archive that was never recorded, a
+/// record written to its temporary name only, and the parts of a snapshot that was being
+/// received. None of them is a snapshot. Startup must remove each one and keep the recorded
+/// snapshot. That each removal is logged is checked where the log line is written.
+#[tokio::test]
+#[traced_test]
+async fn test_build_removes_leftover_snapshot_files_and_keeps_the_recorded_snapshot() {
+    let temp_dir = tempdir().unwrap();
+    let (storage_engine, _raft_log, file_sm) = log_and_state_machine(&temp_dir, 5).await;
+    let dir = snapshots_dir(&temp_dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let leftovers = [
+        "snapshot-3-4.tar.gz",
+        ".d-engine-tmp-AbC123",
+        ".d-engine-tmp-XyZ789",
+    ];
+    for name in leftovers {
+        std::fs::write(dir.join(name), b"left by a power loss").unwrap();
+    }
+    std::fs::create_dir_all(dir.join(".d-engine-tmp-3-4")).unwrap();
+
+    build_node(&temp_dir, storage_engine, file_sm)
+        .await
+        .expect("build should succeed");
+
+    assert_recorded_snapshot(&temp_dir, 9, 4, "the recorded snapshot must be kept");
+    for name in leftovers.iter().copied().chain([".d-engine-tmp-3-4"]) {
+        assert!(
+            !dir.join(name).exists(),
+            "leftover {name} must be removed at startup"
+        );
+    }
+}
+
+/// The caller cancels `build()` while recovery is changing the snapshot directory, then starts
+/// the node again in the same process. Recovery cannot be stopped halfway, so it must keep the
+/// data directory locked until it is done: otherwise the second start works in the directory at
+/// the same time, and the first one can delete the snapshot the second one just made.
+///
+/// The runtime has one blocking thread and the test occupies it, so recovery is held at its
+/// first file operation for as long as the test needs.
+#[test]
+fn test_build_cancelled_during_recovery_keeps_data_dir_locked_until_recovery_ends() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let temp_dir = tempdir().unwrap();
+        let (storage_engine, _raft_log, file_sm) = log_and_state_machine(&temp_dir, 5).await;
+        let leftover = snapshots_dir(&temp_dir).join("snapshot-9-4.tar.gz");
+        std::fs::create_dir_all(snapshots_dir(&temp_dir)).unwrap();
+        std::fs::write(&leftover, b"cut short").unwrap();
+
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _ = release_rx.recv();
+        });
+
+        // The timeout drops the build() future: that is the cancellation.
+        let build = build_node(&temp_dir, storage_engine, file_sm);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), build).await.is_err(),
+            "build() must still be in recovery when it is cancelled"
+        );
+        assert_eq!(
+            std::fs::read(&leftover).unwrap(),
+            b"cut short",
+            "recovery must not have reached the snapshot directory yet"
+        );
+        assert!(
+            DataDirLock::acquire(&db_path(&temp_dir)).is_err(),
+            "the data directory was unlocked while recovery still had files to change"
+        );
+
+        release_tx.send(()).unwrap();
+        blocker.await.unwrap();
+        let _lock = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Ok(lock) = DataDirLock::acquire(&db_path(&temp_dir)) {
+                    break lock;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the data directory must be unlocked once recovery ends");
+
+        assert_recorded_snapshot(&temp_dir, 9, 4, "recovery must finish before it unlocks");
+        assert_ne!(
+            std::fs::read(&leftover).unwrap(),
+            b"cut short",
+            "the leftover archive must have been replaced by a complete snapshot"
+        );
+    });
 }

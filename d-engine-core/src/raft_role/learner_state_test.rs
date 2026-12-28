@@ -1963,54 +1963,6 @@ async fn test_apply_completed_does_not_trigger_snapshot_when_condition_not_met()
     );
 }
 
-/// Test: Learner ApplyCompleted respects snapshot config disabled state
-///
-/// Purpose: Verify that snapshots are not triggered when snapshot feature is disabled.
-///
-/// Scenario:
-/// - Learner receives ApplyCompleted event
-/// - Snapshot is DISABLED in config (enable = false)
-/// - State machine handler would indicate snapshot (returns true)
-///
-/// Expected:
-/// - No CreateSnapshotEvent is sent (config takes precedence)
-/// - ApplyCompleted is processed without attempting snapshot
-#[tokio::test]
-async fn test_apply_completed_respects_snapshot_disabled_config() {
-    let (_graceful_tx, graceful_rx) = watch::channel(());
-
-    // Create a mock state machine handler
-    let mock_sm_handler = MockStateMachineHandler::new();
-
-    // Build context with snapshot disabled and mock handler
-    let mut node_config = node_config("/tmp/test_learner_snapshot_disabled");
-    node_config.raft.snapshot.enable = false;
-
-    let context = MockBuilder::new(graceful_rx)
-        .with_state_machine_handler(mock_sm_handler)
-        .with_node_config(node_config)
-        .build_context();
-
-    let mut learner = LearnerState::<MockTypeConfig>::new(1, context.node_config.clone(), None);
-
-    let (internal_event_tx, mut internal_event_rx) = mpsc::unbounded_channel::<InternalEvent>();
-
-    // ACTION: Handle ApplyCompleted event
-    let result = learner.handle_apply_completed(100, vec![], &context, &internal_event_tx).await;
-
-    // VERIFY 1: Event handling succeeds
-    assert!(
-        result.is_ok(),
-        "ApplyCompleted should be handled successfully"
-    );
-
-    // VERIFY 2: No snapshot event is sent (snapshot disabled in config)
-    assert!(
-        internal_event_rx.try_recv().is_err(),
-        "Should not send snapshot event when snapshot is disabled in config"
-    );
-}
-
 /// Spawns a fake Worker that answers exactly one `InstallSnapshot` command with `result`,
 /// then exits. Returns a `StateMachineCommandSender` wired to it — stands in for the real
 /// `StateMachineWorker`, which isn't running in these role-layer unit tests.

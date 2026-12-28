@@ -1,50 +1,16 @@
-//! The `StateMachineHandler` module provides a core component for managing both
-//! write operations and read requests against the `StateMachine`.
-//!
-//! Snapshot related responbilities:
-//! - Creating/Deleting temporary snapshot files
-//! - Finalizing snapshot file naming and organization
-//! - Version control of snapshots
-//! - File system I/O operations for snapshots
-//! - Handling file locks and concurrency control
-//!
-//! ## Relationship Between `StateMachineHandler` and `StateMachine`
-//! The `StateMachineHandler` serves as the primary interface for interacting
-//! with the `StateMachine`. Its dual responsibilities are:
-//! 1. Applying committed log entries to the `StateMachine` to maintain state consistency
-//! 2. Directly servicing client read requests through state machine queries
-//!
-//! While maintaining separation from the `StateMachine` itself, the handler
-//! leverages the `StateMachine` trait for both state updates and read
-//! operations. This design centralizes all state access points while preserving
-//! separation of concerns.
-//!
-//! ## Design Recommendations
-//! - **Customization Focus**: Developers should prioritize extending the `StateMachine`
-//!   implementation rather than modifying the `StateMachineHandler`. The handler is intentionally
-//!   generic and battle-tested, serving as:
-//!   - Write coordinator for log application
-//!   - Read router for direct state queries
-//! - **State Access Unification**: All state access (both write and read) should flow through the
-//!   handler to leverage:
-//!   - Consistent concurrency control
-//!   - Atomic visibility guarantees
-//!   - Linearizable read optimizations
+//! Everything that touches the state machine: applying committed entries (the writer, run only
+//! by the worker so applies never overlap), and reading it (how far it has applied, waiting for
+//! an index, reading keys). Snapshot files are handled in `crate::snapshot`.
 
-mod applied_state;
+pub(crate) mod applied_state;
 mod command;
-mod default_state_machine_handler;
-mod snapshot_assembler;
-mod snapshot_catalog;
-mod snapshot_policy;
+mod handler;
 mod worker;
 mod worker_handle;
 mod writer;
 
 pub use command::*;
-pub use default_state_machine_handler::*;
-pub(crate) use snapshot_assembler::*;
-pub use snapshot_policy::*;
+pub use handler::*;
 pub use worker::*;
 pub use worker_handle::*;
 pub use writer::*;
@@ -52,15 +18,15 @@ pub use writer::*;
 #[cfg(test)]
 mod command_test;
 #[cfg(test)]
-mod default_state_machine_handler_test;
-#[cfg(test)]
-mod snapshot_assembler_test;
+mod handler_test;
 #[cfg(test)]
 mod wait_applied_test;
 #[cfg(test)]
 mod worker_handle_test;
 #[cfg(test)]
 mod worker_test;
+#[cfg(test)]
+mod writer_test;
 
 use async_trait::async_trait;
 use d_engine_proto::server::storage::SnapshotChunk;

@@ -20,7 +20,6 @@ enable_backpressure = false
 enable_batch = false
 
 [raft.snapshot]
-enable = false
 
 [raft.replication]
 max_inflight_append_requests = 256

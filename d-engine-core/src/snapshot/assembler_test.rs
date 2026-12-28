@@ -95,24 +95,6 @@ async fn handle_empty_chunk() {
 
 #[tokio::test]
 #[traced_test]
-async fn verify_flush_operation() {
-    let dir = tempdir().unwrap();
-    let path_mgr = Arc::new(SnapshotPathManager::new(
-        dir.path().to_path_buf(),
-        "snapshot-".to_string(),
-    ));
-    let mut assembler = SnapshotAssembler::new(path_mgr.clone()).await.unwrap();
-
-    assembler.write_chunk(0, Bytes::from(vec![0; 4096])).await.unwrap();
-    assembler.flush_to_disk().await.unwrap();
-
-    // Verify data persists before finalize
-    let mid_content = read(&assembler.temp_path).await.unwrap();
-    assert_eq!(mid_content.len(), 4096);
-}
-
-#[tokio::test]
-#[traced_test]
 async fn return_correct_final_path() {
     let dir = tempdir().unwrap();
     let path_mgr = Arc::new(SnapshotPathManager::new(
@@ -154,40 +136,10 @@ async fn handle_large_data_volume() {
     assert_eq!(metadata.len(), 1000 * 4096);
 }
 
-#[tokio::test]
-#[traced_test]
-async fn handle_existing_directory_conflict() {
-    let dir = tempdir().unwrap();
-    let path_mgr = Arc::new(SnapshotPathManager::new(
-        dir.path().to_path_buf(),
-        "snapshot-".to_string(),
-    ));
-
-    // Create a directory with the same name as the temp file
-    let temp_file_path = path_mgr.temp_assembly_file();
-    tokio::fs::create_dir_all(&temp_file_path).await.unwrap();
-
-    // Should handle directory conflict and create assembler
-    let assembler = SnapshotAssembler::new(path_mgr.clone()).await;
-    assert!(assembler.is_ok());
-
-    // Verify backup directory was created
-    let mut entries = tokio::fs::read_dir(dir.path()).await.unwrap();
-    let mut count = 0;
-
-    // Proper async way to count entries
-    while let Some(_entry) = entries.next_entry().await.unwrap() {
-        count += 1;
-    }
-
-    assert!(count > 0, "Backup directory should be created");
-}
-
-/// Simulates the production retry scenario:
-/// 1. First transfer writes partial chunks then fails (drop without finalize)
-/// 2. Stale temp file remains on disk
-/// 3. Leader retries: new SnapshotAssembler on the same path_mgr
-/// 4. Final snapshot must contain ONLY the new transfer data, not old+new appended
+/// A first transfer writes some chunks and is abandoned; the leader retries with a new assembler.
+///
+/// Purpose: the retried snapshot holds only the data of the retry, never the abandoned chunks
+/// appended in front of it.
 #[tokio::test]
 #[traced_test]
 async fn test_assembler_on_stale_temp_file_does_not_append_old_data() {
@@ -197,33 +149,14 @@ async fn test_assembler_on_stale_temp_file_does_not_append_old_data() {
         "snapshot-".to_string(),
     ));
 
-    // First transfer: write 3 chunks, flush to OS buffer, then drop without finalize.
-    // Explicit flush is required: tokio::fs::File has an internal write buffer that is
-    // NOT guaranteed to reach the OS kernel on drop. Without flush, the stale file size
-    // is non-deterministic (CI flakiness). flush_to_disk() models the production scenario
-    // where some chunks were flushed to the OS before the transfer timed out.
     {
         let mut assembler = SnapshotAssembler::new(path_mgr.clone()).await.unwrap();
         for i in 0..3u32 {
             assembler.write_chunk(i, Bytes::from(vec![0xAAu8; 1024])).await.unwrap();
         }
-        assembler.flush_to_disk().await.unwrap();
-        // Drop without finalize — stale temp file stays on disk with 3 * 1024 bytes
+        // Dropped without finalize.
     }
 
-    let temp_path = path_mgr.temp_assembly_file();
-    assert!(
-        temp_path.exists(),
-        "stale temp file must exist after failed transfer"
-    );
-    let stale_size = tokio::fs::metadata(&temp_path).await.unwrap().len();
-    assert_eq!(
-        stale_size,
-        3 * 1024,
-        "stale file should contain partial data from first transfer"
-    );
-
-    // Leader retry: new assembler on the same path_mgr, fresh complete transfer
     let mut assembler = SnapshotAssembler::new(path_mgr.clone()).await.unwrap();
     for i in 0..3u32 {
         assembler.write_chunk(i, Bytes::from(vec![(i + 1) as u8; 1024])).await.unwrap();
@@ -235,19 +168,79 @@ async fn test_assembler_on_stale_temp_file_does_not_append_old_data() {
     let final_path = assembler.finalize(&snapshot_meta).await.unwrap();
     let content = tokio::fs::read(&final_path).await.unwrap();
 
-    // Must be exactly 3 * 1024 bytes — stale 3072 bytes must NOT be prepended
-    assert_eq!(
-        content.len(),
-        3 * 1024,
-        "final snapshot must contain only new transfer data, not stale+new appended ({} bytes)",
-        content.len()
-    );
-    for (i, chunk) in content.chunks(1024).enumerate() {
-        assert_eq!(
-            chunk,
-            vec![(i + 1) as u8; 1024].as_slice(),
-            "chunk {} must contain new transfer data, not stale bytes",
-            i
-        );
+    let expected: Vec<u8> = (1..=3u8).flat_map(|b| vec![b; 1024]).collect();
+    assert_eq!(content, expected, "only the retry's chunks, in order");
+}
+
+fn metadata(
+    index: u64,
+    term: u64,
+) -> SnapshotMetadata {
+    SnapshotMetadata {
+        last_included: Some(LogId { index, term }),
+        checksum: Bytes::new(),
     }
+}
+
+/// The names of the files in `dir`, sorted.
+fn file_names(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A snapshot at (1, 1) received earlier sits at its final path; the same snapshot is received
+/// again.
+///
+/// Purpose: the final path holds the complete new content, and the only file left is the
+/// snapshot itself.
+#[tokio::test]
+async fn test_finalize_replaces_an_existing_snapshot_and_leaves_only_it() {
+    let dir = tempdir().unwrap();
+    let path_mgr = Arc::new(SnapshotPathManager::new(
+        dir.path().to_path_buf(),
+        "snapshot-".to_string(),
+    ));
+    std::fs::write(dir.path().join("snapshot-1-1.tar.gz"), b"received earlier").unwrap();
+
+    let mut assembler = SnapshotAssembler::new(path_mgr).await.unwrap();
+    assembler.write_chunk(0, Bytes::from_static(b"received now")).await.unwrap();
+    let final_path = assembler.finalize(&metadata(1, 1)).await.unwrap();
+
+    assert_eq!(read(&final_path).await.unwrap(), b"received now");
+    assert_eq!(file_names(dir.path()), ["snapshot-1-1.tar.gz"]);
+}
+
+/// A transfer stops after some chunks: the leader died or the stream timed out, so the assembler
+/// is dropped without being finalized.
+///
+/// Purpose: a snapshot already at the final path is untouched, and no temporary file is left.
+#[tokio::test]
+async fn test_unfinished_receive_leaves_the_existing_snapshot_and_no_temporary_file() {
+    let dir = tempdir().unwrap();
+    let path_mgr = Arc::new(SnapshotPathManager::new(
+        dir.path().to_path_buf(),
+        "snapshot-".to_string(),
+    ));
+    std::fs::write(dir.path().join("snapshot-1-1.tar.gz"), b"received earlier").unwrap();
+
+    let mut assembler = SnapshotAssembler::new(path_mgr).await.unwrap();
+    assembler
+        .write_chunk(0, Bytes::from_static(b"half of a new snapshot"))
+        .await
+        .unwrap();
+    drop(assembler);
+
+    assert_eq!(
+        std::fs::read(dir.path().join("snapshot-1-1.tar.gz")).unwrap(),
+        b"received earlier"
+    );
+    assert_eq!(
+        file_names(dir.path()),
+        ["snapshot-1-1.tar.gz"],
+        "no temporary file left"
+    );
 }

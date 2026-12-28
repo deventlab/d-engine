@@ -14,4 +14,3 @@ initial_cluster = [
 ]
 
 [raft.snapshot]
-enable = false

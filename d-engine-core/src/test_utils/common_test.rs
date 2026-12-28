@@ -116,7 +116,6 @@ fn test_snapshot_config_defaults() {
     assert_eq!(config.max_log_entries_before_snapshot, 1);
     assert_eq!(config.cleanup_retain_count, 2);
     assert_eq!(config.chunk_size, 1024);
-    assert!(config.enable);
 }
 
 #[test]

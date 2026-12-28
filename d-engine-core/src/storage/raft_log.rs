@@ -99,6 +99,10 @@ pub trait RaftLog: Send + Sync + 'static {
     /// - Critical for leader election and log matching
     fn last_log_id(&self) -> Option<LogId>;
 
+    /// The last entry purged from the log, or `None` if nothing was ever purged. Entries still in
+    /// the log do not matter.
+    fn last_purge_id(&self) -> Option<LogId>;
+
     /// Returns the last log entry.
     ///
     /// # Safety Invariants

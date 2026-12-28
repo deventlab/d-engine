@@ -11,8 +11,14 @@ use tracing::trace;
 use tracing::warn;
 
 use super::StateMachineWriterOps;
+#[cfg(feature = "watch")]
+use crate::ApplyEntry;
 use crate::ApplyResult;
+#[cfg(feature = "watch")]
+use crate::BatchOp;
 use crate::CapturedLocalSnapshot;
+#[cfg(feature = "watch")]
+use crate::Command;
 use crate::OwnedSnapshotDir;
 use crate::Result;
 use crate::SnapshotApplyResult;
@@ -25,8 +31,8 @@ use crate::convert::classify_error;
 use crate::decode_entries;
 use crate::file_io::compute_checksum_from_folder_path;
 use crate::scoped_timer::ScopedTimer;
+use crate::snapshot::catalog::SnapshotCatalog;
 use crate::state_machine_handler::applied_state::AppliedState;
-use crate::state_machine_handler::snapshot_catalog::SnapshotCatalog;
 
 /// The only type allowed to run destructive state-machine mutations — held exclusively
 /// by `StateMachineWorker`. Shares `state_machine`/`applied` with its paired
@@ -112,10 +118,7 @@ impl<T: TypeConfig> StateMachineWriterOps<T> for DefaultStateMachineWriter<T> {
         let prev_values: Option<Vec<Option<bytes::Bytes>>> = if self.watch_event_tx.is_some()
             && self.prev_kv_watcher_count.load(std::sync::atomic::Ordering::Relaxed) > 0
         {
-            Some(super::default_state_machine_handler::read_prev_values(
-                &*sm,
-                &apply_entries,
-            ))
+            Some(read_prev_values(&*sm, &apply_entries))
         } else {
             None
         };
@@ -133,12 +136,7 @@ impl<T: TypeConfig> StateMachineWriterOps<T> for DefaultStateMachineWriter<T> {
         if let Ok(ref results) = apply_result
             && let Some(ref tx) = self.watch_event_tx
         {
-            super::default_state_machine_handler::broadcast_watch_events(
-                &apply_entries,
-                results,
-                tx,
-                prev_values.as_deref(),
-            );
+            broadcast_watch_events(&apply_entries, results, tx, prev_values.as_deref());
         }
 
         let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -321,5 +319,139 @@ impl<T: TypeConfig> StateMachineWriterOps<T> for DefaultStateMachineWriter<T> {
 
     fn close(&self) -> Result<()> {
         self.state_machine.close().map_err(Into::into)
+    }
+}
+
+/// Read the current value for every write operation in `chunk`, before applying.
+///
+/// Returns one `Option<Bytes>` per entry in the same order:
+/// - `Some(value)` for Insert / Delete / CAS entries (empty Bytes if key didn't exist)
+/// - `None` for Noop entries (no prev_value needed)
+///
+/// Uses a per-batch overlay so two writes to the same key within one chunk produce
+/// correct prev_values: the second write sees the first write's value, not the
+/// pre-batch SM state.
+#[cfg(feature = "watch")]
+pub(crate) fn read_prev_values(
+    sm: &dyn crate::StateMachine,
+    chunk: &[ApplyEntry],
+) -> Vec<Option<bytes::Bytes>> {
+    use std::collections::HashMap;
+
+    let mut overlay: HashMap<bytes::Bytes, Option<bytes::Bytes>> = HashMap::new();
+    let mut result = Vec::with_capacity(chunk.len());
+
+    for entry in chunk {
+        let prev = match &entry.command {
+            Command::Insert { key, value, .. } => {
+                let prev = overlay.get(key).cloned().unwrap_or_else(|| sm.get(key).ok().flatten());
+                overlay.insert(key.clone(), Some(value.clone()));
+                Some(prev.unwrap_or_default())
+            }
+            Command::Delete { key } => {
+                let prev = overlay.get(key).cloned().unwrap_or_else(|| sm.get(key).ok().flatten());
+                overlay.insert(key.clone(), None);
+                Some(prev.unwrap_or_default())
+            }
+            Command::CompareAndSwap { key, .. } => {
+                let prev = overlay.get(key).cloned().unwrap_or_else(|| sm.get(key).ok().flatten());
+                // CAS outcome is unknown before apply; skip overlay update.
+                // Same-key CAS pairs in one batch are rare and semantically ambiguous.
+                Some(prev.unwrap_or_default())
+            }
+            Command::Noop => None,
+            Command::Batch { ops: _ } => None,
+        };
+        result.push(prev);
+    }
+    result
+}
+
+/// Broadcast watch events for applied chunk entries (fire-and-forget).
+///
+/// Receives already-decoded `&[ApplyEntry]` — no proto decode happens here.
+/// Non-blocking: if channel is full, oldest events are dropped (lagging receivers).
+///
+/// `results` must have the same length as `chunk` (enforced by StateMachineHandler contract).
+/// CAS entries where `results[i].succeeded == false` are skipped — no mutation occurred.
+/// `prev_values`: optional slice of pre-apply values (None = no prev_kv watcher active).
+#[cfg(feature = "watch")]
+#[inline]
+pub(crate) fn broadcast_watch_events(
+    chunk: &[ApplyEntry],
+    results: &[ApplyResult],
+    tx: &tokio::sync::broadcast::Sender<d_engine_proto::client::WatchResponse>,
+    prev_values: Option<&[Option<bytes::Bytes>]>,
+) {
+    use d_engine_proto::client::WatchEventType;
+    use d_engine_proto::client::WatchResponse;
+
+    for (i, entry) in chunk.iter().enumerate() {
+        let prev_value =
+            prev_values.and_then(|pv| pv.get(i)).and_then(|v| v.clone()).unwrap_or_default();
+
+        let events: Vec<WatchResponse> = match &entry.command {
+            Command::Insert { key, value, .. } => vec![WatchResponse {
+                key: key.clone(),
+                value: value.clone(),
+                prev_value,
+                event_type: WatchEventType::Put as i32,
+                error: 0,
+                revision: entry.index,
+            }],
+            Command::Delete { key } => vec![WatchResponse {
+                key: key.clone(),
+                value: bytes::Bytes::new(),
+                prev_value,
+                event_type: WatchEventType::Delete as i32,
+                error: 0,
+                revision: entry.index,
+            }],
+            Command::CompareAndSwap { key, value, .. } => {
+                // Only broadcast if CAS actually mutated the value.
+                // A failed CAS leaves the key unchanged — no watch event.
+                if results.get(i).is_some_and(|r| r.succeeded) {
+                    vec![WatchResponse {
+                        key: key.clone(),
+                        value: value.clone(),
+                        prev_value,
+                        event_type: WatchEventType::Put as i32,
+                        error: 0,
+                        revision: entry.index,
+                    }]
+                } else {
+                    vec![]
+                }
+            }
+            Command::Noop => vec![],
+            // Batch: one event per op. prev_value is not supported per-op yet
+            // (read_prev_values returns one value per ApplyEntry, not per BatchOp).
+            Command::Batch { ops } => ops
+                .iter()
+                .map(|op| match op {
+                    BatchOp::Insert { key, value } => WatchResponse {
+                        key: key.clone(),
+                        value: value.clone(),
+                        prev_value: bytes::Bytes::new(),
+                        event_type: WatchEventType::Put as i32,
+                        error: 0,
+                        revision: entry.index,
+                    },
+                    BatchOp::Delete { key } => WatchResponse {
+                        key: key.clone(),
+                        value: bytes::Bytes::new(),
+                        prev_value: bytes::Bytes::new(),
+                        event_type: WatchEventType::Delete as i32,
+                        error: 0,
+                        revision: entry.index,
+                    },
+                })
+                .collect(),
+        };
+
+        for ev in events {
+            // Fire-and-forget: ignore send errors (no receivers or lagging)
+            let _ = tx.send(ev);
+        }
     }
 }
