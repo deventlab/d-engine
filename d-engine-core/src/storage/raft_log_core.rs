@@ -15,7 +15,7 @@ use std::time::Duration;
 use crossbeam_skiplist::SkipMap;
 use d_engine_proto::common::Entry;
 use d_engine_proto::common::LogId;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tonic::async_trait;
@@ -1132,8 +1132,14 @@ pub(crate) struct TermSegments {
     pub(crate) last_term: AtomicU64,
     /// First log index belonging to `last_term`.
     pub(crate) last_term_start: AtomicU64,
-    /// Number of valid historical segments stored in `seg_starts`/`seg_terms`.
+    /// Number of valid historical segments stored in `seg_starts`/`seg_terms` (`<= MAX_TERM_SEGMENTS`).
     seg_count: AtomicUsize,
+    /// Earliest log index whose historical segment could not fit in `seg_starts`/`seg_terms`.
+    /// Lookups for `overflow_from <= index < last_term_start` return `None` so `entry_term()`
+    /// falls back to the SkipMap instead of returning an older segment's term.
+    overflow_from: AtomicU64,
+    /// Serializes cold-path term-boundary transitions in `on_append` without blocking `get()`.
+    term_change_lock: Mutex<()>,
     /// First index of each historical segment, in append order.
     seg_starts: [AtomicU64; MAX_TERM_SEGMENTS],
     /// Term of each historical segment, parallel to `seg_starts`.
@@ -1146,12 +1152,15 @@ impl TermSegments {
             last_term: AtomicU64::new(0),
             last_term_start: AtomicU64::new(0),
             seg_count: AtomicUsize::new(0),
+            overflow_from: AtomicU64::new(u64::MAX),
+            term_change_lock: Mutex::new(()),
             seg_starts: std::array::from_fn(|_| AtomicU64::new(0)),
             seg_terms: std::array::from_fn(|_| AtomicU64::new(0)),
         }
     }
 
-    /// Return the term for `index`, or `None` if the log is empty or index is out of range.
+    /// Return the term for `index`, or `None` if the log is empty, the index belongs to an
+    /// overflow segment, or index is out of range.
     ///
     /// Hot path: two `Acquire` loads, no lock, no CAS — O(1).
     /// Cold path: reverse-scan atomic array, k = election count (typically < 10) — O(k).
@@ -1167,8 +1176,11 @@ impl TermSegments {
         if index >= last_start {
             return Some(last_term);
         }
+        if index >= self.overflow_from.load(Ordering::Acquire) {
+            return None;
+        }
         // Cold path: reverse-scan historical segments.
-        let count = self.seg_count.load(Ordering::Acquire);
+        let count = self.seg_count.load(Ordering::Acquire).min(MAX_TERM_SEGMENTS);
         (0..count).rev().find_map(|i| {
             let start = self.seg_starts[i].load(Ordering::Acquire);
             if start <= index {
@@ -1203,14 +1215,32 @@ impl TermSegments {
                 self.last_term.store(entry.term, Ordering::Release);
                 continue;
             }
-            // New term boundary: archive current segment into the next slot.
-            // When the array is full, skip the write — entry_term() falls back
-            // to the SkipMap cold path for any overflow segments.
+            // New term boundary (cold path — at most once per election): serialize
+            // concurrent writers, archive current segment before advancing `seg_count`
+            // so lock-free readers never see an uninitialized slot, and record
+            // `overflow_from` once full so `entry_term()` falls back to the SkipMap.
+            let _guard = self.term_change_lock.lock();
+            let lt = self.last_term.load(Ordering::Acquire);
+            if entry.term == lt {
+                let ls = self.last_term_start.load(Ordering::Acquire);
+                if entry.index < ls {
+                    self.last_term_start.store(entry.index, Ordering::Release);
+                }
+                continue;
+            }
+            if lt == 0 {
+                self.last_term_start.store(entry.index, Ordering::Release);
+                self.last_term.store(entry.term, Ordering::Release);
+                continue;
+            }
             let ls = self.last_term_start.load(Ordering::Acquire);
-            let i = self.seg_count.fetch_add(1, Ordering::AcqRel);
+            let i = self.seg_count.load(Ordering::Acquire);
             if i < MAX_TERM_SEGMENTS {
                 self.seg_starts[i].store(ls, Ordering::Release);
                 self.seg_terms[i].store(lt, Ordering::Release);
+                self.seg_count.store(i + 1, Ordering::Release);
+            } else {
+                self.overflow_from.fetch_min(ls, Ordering::Release);
             }
             // Always update hot atomics so the current term remains O(1).
             self.last_term_start.store(entry.index, Ordering::Release);

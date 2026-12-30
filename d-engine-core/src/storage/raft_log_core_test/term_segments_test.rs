@@ -214,3 +214,23 @@ async fn test_entry_term_after_truncation_reappend() {
     assert_eq!(ctx.raft_log.entry_term(6), Some(2));
     assert_eq!(ctx.raft_log.entry_term(1), Some(1));
 }
+
+#[tokio::test]
+async fn test_entry_term_overflow_falls_back_to_skipmap_without_panicking() {
+    let ctx = ctx("ts_e2e_overflow");
+    // Append 1030 distinct single-entry terms (exceeding MAX_TERM_SEGMENTS = 1024).
+    let entries: Vec<Entry> = (1u64..=1030)
+        .map(|t| Entry {
+            index: t,
+            term: t,
+            payload: None,
+        })
+        .collect();
+    ctx.raft_log.append_entries(entries).await.unwrap();
+
+    // Every stored segment (1..=1024), overflow segment (1025..=1029), and hot segment (1030)
+    // must return its exact term without panicking or misreporting term 1024 for overflow indices.
+    for t in 1u64..=1030 {
+        assert_eq!(ctx.raft_log.entry_term(t), Some(t), "index={t}");
+    }
+}
