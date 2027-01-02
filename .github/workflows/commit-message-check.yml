@@ -5,29 +5,55 @@ permissions:
 
 on:
   pull_request:
+    types: [opened, edited, reopened, synchronize]
 
 jobs:
   validate-commits:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      ALLOWED_TYPES: "feat|fix|refs|doc|docs|perf|refactor|style|test|chore|ci|revert"
     steps:
+      # main only takes squash merges: the title becomes the commit message, and GitHub adds (#<pull request>).
+      - name: Check the pull request title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          TICKET=" #[0-9]+(, #[0-9]+)*"
+          EXAMPLE="fix(storage) #123: Keep the last entry after a restart"
+          if [ "$IS_FORK" = true ]; then
+            TICKET="($TICKET)?"
+            EXAMPLE="fix(storage): Keep the last entry after a restart"
+          fi
+          if ! grep -qE "^($ALLOWED_TYPES)(\([a-z][a-z0-9-]*\))?$TICKET: .+$" <<< "$TITLE"; then
+            echo "::error::Please change the pull request title, for example: $EXAMPLE"
+            echo "Types: ${ALLOWED_TYPES//|/, }. The scope is optional: lowercase letters, digits and hyphens, starting with a letter."
+            echo "This check runs again when you edit the title."
+            exit 1
+          fi
+
       - uses: actions/checkout@v3
+        if: github.event.pull_request.head.repo.full_name == github.repository
         with:
           fetch-depth: 0
 
       - name: Check commit message format
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          BASE_SHA=${{ github.event.pull_request.base.sha }}
-          HEAD_SHA=${{ github.event.pull_request.head.sha }}
+          # Commits that are already on the target branch are not checked again.
+          COMMITS=$(git rev-list "origin/$BASE_REF..$HEAD_SHA")
 
-          ALLOWED_TYPES="feat|fix|refs|doc|docs|perf|refactor|style|test|chore|ci|revert"
           SCOPE_PATTERN="([a-z][a-z0-9-]*)"
           TICKET_PATTERN="#[0-9]+(, #[0-9]+)*:"
           FULL_PATTERN="^($ALLOWED_TYPES)(\($SCOPE_PATTERN\))? $TICKET_PATTERN.+$"
 
           # Validate the format of all new submissions
-          for commit in $(git rev-list $BASE_SHA..$HEAD_SHA); do
+          for commit in $COMMITS; do
             msg=$(git show -s --format=%s $commit)
 
             # skip merge
