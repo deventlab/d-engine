@@ -85,21 +85,13 @@ cd d-engine
 make test  # Run all tests with nextest (fast, parallel)
 ```
 
-### Branch Naming
+### Branches
 
-- Features: `feature/<ticket-number>_<short-description>`
-- Bug fixes: `bug/<ticket-number>_<short-description>`
-- Target `main` branch for all PRs
+Fork the repository and use any branch name. Open all PRs against `main`.
 
 ### Keeping Your PR Up-to-Date
 
-If `main` has moved forward since you created your branch, rebase before requesting review:
-
-```bash
-git fetch upstream
-git rebase upstream/main
-git push --force-with-lease
-```
+You do not need to rebase when `main` moves forward. Push your changes as new commits. The maintainer updates the branch if needed, and only asks you for help with large conflicts.
 
 ### Code Quality
 
@@ -110,13 +102,27 @@ git push --force-with-lease
 
 ## Pull Request Guidelines
 
+### PR Title
+
+Write the title like this. The scope is optional:
+
+```
+<type>(<scope>): <what changed>
+fix(storage): Keep the last entry after a restart
+```
+
+Types: `feat`, `fix`, `docs`, `perf`, `refactor`, `style`, `test`, `chore`, `ci`, `revert`.
+
+Your commits can have any message. We squash them when we merge, and the title becomes the commit message on `main`. If the title is wrong, CI tells you how to fix it, or the maintainer changes it for you.
+
+Maintainers work on branches in this repository. There, the title and every commit need a ticket number: `fix(storage) #123: ...`.
+
 ### Before Submitting
 
 - [ ] Feature approved in issue (if applicable)
 - [ ] `make test` passes locally
 - [ ] Added tests for new code
 - [ ] Updated docs if API changed
-- [ ] Commits squashed to 1-2 logical units
 
 ### What We Look For
 
@@ -146,6 +152,7 @@ git push --force-with-lease
 
 This is a **single-maintainer project** with limited bandwidth:
 
+- CI on your first PR starts after the maintainer approves it
 - Small PRs (< 100 lines): ~1-2 weeks
 - Large PRs: ~2-4 weeks
 - Active development takes priority

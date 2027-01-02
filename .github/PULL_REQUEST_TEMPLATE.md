@@ -1,3 +1,5 @@
+<!-- PR title, for example: fix(storage): Keep the last entry after a restart -->
+
 ## What Does This PR Do?
 
 (1-2 sentence summary)
@@ -26,7 +28,6 @@
 
 - [ ] `make test` passes
 - [ ] Added tests for new code
-- [ ] Commits squashed to 1-2 logical units
 
 **If changing APIs:**
 
