@@ -1,4 +1,5 @@
-<!-- PR title, for example: fix(storage): Keep the last entry after a restart -->
+<!-- PR title, for example: fix(storage): Keep the last entry after a restart
+     Maintainers add the ticket: fix(storage) #123: Keep the last entry after a restart -->
 
 ## What Does This PR Do?
 

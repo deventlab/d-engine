@@ -29,7 +29,7 @@ jobs:
           fi
           if ! grep -qE "^($ALLOWED_TYPES)(\([a-z][a-z0-9-]*\))?$TICKET: .+$" <<< "$TITLE"; then
             echo "::error::Please change the pull request title, for example: $EXAMPLE"
-            echo "Types: ${ALLOWED_TYPES//|/, }. The scope is optional."
+            echo "Types: ${ALLOWED_TYPES//|/, }. The scope is optional: lowercase letters, digits and hyphens."
             echo "This check runs again when you edit the title."
             exit 1
           fi
