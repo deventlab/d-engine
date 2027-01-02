@@ -104,7 +104,7 @@ You do not need to rebase when `main` moves forward. Push your changes as new co
 
 ### PR Title
 
-Write the title like this. The scope is optional, and uses only lowercase letters, digits and hyphens:
+Write the title like this. The scope is optional, starts with a lowercase letter, and uses only lowercase letters, digits and hyphens:
 
 ```
 <type>(<scope>): <what changed>
